@@ -68,6 +68,9 @@ LAB_SKILLS = {"filler-1": [Skill("Fill", 8.0)], "filler-2": [Skill("Fill", 8.0)]
               "stopper": [Skill("Stopper", 3.0)], "capper": [Skill("Cap", 3.0)], "inspector": [Skill("Inspect", 2.0)]}
 LAB_VIAL = [Step("fill", "Fill", 8.0), Step("stopper", "Stopper", 3.0, ("fill",)), Step("cap", "Cap", 3.0, ("stopper",))]
 LAB_INSPECT = Step("inspect", "Inspect", 2.0, ("cap",))      # where the layout has an inspector
+# The planar table's ends as stations (the robot that loads at the Infeed and unloads at the Outfeed)
+LAB_ENDS = {"infeed": [Skill("Load", 2.0)], "outfeed": [Skill("Unload", 2.0)]}
+LAB_LOAD, LAB_UNLOAD = Step("load", "Load", 2.0), Step("unload", "Unload", 2.0)
 LAB_STATES = {"Fill": FILLED_OPEN, "Stopper": CLOSED}         # a vial is open from the start
 
 
@@ -110,8 +113,10 @@ class Line:
 
 async def start(supervisor_name: str = "supervisor", resources: dict[str, list[Skill]] | None = None,
                 journal: JournalStore | None = None, watch_line: bool = True,
-                stations: dict[str, tuple[float, float, float]] | None = None, module_seconds: float = 0.2) -> Line:
-    """The line's start-up, in order: supervisor, recorder, resource agents (each ready before the next)."""
+                stations: dict[str, tuple[float, float, float]] | None = None, module_seconds: float = 0.2,
+                changeover: float = 0.0) -> Line:
+    """The line's start-up, in order: supervisor, recorder, resource agents (each ready before the next).
+    ``changeover``: each station's seconds between two units (``SkillResource``)."""
     supervisor = Supervisor(supervisor_name, watch_line=watch_line)
     await supervisor.start()
     line = Line(supervisor, journal=journal)
@@ -121,7 +126,8 @@ async def start(supervisor_name: str = "supervisor", resources: dict[str, list[S
         at = (stations or {}).get(name)
         agent = await supervisor.supervise(Child(name, lambda previous, n=name, s=skills, at=at: SkillResource(
             n, s, previous.station if previous is not None else at,
-            previous.module if previous is not None else SimulatedModule(seconds=module_seconds)), PERMANENT))
+            previous.module if previous is not None else SimulatedModule(seconds=module_seconds),
+            changeover=changeover), PERMANENT))
         if agent is not None:
             line.resources[name] = agent
     return line
@@ -141,5 +147,5 @@ async def order(line: Line, units: int, wip: int = 3, steps: list[Step] | None =
     return agent
 
 
-__all__ = ["LAB", "Line", "RecipeProduct", "Run", "STATIONS", "Settings", "Skill", "SkillResource", "Step", "VIAL",
+__all__ = ["LAB", "LAB_ENDS", "LAB_LOAD", "LAB_UNLOAD", "Line", "RecipeProduct", "Run", "STATIONS", "Settings", "Skill", "SkillResource", "Step", "VIAL",
            "MemoryJournal", "lab", "order", "recipe", "start", "stations"]

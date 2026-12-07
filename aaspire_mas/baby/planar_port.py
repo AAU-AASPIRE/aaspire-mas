@@ -291,8 +291,9 @@ class CoordinatedTablePort:
         going = self.visiting.get(shuttle)
         if going is not None and (not self.legs[shuttle] or self.legs[shuttle][0][1] != going):
             self._cancel(shuttle)                  # on its way to a station it is no longer to go to next
-        if shuttle in self.docked:                 # held at a station it is not to finish at: let go
-            self._leave(shuttle, now - self.t0, abandoned=True)
+        if shuttle in self.docked:                 # held at a station: let go (abandoned, unless it was told go:
+            # its unit done there, released at the Outfeed say)
+            self._leave(shuttle, now - self.t0, abandoned=shuttle not in self.gone)
         return self._schedule(shuttle, now - self.t0)
 
     def go(self, shuttle, now):

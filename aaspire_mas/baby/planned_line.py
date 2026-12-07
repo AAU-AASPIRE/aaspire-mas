@@ -43,12 +43,16 @@ from aaspire_mas.protocols.travel import MANHATTAN, TravelModel
 from aaspire_mas.supervisor import PERMANENT, Child
 from aaspire_mas.trace import MemoryTracer
 
-from . import LAB_INSPECT, LAB_SKILLS, LAB_STATES, LAB_VIAL, Settings, order, start
+from . import LAB_ENDS, LAB_INSPECT, LAB_LOAD, LAB_SKILLS, LAB_STATES, LAB_UNLOAD, LAB_VIAL, Settings, order, start
 from .transport_agent import TransportAgent
 
 # The resource agents and the table's stations they stand at (planar-controller config/routes/*.json).
 AGENTS = {"filler-1": "Filling", "filler-2": "Filling2", "stopper": "Stoppering", "capper": "Capping",
           "inspector": "Inspection"}
+ENDS = {"infeed": "Infeed", "outfeed": "Outfeed"}     # the robot's agents at the table's ends (``ends``)
+# Seconds a station needs between two units: the last one's shuttle off its dock, the next one's on it
+# (live, 7 Dec: 1.8 to 4.6 s at the fillers, the stoppering and the inspection, median 3.0)
+CHANGEOVER_S = 3.0
 
 
 def _routes_dir() -> Path:
@@ -158,10 +162,15 @@ class Planned:
 async def start_planned(table: str = "lab", shuttles: int = 3, driver=None, rule: str = "state",
                         policy: str = "earliest-finish", settings: Settings | None = None,
                         threaded: bool = False, motion: str = "coordinated", motion_options: dict | None = None,
-                        period: float = 0.05) -> Planned:
+                        period: float = 0.05, ends: bool = True, changeover: float = CHANGEOVER_S) -> Planned:
     """The line on the table: resource agents at the stations, the transport agent on the table (``driver``:
     planar's simulated one by default, the shuttles in the Infeed's queue), ticking the table every ``period`` s
-    (shorter: each move sent sooner after the one before it ends; 20 ms about 2% quicker in simulation)."""
+    (shorter: each move sent sooner after the one before it ends; 20 ms about 2% quicker in simulation).
+
+    ``ends``: the Infeed and the Outfeed are stations with a resource agent each (the robot's, ``ENDS``): a
+    vial's recipe begins with its loading and ends with its unloading, booked like its other steps (so its
+    plans count the Infeed's queue); False: the transport agent loads and unloads on its legs (before 7 Dec).
+    ``changeover``: each station's seconds between two units, kept free between its bookings."""
     from .planar_port import CoordinatedTablePort, PlannedTablePort
     spec = routes(table)
     at = poses(spec)
@@ -174,14 +183,19 @@ async def start_planned(table: str = "lab", shuttles: int = 3, driver=None, rule
     # timed: the table plans every path in space and time (planar.planned; gets stuck: see the design log)
     port = (CoordinatedTablePort(layout(table), spec, driver, **(motion_options or {})) if motion == "coordinated"
             else PlannedTablePort(layout(table), spec, driver))
-    agents = {a: s for a, s in AGENTS.items() if s in at}
-    line = await start(resources={a: LAB_SKILLS[a] for a in agents}, stations={a: at[s] for a, s in agents.items()})
+    agents = {a: s for a, s in (AGENTS | (ENDS if ends else {})).items() if s in at}
+    skills = LAB_SKILLS | LAB_ENDS
+    line = await start(resources={a: skills[a] for a in agents}, stations={a: at[s] for a, s in agents.items()},
+                       changeover=changeover)
     transport = await line.supervisor.supervise(Child("transport", lambda previous: TransportAgent("transport", port, agents,
                                                                                          threaded=threaded,
                                                                                          period=period,
                                                                                          previous=previous),
                                                       PERMANENT))
     steps = LAB_VIAL + ([LAB_INSPECT] if "inspector" in agents else [])
+    if "infeed" in agents and "outfeed" in agents:          # loaded first, unloaded last
+        steps = [LAB_LOAD, replace(steps[0], after=(LAB_LOAD.id,)), *steps[1:],
+                 replace(LAB_UNLOAD, after=(steps[-1].id,))]
     settings = replace(settings or Settings(), transport="transport", policy=policy, priority_rule=rule,
                        travel=TravelModel(MANHATTAN), enter=at["Infeed"], exit=at["Outfeed"],
                        states=dict(LAB_STATES), start_state=OPEN)
@@ -191,13 +205,14 @@ async def start_planned(table: str = "lab", shuttles: int = 3, driver=None, rule
 def measures(batch, t0: float, loaded_at: dict | None = None) -> dict:
     """Per unit: how long open (loaded at the Infeed to stoppered: a vial is open from its loading), how
     long filled and open waiting (filled to the stoppering's start), its flow time (admitted to its last
-    step's end, the wait for a shuttle included); and the batch's makespan."""
+    step's end, the wait for a shuttle included); and the batch's makespan. The last step is the last of the
+    process: its unloading at the Outfeed is not counted (nor was it before the Outfeed had an agent)."""
     units = []
     for u in batch.units:
         done = {d.step: d for d in u.history if d.outcome == "done"}
         if "fill" not in done or "stopper" not in done:
             continue
-        last = max(d.end for d in done.values())
+        last = max(d.end for s, d in done.items() if s not in (LAB_LOAD.id, LAB_UNLOAD.id))
         loaded = (loaded_at or {}).get(u.unit, u.released_at)
         units.append({"unit": u.address, "open": done["stopper"].end - loaded,
                       "waiting filled open": done["stopper"].start - done["fill"].end,

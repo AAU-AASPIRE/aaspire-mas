@@ -14,10 +14,10 @@ from aaspire_mas.protocols.travel import TableTravel  # noqa: E402
 from aaspire_mas.trace import MemoryTracer  # noqa: E402
 
 
-def line_run(units=3, shuttles=3, rule="state", fail_fill=0, table="lab", paths="auto"):
+def line_run(units=3, shuttles=3, rule="state", fail_fill=0, table="lab", paths="auto", ends=True):
     async def main():
         async with Runtime(tracer=MemoryTracer()) as runtime:
-            planned = await start_planned(table, shuttles, rule=rule, motion_options={"paths": paths})
+            planned = await start_planned(table, shuttles, rule=rule, motion_options={"paths": paths}, ends=ends)
             if fail_fill:
                 planned.line.resources["filler-1"].skills["Fill"].fails = fail_fill
             events = await planned.line.supervisor.events.subscribe(STEP_FAILED)
@@ -41,20 +41,47 @@ def test_the_units_negotiate_their_stations_and_the_table_carries_them_without_a
         # for at the transport agent (binding) like a step, its result the shuttle docked
         carried = [e["to"] for e in tracer.where(agent=u.address, kind="transport") if e.get("event") == "carried"]
         accepted = [e for e in tracer.where(agent=u.address, kind="step") if e.get("event") == "accepted"]
-        assert [t for t in carried if t not in ("wait", "Outfeed")] == [e["resource"] for e in accepted]
-        assert carried[-1] == "Outfeed"                                     # unloaded at the end
-        assert [d.step for d in u.history] == ["fill", "stopper", "cap", "inspect"]
+        assert [t for t in carried if t != "wait"] == [e["resource"] for e in accepted]
+        # loaded at the Infeed and unloaded at the Outfeed by the robot's agents, steps like the others
+        assert carried[0] == "infeed" and carried[-1] == "outfeed"
+        assert [d.step for d in u.history] == ["load", "fill", "stopper", "cap", "inspect", "unload"]
         # they cost their plans with the table's own travel times (published by the transport agent)
         assert isinstance(u.planner.travel, TableTravel) and u.planner.travel.times
         # they found the transport agent as they find a station: asked every resource agent for Transporting
         carrier = [e for e in tracer.where(agent=u.address, kind="decision") if e.get("what") == "carrier"]
         assert carrier and carrier[0]["chosen"] == "transport" and u.carrier == "transport"
         # and booked their legs there, as they booked their steps at the stations
-        assert {bk.step for bk in legs if bk.unit == u.unit} >= {"to:fill", "to:stopper", "to:cap", "to:inspect"}
+        assert {bk.step for bk in legs if bk.unit == u.unit} >= {"to:load", "to:fill", "to:stopper", "to:cap",
+                                                                 "to:inspect", "to:unload"}
     found = measures(batch, t0, planned.transport.loaded_at)
     assert all(x["open"] > 0 and x["waiting filled open"] >= 0 for x in found["units"])
     # the fillers side by side: both used
     assert {x["filler"] for x in found["units"]} == {"filler-1", "filler-2"}
+
+
+def test_the_infeed_s_loadings_are_booked_a_changeover_apart_and_the_shuttles_go_home_after_unloading():
+    """The Infeed's queue in the units' plans: each loading booked at the Infeed's agent, one at a time and the
+    changeover apart (the loaded shuttle off the dock, the next on it); unloaded at the Outfeed, a unit's
+    shuttle goes home by itself (no leg of the transport agent's own to the Outfeed)."""
+    planned, batch, t0, tracer, _ = line_run(units=4, shuttles=2)
+    assert all(u.complete for u in batch.units) and planned.port.driver.collisions == []
+    infeed = planned.line.resources["infeed"]
+    loads = sorted((r.start, r.end) for r in infeed.runs)
+    assert len(loads) == 4 and all(b[0] - a[1] >= 0.0 for a, b in zip(loads, loads[1:]))
+    booked = sorted((bk.start, bk.end) for bk in infeed.bookings.bookings.values() if bk.state == "done")
+    assert len(booked) == 4 and all(b[0] - a[1] >= 3.0 - 1e-6 for a, b in zip(booked, booked[1:]))
+    assert not planned.transport.loads and not planned.transport.unloading
+    assert all(planned.port.idle(x) for x in planned.port.shuttles) or planned.transport.units == {}
+    at_outfeed = [e[2] for e in planned.port.events if e[3] == "Outfeed"]
+    assert at_outfeed == ["arrived", "left"] * 4          # let go there once unloaded, not abandoned
+
+
+def test_without_agents_at_the_ends_the_transport_agent_loads_and_unloads_on_its_legs():
+    planned, batch, t0, tracer, _ = line_run(units=2, shuttles=2, ends=False)
+    assert all(u.complete for u in batch.units) and planned.transport.loads
+    for u in batch.units:
+        carried = [e["to"] for e in tracer.where(agent=u.address, kind="transport") if e.get("event") == "carried"]
+        assert carried[-1] == "Outfeed" and [d.step for d in u.history] == ["fill", "stopper", "cap", "inspect"]
 
 
 def test_a_step_failing_at_a_filler_sends_the_unit_to_the_other_filler_on_the_same_shuttle():

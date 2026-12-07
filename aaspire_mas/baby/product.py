@@ -23,7 +23,9 @@ accepts the transport agent's proposal (its shuttle: a free one on the first leg
 result: docked at the station (the shuttle holds it there until its next leg is accepted), or a failure
 (its shuttle out of service: quarantine; the station blocked: planned without it). With nothing to do
 next it has its shuttle carried to a waiting place (``wait``), off the station; at the end, to the
-Outfeed (unloaded; a unit that did not finish is taken off the line there).
+Outfeed (unloaded; a unit that did not finish is taken off the line there). Where the Infeed and the
+Outfeed have agents of their own (the robot's), loading and unloading are steps of its recipe
+(``Settings.unloads``: the skill), booked like the others: unloaded, its shuttle is let go where it is.
 
 At the end it gives its bookings back and publishes ``Released``. Restarted by its supervisor after a
 crash, it is the same unit (``previous``); a step it had accepted without a result is in question, and
@@ -102,6 +104,7 @@ class Settings:
     start_state: str | None = None        # the product state a unit starts in (planning.OPEN, ...)
     priority_rule: str = "state"          # planning.RULES
     transport: str | None = None          # the planar table's transport agent (None: the unit's own travel)
+    unloads: str = "Unload"               # a step of this skill takes the unit off the line (the Outfeed's)
 
 
 class RecipeProduct(Agent):
@@ -354,10 +357,16 @@ class RecipeProduct(Agent):
         self.moves.append(Move(to, start, self.clock.now(), distance))
         self.at = station
 
+    @property
+    def unloaded(self) -> bool:
+        """Taken off the line by a step of its recipe (``Settings.unloads``, the Outfeed's robot)."""
+        skills = {s.id: s.skill for s in self.recipe}
+        return any(d.outcome == "done" and skills.get(d.step) == self.settings.unloads for d in self.history)
+
     async def finish(self) -> None:
         await self.planner.release()
         if self.settings.transport:
-            if self.shuttle is not None and not self.shuttle_out:
+            if self.shuttle is not None and not self.shuttle_out and not self.unloaded:
                 await self.carry(OUTFEED)                 # unloaded (or, not finished, taken off the line)
         elif self.complete and self.settings.exit is not None:
             await self.move("exit", self.settings.exit)

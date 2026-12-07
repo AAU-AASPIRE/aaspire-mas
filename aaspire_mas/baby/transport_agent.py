@@ -18,7 +18,11 @@ shortest path, as Dijkstra's), with slack; a unit costs its plans with them with
 out of service, ``StationBlocked`` when one stands on a station's dock for good.
 
 A shuttle holds its unit at a station from docking until its unit's next leg is accepted: the unit's
-step there happens in between. The table itself is behind a ``TablePort`` (``planar_port.py``): planar's
+step there happens in between. The Infeed and the Outfeed are such stations where a resource agent stands
+at them (the robot's that loads and unloads: ``stations`` names it): a unit books its loading and its
+unloading there like any step, and its first leg goes to the Infeed's dock, its last to the Outfeed's (the
+unit released there, its shuttle goes home). Where none stands, the transport agent loads (``load_s``) on
+a unit's first leg and unloads (``unload_s``) on a leg to ``Outfeed`` itself, as before 7 Dec. The table itself is behind a ``TablePort`` (``planar_port.py``): planar's
 library in this process, on its simulated driver or Planar Motor's PMC.
 """
 from __future__ import annotations
@@ -119,12 +123,14 @@ class TransportAgent(Agent):
         self.loaded: set[str] = set()                # units through the Infeed
         self.loaded_at: dict[str, float] = {}        # when each was loaded (it left the Infeed: open from then)
         self.first_start: dict[str, float] = {}      # not loaded yet: its first station's booked start
+        self.unloading: set[str] = set()             # units on a leg to ``Outfeed``: unloaded by it (none there)
         self.bookings = BookingList()
         self.performing: dict[str, tuple[I40Message, str, str]] = {}   # unit: (its leg's accept, station, step)
         self.held: set[str] = set()                                       # units whose shuttle is held up (said)
         self._resume: dict[str, tuple[I40Message, str, str]] = {}
         if previous is not None:                     # restarted after a crash: what it carried, it carries still
             self.units, self.loaded, self.loaded_at = previous.units, previous.loaded, previous.loaded_at
+            self.unloading = previous.unloading
             self.bookings = previous.bookings
             self._resume = dict(previous.performing)  # the legs under way: answered when they end
         self.proposed: dict[str, tuple[str, int, float, dict]] = {}   # by conversation: (unit, shuttle, until, the call)
@@ -136,6 +142,11 @@ class TransportAgent(Agent):
 
     def key(self) -> str:
         return f"cap/{TRANSPORTING}/{self.address}"
+
+    @property
+    def loads(self) -> bool:
+        """Whether it loads the units itself: no resource agent stands at the Infeed."""
+        return INFEED not in self.agents
 
     def describe(self) -> dict:
         return {"offers": [TRANSPORTING], "shuttles": self.port.shuttles, "units": self.units,
@@ -280,9 +291,11 @@ class TransportAgent(Agent):
         self.units[unit] = shuttle
         if unit not in self.loaded and station not in (OUTFEED, WAIT):
             self.first_start[unit] = start
-        legs = [] if unit in self.loaded else [(f"{unit}:infeed", INFEED, 0.0, self.load_s, False)]   # loading
-        if station == OUTFEED:
+        # loading, where no station agent does it (else the unit's first leg goes to the Infeed's)
+        legs = [] if unit in self.loaded or not self.loads else [(f"{unit}:infeed", INFEED, 0.0, self.load_s, False)]
+        if to == OUTFEED:                                  # off the line, unloaded here (not by a station's agent)
             legs.append((f"{unit}:outfeed", OUTFEED, 0.0, self.unload_s, False))
+            self.unloading.add(unit)
         elif station == WAIT:
             legs.append((f"{unit}:wait", WAIT, 0.0, 0.0, False))
         else:
@@ -318,12 +331,14 @@ class TransportAgent(Agent):
         except Exception:
             self.legs.pop(unit, None)
             self.performing.pop(unit, None)
+            self.unloading.discard(unit)
             raise
         self.legs.pop(unit, None)
         self.performing.pop(unit, None)
         self.bookings.mark(unit, step, "done")
         shuttle = self.units.get(unit)
-        if station == OUTFEED:                                       # unloaded: the shuttle goes home
+        if unit in self.unloading:                                   # unloaded: the shuttle goes home
+            self.unloading.discard(unit)
             self.units.pop(unit, None)
             self.loaded.discard(unit)
         return [{"modelType": "SubmodelElementCollection", "idShort": "Result", "value": [
@@ -360,7 +375,7 @@ class TransportAgent(Agent):
             unit = self._owner(shuttle)
             if what == "arrived":
                 self.trace("table", event="docked", shuttle=shuttle, station=station, unit=unit)
-                if station != OUTFEED:
+                if station != OUTFEED or unit not in self.unloading:     # (unloaded by it: once it has left)
                     self._end(unit, station)
             elif what == "left":
                 if station == INFEED and unit is not None:
