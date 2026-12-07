@@ -84,3 +84,38 @@ def test_a_quote_tells_the_start_for_a_later_arrival_from_its_busy_windows():
     assert again.busy == quote.busy and again.station == quote.station
     assert again.start(90.0) == 100.0 and again.start(101.0) == 128.0 and again.start(130.0) == 130.0
     assert Quote("Ready", earliest=100.0, duration=8.0).start(105.0) == 105.0       # no windows: the arrival
+
+
+def test_a_changeover_keeps_bookings_apart_and_two_closer_than_it_overlap():
+    """A station needs time between two units (live, 7 Dec: one shuttle off its dock, the next on it, 1.8 to
+    4.6 s): its bookings block that long on either side, so a quote's start leaves it, and two bookings
+    closer than it are a conflict."""
+    bookings, now = BookingList(changeover=3.0), 100.0
+    first, _ = bookings.book("a", "a-agent", "fill", 110.0, 8.0, now)
+    assert bookings.window(first) == (107.0, 121.0)
+    assert bookings.earliest(8.0, 110.0, now, "b") == 121.0                  # after it, with the changeover
+    assert bookings.earliest(4.0, 100.0, now, "b") == 100.0                  # before it: 104 + 3 <= 110
+    assert bookings.earliest(8.0, 100.0, now, "b") == 121.0                  # 108 + 3 > 110: after it
+    _, conflicts = bookings.book("b", "b-agent", "fill", 120.0, 8.0, now)
+    assert [c.unit for c in conflicts] == ["a"]                              # 2 s after its end: too close
+    _, conflicts = bookings.book("c", "c-agent", "fill", 124.0, 8.0, now)
+    assert [c.unit for c in conflicts] == ["b"]                              # 3 s after a's end: not a's
+
+
+def test_a_station_quotes_its_busy_windows_with_its_changeover():
+    from aaspire_mas.baby.resource import Skill, SkillResource, required
+    from aaspire_mas.protocols.planning import timing_element
+    from aaspire_mas.protocols.quotes import Quote
+
+    class Clock:
+        def now(self):
+            return 100.0
+
+    class Station(SkillResource):                 # (not started: its clock, its module in Execute)
+        clock, module_ok = Clock(), True
+    station = Station("filler", [Skill("Fill", 8.0)], changeover=3.0)
+    station.bookings.book("a", "a-agent", "fill", 110.0, 8.0, 100.0)
+    request = I40Message("requestQuote", "b-agent", "filler", "c", [required("Fill"), timing_element(100.0, 8.0, "")])
+    quote = Quote.from_element(station.quote(request).element())
+    assert quote.busy == [(107.0, 121.0)] and quote.earliest == 121.0
+    assert quote.start(95.0) == 121.0

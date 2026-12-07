@@ -84,12 +84,14 @@ class SkillResource(Moduled, Stationed, Agent):
     controls = Agent.controls + (TAKE_OUT, PUT_BACK, RECOVER)
 
     def __init__(self, address: str, skills: list[Skill], station: tuple[float, float, float] | None = None,
-                 module: SimulatedModule | None = None, runtime=None):
+                 module: SimulatedModule | None = None, changeover: float = 0.0, runtime=None):
+        """``changeover``: seconds between two units (on the table: one shuttle off the dock, the next on it),
+        kept free between its bookings."""
         super().__init__(address, runtime)
         self.module = module if module is not None else SimulatedModule()
         self.skills = {s.name: s for s in skills}
         self.station = station
-        self.bookings = BookingList()
+        self.bookings = BookingList(changeover=changeover)
         self.events = Events(self)
         self.proposed: dict[str, tuple[Skill, float]] = {}       # by conversation: the skill, until when
         self.doing: tuple[str, str] | None = None                 # (unit, step) running now
@@ -180,9 +182,10 @@ class SkillResource(Moduled, Stationed, Agent):
             quote.skill, quote.duration, quote.setup = skill.name, skill.duration, 0.0 if skill.built else skill.setup
             quote.station = self.station
             unit = request.context.get("unit") or request.sender
-            quote.busy = [(b.start, b.end) for b in self.bookings.blocking(now, unit, priority)]
+            # each window with the changeover on either side, so the unit's own fits between them with it
+            quote.busy = [self.bookings.window(b) for b in self.bookings.blocking(now, unit, priority)]
             if self.doing:
-                quote.busy.append((now, self.free_at))
+                quote.busy.append((now, self.free_at + self.bookings.changeover))
             quote.earliest = fit(quote.busy, quote.setup + quote.duration, max(after, now))
             if kind == READY and quote.earliest > max(after, now) + 1e-9:
                 quote.kind = BUSY

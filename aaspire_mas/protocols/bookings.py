@@ -96,10 +96,16 @@ def priority_of(text: str) -> list:
 
 
 class BookingList:
-    """A resource's bookings. ``now`` is the agent's clock's."""
+    """A resource's bookings. ``now`` is the agent's clock's. ``changeover``: the seconds the resource needs
+    between two units (on the table: one shuttle off its dock, the next on it): two bookings closer than that
+    overlap, and each booking blocks that long before and after it."""
 
-    def __init__(self, ttl: float = TTL):
-        self.ttl, self.bookings = ttl, {}
+    def __init__(self, ttl: float = TTL, changeover: float = 0.0):
+        self.ttl, self.bookings, self.changeover = ttl, {}, changeover
+
+    def window(self, booking: Booking) -> tuple[float, float]:
+        """What a booking blocks for the others: its own window and the changeover on either side."""
+        return booking.start - self.changeover, booking.end + self.changeover
 
     def expire(self, now: float) -> list[Booking]:
         """Tentative bookings not renewed, and confirmed ones never started, expire; ended ones are
@@ -117,7 +123,8 @@ class BookingList:
         return sorted((b for b in self.bookings.values() if b.state in LIVE), key=lambda b: b.start)
 
     def conflicts(self, start: float, end: float, now: float, unit: str = "") -> list[Booking]:
-        return [b for b in self.live(now) if b.unit != unit and b.overlaps(start, end)]
+        c = self.changeover
+        return [b for b in self.live(now) if b.unit != unit and b.overlaps(start - c, end + c)]
 
     def blocking(self, now: float, unit: str = "", priority: str | None = None) -> list[Booking]:
         """The others' bookings ``unit`` plans around (with ``priority``: not those of units below it
@@ -134,7 +141,7 @@ class BookingList:
     def earliest(self, duration: float, after: float, now: float, unit: str = "", priority: str | None = None) -> float:
         """The first start at or after ``after`` where ``duration`` fits between the bookings ``unit``
         plans around (``blocking``)."""
-        return fit([(b.start, b.end) for b in self.blocking(now, unit, priority)], duration, max(after, now))
+        return fit([self.window(b) for b in self.blocking(now, unit, priority)], duration, max(after, now))
 
     def book(self, unit: str, agent: str, step: str, start: float, duration: float, now: float,
              tentative: bool = True, priority: str = "") -> tuple[Booking, list[Booking]]:
