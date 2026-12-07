@@ -245,12 +245,15 @@ class CoordinatedTablePort:
         self._last_t = 0.0
         self.out: set[int] = set()             # shuttles out of service (switched off, a fault not cleared)
         self._faulted: dict[int, float] = {}   # since when a shuttle reads in a fault
-        lay = self.graph.layout
-        if getattr(self.graph, "buffers", None):    # the layout's own (free mode: every slot is a place)
-            cells = [next(iter(self.graph.places[b].cells)) for b in self.graph.buffers]
+        g = self.graph
+        lay = getattr(g, "routing", g.layout)       # the xbot-sized slots (the graph's cells may be finer)
+        fine_of = getattr(g, "_fine_of", lambda c: frozenset([c]))
+        if getattr(g, "buffers", None):              # the layout's own (free mode: every slot is a place)
+            cells = [lay.cell_at(g.places[b].x, g.places[b].y) for b in g.buffers]
         else:                                        # the slots of no place (not the ones left unused)
-            owned = {c for p in self.graph.places.values() if p.kind != "spot" for c in p.cells}
-            cells = sorted(lay.cells - owned - getattr(self.graph, "unused_cells", frozenset()))
+            owned = {c for p in g.places.values() if p.kind != "spot" for c in p.cells}
+            unused = getattr(g, "unused_cells", frozenset())
+            cells = sorted(c for c in lay.cells if not fine_of(c) & owned and not fine_of(c) & unused)
         self.buffers = {f"B:{c[0]},{c[1]}": tuple(v * 1.0 for v in lay.center(c)) for c in cells}   # name: (x, y) m
         self.gone: set[int] = set()            # its product agent said go
         self.waiting: dict[int, bool] = {}     # at a waiting place, said so (a leg to ``wait``)
