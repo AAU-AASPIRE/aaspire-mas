@@ -53,7 +53,7 @@ from aaspire_mas.protocols.travel import Pose, TableTravel, TravelModel
 from aaspire_mas.protocols.quotes import QUOTING
 
 from .resource import required
-from .transport_agent import LEG_HELD_UP, OUTFEED, SHUTTLE_FAULT, STATION_BLOCKED, TRANSPORTING, WAIT
+from .transport_agent import INFEED, LEG_HELD_UP, OUTFEED, SHUTTLE_FAULT, STATION_BLOCKED, TRANSPORTING, WAIT
 
 
 @dataclass(frozen=True)
@@ -140,6 +140,7 @@ class RecipeProduct(Agent):
         self.planner = Planner(self, self.settings.horizon, self.settings.answer_seconds, policy=self.settings.policy,
                                travel=self.settings.travel, position=lambda: self.at, carrier=self.settings.transport,
                                book_ahead=self.settings.book_ahead)
+        self.planner.pickup = self._pickup if self.settings.transport else None
         self.events = Events(self)
         self._replan = asyncio.Event()
         self.replan_why = ""
@@ -460,6 +461,17 @@ class RecipeProduct(Agent):
                         step=slot.task.id, why=why, was=slot.agent)
             self.switched.add(slot.task.id)
             await self.planner.give_back(leg_of(slot.task.id))
+
+    async def _pickup(self) -> float:
+        """On no shuttle yet: in how many seconds one can be on the Infeed's dock for it, as its carrier quotes
+        it (the shuttles coming home; 0 when it is on one, or nobody knows). Its first plan starts then, not
+        now: a loading booked now while every shuttle is still out was late by the way home (7 Dec)."""
+        if not self.carrier or self.shuttle is not None:
+            return 0.0
+        now = self.clock.now()
+        task = Task("pickup", [f"cap/{TRANSPORTING}/{self.carrier}"], [required(TRANSPORTING), _prop("To", INFEED)])
+        quotes = [q for q in await self.planner.quotes(task, now, self.priority) if q.doable]
+        return max(0.0, quotes[0].earliest - now) if quotes else 0.0
 
     async def _find_carrier(self) -> str | None:
         """The transport agent: a quote for Transporting asked of every resource agent, the one that can

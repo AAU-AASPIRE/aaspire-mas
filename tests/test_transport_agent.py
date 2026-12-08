@@ -74,6 +74,13 @@ def test_the_infeed_s_loadings_are_booked_a_changeover_apart_and_the_shuttles_go
     assert all(planned.port.idle(x) for x in planned.port.shuttles) or planned.transport.units == {}
     at_outfeed = [e[2] for e in planned.port.events if e[3] == "Outfeed"]
     assert at_outfeed == ["arrived", "left"] * 4          # let go there once unloaded, not abandoned
+    # a unit let in when a shuttle was set free plans from when that shuttle can be home, not from now
+    first = {}
+    for e in tracer.entries:
+        if e.get("kind") == "decision" and e.get("what") == "next step":
+            first.setdefault(e["agent"], e["plan"][0])
+    later = [u.address for u in batch.units][2:]
+    assert all(first[u]["step"] == "load" and first[u]["arrival"] > 0.5 for u in later)
 
 
 def test_without_agents_at_the_ends_the_transport_agent_loads_and_unloads_on_its_legs():

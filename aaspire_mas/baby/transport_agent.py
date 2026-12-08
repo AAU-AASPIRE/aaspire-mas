@@ -207,6 +207,11 @@ class TransportAgent(Agent):
             seconds = times.get((self.stations.get(frm, frm), self.stations.get(to, to)), 5.0)
             quote = Quote(READY, self.address, self.address, valid_until=now + QUOTE_SECONDS)
             quote.skill, quote.duration, quote.earliest = TRANSPORTING, seconds, max(after, now)
+            unit = str(message.context.get("unit") or message.sender)
+            if self.stations.get(to, to) == INFEED and unit not in self.units:   # on no shuttle yet: picked up
+                pickup = await self._pickup()
+                if pickup is not None:
+                    quote.duration, quote.earliest = 0.0, max(after, now + pickup)
         return message.answer(QUOTE, [quote.element()], b.PROVIDER)
 
     async def booking(self, message: I40Message) -> I40Message:
@@ -256,6 +261,24 @@ class TransportAgent(Agent):
         return call.answer(b.PROPOSAL, [{"modelType": "SubmodelElementCollection", "idShort": "Offer", "value": [
             _prop("Resource", self.address), _prop("Skill", TRANSPORTING), _prop("Shuttle", int(shuttle)),
             _prop("To", to)]}], b.PROVIDER)
+
+    async def _pickup(self) -> float | None:
+        """For a unit on no shuttle yet: in how many seconds a shuttle can be on the Infeed's dock for it, the
+        soonest of those nobody has: 0 for one standing on the dock, else its way there alone from where it is
+        (one in the queue, or on its way home from the Outfeed). None: every shuttle is someone's."""
+        taken = {p[1] for p in self.proposed.values()} | set(self.units.values()) | self.out
+        free = [s for s in self.port.shuttles if s not in taken]
+        if not free:
+            return None
+        idle = await self._table(lambda: {s: self.port.idle(s) for s in free})
+        ranks = await self._table(lambda: {s: self.port.queue_rank(s) for s in free})
+        if any(idle[s] and ranks[s] == 0 for s in free):
+            return 0.0
+        travel_from = getattr(self.port, "travel_from", None)
+        if travel_from is None:
+            return None
+        found = [t[INFEED] for s in free if INFEED in (t := await self._table(travel_from, s))]
+        return min(found) if found else None
 
     async def _free_shuttle(self, unit: str) -> int | None:
         """A shuttle for a unit's first leg: empty, in service, nearest the Infeed's dock (taken now, so

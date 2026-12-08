@@ -45,7 +45,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 import json
-from typing import Callable, Iterable
+from typing import Awaitable, Callable, Iterable
 
 from ..message import I40Message, new_id
 from . import bidding as b
@@ -269,6 +269,7 @@ class Planner:
                  search_limit: int = 20_000, carrier: str | None = None, book_ahead: int | None = None):
         self.agent, self.horizon, self.quote_seconds, self.book_seconds = agent, horizon, quote_seconds, book_seconds
         self.book_ahead = horizon if book_ahead is None else min(book_ahead, horizon)   # booked beyond the next
+        self.pickup: Callable[[], Awaitable[float]] | None = None   # seconds before the unit can set off at all
         self.policy_name = policy if isinstance(policy, str) else getattr(policy, "__name__", "custom")
         self.policy = POLICIES[policy] if isinstance(policy, str) else policy
         self.yields, self.travel, self.position, self.search_limit = yields, travel, position, search_limit
@@ -351,7 +352,8 @@ class Planner:
             tasks = graph.within(self.horizon)
             answers = await asyncio.gather(*(self.quotes(t, now, priority_key) for t in tasks))
             quoted = {t.id: [q for q in qs if q.doable] for t, qs in zip(tasks, answers)}
-            sequence = self.search(graph, quoted, now, at)
+            off = now + (await self.pickup() if self.pickup else 0.0)    # (no shuttle yet: when one is there)
+            sequence = self.search(graph, quoted, off, at)
             plan = Plan()
             if not sequence:
                 ready = {t.id for t in graph.ready()}
@@ -362,7 +364,7 @@ class Planner:
                 break
             head = sequence[0]
             agent.decide("next step", f"{head.task.id} at {head.quote.agent}",
-                         alternatives=[self.option(t, q, now, at).summary(now) for t in graph.ready() for q in quoted.get(t.id, ())],
+                         alternatives=[self.option(t, q, off, at).summary(now) for t in graph.ready() for q in quoted.get(t.id, ())],
                          criteria=f"policy {self.policy_name} over the next {len(sequence)} steps", step=head.task.id,
                          plan=[o.summary(now) for o in sequence], priority=key_for(priority_key, head.task.id),
                          attempt=attempt)
