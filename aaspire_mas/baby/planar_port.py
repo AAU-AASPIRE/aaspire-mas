@@ -182,10 +182,13 @@ class CoordinatedTablePort:
     moving up a queue is routed on as soon as the place ahead frees instead of stopping at each place.
 
     The times it gives back are estimates from the route graph (``travel``), with slack: nothing is held
-    to them. Events, as ``PlannedTable``'s: (time, shuttle, what, station).
+    to them. The slack is ``slack`` times the route graph's time and ``slack_s`` more: live (7 Dec) a move with
+    nothing in its way took 1.16 to 1.31 times the route graph's time, so no seconds are added (1.0 s before:
+    the units' bookings 1.0 to 1.4 s too late). A wait for a dock is no travel: the station's busy window,
+    widened by its changeover, holds it. Events, as ``PlannedTable``'s: (time, shuttle, what, station).
     """
 
-    def __init__(self, layout, route_spec, driver, end: str = "Infeed", slack: float = 1.3, slack_s: float = 1.0,
+    def __init__(self, layout, route_spec, driver, end: str = "Infeed", slack: float = 1.3, slack_s: float = 0.0,
                  speed: float = 0.5, accel: float = 2.0, paths: str = "auto", window_s: float = 5.0,
                  replan_s: float = 1.0, stable_s: float = 0.5, simple: bool = False, joint: bool = False,
                  joint_nodes: int = 60, visits: bool = False, keep_clear: bool = False, keep_s: float = 0.0,
