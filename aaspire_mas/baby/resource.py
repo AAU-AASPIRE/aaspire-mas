@@ -16,7 +16,7 @@ put back, recover (its module to Execute again after a fault).
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 
 from aaspire_mas import Agent, Cyclic
@@ -50,6 +50,13 @@ class Skill:
     setup: float = 0.0               # creating it, when only described
     fails: int = 0                   # the next n runs fail
     covers: tuple[str, ...] = ()     # other skills it does too (a stoppering with its inspection built in)
+    # On a module (``ModuleResource``): the capability whose skill it runs (default: the module's skill of
+    # this name); its parameter values (the skill's defaults for the rest); or ``plan_for``: a skill of this
+    # name planned for that capability with these values (modplan), giving ``results``.
+    capability: str = ""
+    values: dict = field(default_factory=dict)
+    plan_for: str = ""
+    results: tuple[str, ...] = ()
 
 
 @dataclass
@@ -231,18 +238,16 @@ class SkillResource(Moduled, Stationed, Agent):
             if refused := self.permitted("run", resource=self.address, skill=skill.name, arguments={}):
                 raise StepFailed(refused)
             self.bookings.mark(unit, step, STARTED)
-            await clock.sleep(skill.duration)
-            if self.module.state != EXECUTE:
-                raise StepFailed(f"{self.address}'s module left Execute ({state_name(self.module.state)})")
-            if skill.fails > 0:
-                skill.fails -= 1
-                raise StepFailed(f"{skill.name} failed on {self.address}")
+            results = await self.execute(skill)
             self.bookings.mark(unit, step, BOOKED_DONE)
             self.runs.append(Run(unit, step, skill.name, started, clock.now(), "done", reconfigured))
             return [{"modelType": "SubmodelElementCollection", "idShort": "Result", "value": [
                 {"modelType": "Property", "idShort": "Skill", "valueType": "xs:string", "value": skill.name},
                 {"modelType": "Property", "idShort": "Reconfigured", "valueType": "xs:boolean", "value": str(reconfigured).lower()},
                 {"modelType": "SubmodelElementCollection", "idShort": "Results", "value": [
+                    *({"modelType": "Property", "idShort": k, "value": str(v),
+                       "valueType": "xs:double" if isinstance(v, float) else "xs:string"}
+                      for k, v in results.items()),
                     {"modelType": "Property", "idShort": "Seconds", "valueType": "xs:double",
                      "value": str(round(clock.now() - started, 3))}]}]}]
         except Exception as e:
@@ -254,11 +259,25 @@ class SkillResource(Moduled, Stationed, Agent):
             self.doing = None
             await self.publish_state()
 
+    async def execute(self, skill: Skill) -> dict:
+        """Run the skill; its results. Simulated: its duration on the clock."""
+        await self.clock.sleep(skill.duration)
+        if self.module.state != EXECUTE:
+            raise StepFailed(f"{self.address}'s module left Execute ({state_name(self.module.state)})")
+        if skill.fails > 0:
+            skill.fails -= 1
+            raise StepFailed(f"{skill.name} failed on {self.address}")
+        return {}
+
+    async def build(self, skill: Skill) -> None:
+        """Create the skill. Simulated: its setup time on the clock."""
+        await self.clock.sleep(skill.setup)
+
     async def reconfigure(self, skill: Skill, unit: str, step: str) -> None:
         """Create the described skill: only now, a proposal that needs it having been accepted."""
         self.decide(f"reconfigure for {skill.name}", skill.name, alternatives=["reconfigure now", "refuse"],
                     criteria="a proposal that needs it was accepted (binding)", unit=unit, step=step, setup=skill.setup)
-        await self.clock.sleep(skill.setup)
+        await self.build(skill)
         skill.built = True
         await self.events.publish(RECONFIGURED, skill=skill.name, setup=skill.setup)
         await self._announce(self.lifecycle)                  # its interface: the skill built
