@@ -36,6 +36,7 @@ from aaspire_mas.protocols.planning import CLOSED, FILLED_OPEN, OPEN
 from aaspire_mas.protocols.travel import MANHATTAN, TravelModel
 
 from .product import RecipeProduct, Settings, Step
+from .module_resource import ModuleResource
 from .resource import Run, Skill, SkillResource
 
 STATIONS: dict[str, list[Skill]] = {
@@ -114,19 +115,23 @@ class Line:
 async def start(supervisor_name: str = "supervisor", resources: dict[str, list[Skill]] | None = None,
                 journal: JournalStore | None = None, watch_line: bool = True,
                 stations: dict[str, tuple[float, float, float]] | None = None, module_seconds: float = 0.2,
-                changeover: float = 0.0) -> Line:
+                changeover: float = 0.0, modules: dict | None = None) -> Line:
     """The line's start-up, in order: supervisor, recorder, resource agents (each ready before the next).
-    ``changeover``: each station's seconds between two units (``SkillResource``)."""
+    ``changeover``: each station's seconds between two units (``SkillResource``). ``modules``: the stations
+    with a module (a ``HeldModule`` by station): their agents run and build their skills on it
+    (``ModuleResource``); the others' modules are simulated."""
     supervisor = Supervisor(supervisor_name, watch_line=watch_line)
     await supervisor.start()
     line = Line(supervisor, journal=journal)
     if journal is not None:
         await supervisor.supervise(Child("recorder", lambda previous: Recorder(journal)))
+    modules = modules or {}
     for name, skills in (resources or {}).items():
         at = (stations or {}).get(name)
-        agent = await supervisor.supervise(Child(name, lambda previous, n=name, s=skills, at=at: SkillResource(
+        agent = await supervisor.supervise(Child(name, lambda previous, n=name, s=skills, at=at: (
+            ModuleResource if n in modules else SkillResource)(
             n, s, previous.station if previous is not None else at,
-            previous.module if previous is not None else SimulatedModule(seconds=module_seconds),
+            previous.module if previous is not None else modules.get(n) or SimulatedModule(seconds=module_seconds),
             changeover=changeover), PERMANENT))
         if agent is not None:
             line.resources[name] = agent
@@ -147,5 +152,5 @@ async def order(line: Line, units: int, wip: int = 3, steps: list[Step] | None =
     return agent
 
 
-__all__ = ["LAB", "LAB_ENDS", "LAB_LOAD", "LAB_UNLOAD", "Line", "RecipeProduct", "Run", "STATIONS", "Settings", "Skill", "SkillResource", "Step", "VIAL",
+__all__ = ["LAB", "LAB_ENDS", "LAB_LOAD", "LAB_UNLOAD", "Line", "ModuleResource", "RecipeProduct", "Run", "STATIONS", "Settings", "Skill", "SkillResource", "Step", "VIAL",
            "MemoryJournal", "lab", "order", "recipe", "start", "stations"]

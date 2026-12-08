@@ -163,7 +163,7 @@ async def start_planned(table: str = "lab", shuttles: int = 3, driver=None, rule
                         policy: str = "earliest-finish", settings: Settings | None = None,
                         threaded: bool = False, motion: str = "coordinated", motion_options: dict | None = None,
                         period: float = 0.05, ends: bool = True, changeover: float = CHANGEOVER_S,
-                        learn: bool = True, learned: str | None = None) -> Planned:
+                        learn: bool = True, learned: str | None = None, modules: dict | None = None) -> Planned:
     """The line on the table: resource agents at the stations, the transport agent on the table (``driver``:
     planar's simulated one by default, the shuttles in the Infeed's queue), ticking the table every ``period`` s
     (shorter: each move sent sooner after the one before it ends; 20 ms about 2% quicker in simulation).
@@ -174,7 +174,8 @@ async def start_planned(table: str = "lab", shuttles: int = 3, driver=None, rule
     ``changeover``: each station's seconds between two units, kept free between its bookings.
     ``learn``: the transport agent learns its travel times from its legs (``TravelLearning``), starting from
     ``learned`` (a file of the moves of a run on the same layout) and saving them there; False: the table's
-    fixed slack (before 8 Dec)."""
+    fixed slack (before 8 Dec).
+    ``modules``: the stations' agents with a module (``HeldModule``, by agent: ``ModuleResource``)."""
     from .planar_port import CoordinatedTablePort, PlannedTablePort
     spec = routes(table)
     at = poses(spec)
@@ -190,7 +191,7 @@ async def start_planned(table: str = "lab", shuttles: int = 3, driver=None, rule
     agents = {a: s for a, s in (AGENTS | (ENDS if ends else {})).items() if s in at}
     skills = LAB_SKILLS | LAB_ENDS
     line = await start(resources={a: skills[a] for a in agents}, stations={a: at[s] for a, s in agents.items()},
-                       changeover=changeover)
+                       changeover=changeover, modules=modules)
     learning = TravelLearning.load(learned, start=getattr(port, "slack", 1.3)) if learn else None
     transport = await line.supervisor.supervise(Child("transport", lambda previous: TransportAgent("transport", port, agents,
                                                                                          threaded=threaded,
