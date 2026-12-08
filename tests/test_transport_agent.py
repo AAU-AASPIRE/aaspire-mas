@@ -57,6 +57,10 @@ def test_the_units_negotiate_their_stations_and_the_table_carries_them_without_a
     assert all(x["open"] > 0 and x["waiting filled open"] >= 0 for x in found["units"])
     # the fillers side by side: both used
     assert {x["filler"] for x in found["units"]} == {"filler-1", "filler-2"}
+    # the transport agent learned its travel times from the legs between two stations, and published them
+    travel = [e for e in tracer.entries if e.get("kind") == "table" and e.get("event") == "travel"]
+    assert any(e["counted"] for e in travel) and planned.port.factors
+    assert all(1.0 <= f <= 1.6 for f in planned.port.factors.values())
 
 
 def test_the_infeed_s_loadings_are_booked_a_changeover_apart_and_the_shuttles_go_home_after_unloading():
@@ -429,7 +433,7 @@ def test_a_shuttle_held_up_for_the_outfeed_is_not_said_there_is_no_other():
 
     stations = {1: "Outfeed", 2: "Filling2"}
     agent = NS(port=NS(held_up=stations.get), legs={"u1": None, "u2": None}, units={"u1": 1, "u2": 2},
-               held=set(), _table=table, trace=lambda *a, **k: None, events=NS(publish=publish), agents={})
+               held=set(), was_held=set(), _table=table, trace=lambda *a, **k: None, events=NS(publish=publish), agents={})
     asyncio.run(TransportAgent._held_up(agent))
     assert said == ["Filling2"]
 
@@ -451,7 +455,7 @@ def test_a_held_up_shuttle_moving_on_is_said_once():
 
     stations = {1: "Filling2"}
     agent = NS(port=NS(held_up=stations.get, travel_from=lambda x: {}), legs={"u1": None}, units={"u1": 1},
-               held=set(), _table=table, trace=lambda *a, **k: None, events=NS(publish=publish), agents={})
+               held=set(), was_held=set(), _table=table, trace=lambda *a, **k: None, events=NS(publish=publish), agents={})
     asyncio.run(TransportAgent._held_up(agent))
     asyncio.run(TransportAgent._held_up(agent))
     stations.clear()                                            # it moves on

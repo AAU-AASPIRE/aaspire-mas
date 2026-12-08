@@ -42,6 +42,7 @@ from aaspire_mas.protocols.cnp import Awards, Calls, serve_calls
 from aaspire_mas.protocols.events import RELEASED, Events
 from aaspire_mas.protocols.planning import timing_of
 from aaspire_mas.protocols.quotes import CANNOT_DO, QUOTE, QUOTING, READY, REQUEST, UNAVAILABLE, Quote
+from aaspire_mas.protocols.travel import TravelLearning
 
 from .resource import required_of
 
@@ -108,10 +109,13 @@ class TransportAgent(Agent):
     protocols = ((b.BIDDING, b.PROVIDER), (QUOTING, b.PROVIDER), (BOOKING, b.PROVIDER))
 
     def __init__(self, address: str, port: TablePort, stations: dict[str, str], load_s: float = 2.0,
-                 unload_s: float = 2.0, period: float = 0.05, threaded: bool = False, previous=None, runtime=None):
+                 unload_s: float = 2.0, period: float = 0.05, threaded: bool = False, previous=None, runtime=None,
+                 learning: TravelLearning | None = None, learned: str | None = None):
         """``stations``: resource agent -> the table's station it stands at. ``threaded``: the table on a
         thread of its own, one call at a time (on the wall clock: a plan that takes seconds must not stop
-        the agents' clock; in simulated time not, its clock would run on meanwhile)."""
+        the agents' clock; in simulated time not, its clock would run on meanwhile). ``learning``: its
+        travel times learned from its own legs (``TravelLearning``; None: the table's fixed slack), saved to
+        ``learned`` after each change."""
         super().__init__(address, runtime)
         self.threaded = threaded
         self._lock = asyncio.Lock()
@@ -139,6 +143,11 @@ class TransportAgent(Agent):
         self.blocked: set[str] = set()               # stations blocked for good
         self.events = Events(self)
         self.context.update(resource=address)
+        self.learning, self.learned = learning, learned
+        self.last_station: dict[str, str | None] = {}     # unit -> the station its shuttle left (its leg's start)
+        self.was_held: set[str] = set()                    # units held up on their leg under way
+        if learning is not None and hasattr(port, "factors"):
+            port.factors.update(learning.factors())
 
     def key(self) -> str:
         return f"cap/{TRANSPORTING}/{self.address}"
@@ -326,6 +335,7 @@ class TransportAgent(Agent):
         step = str(values.get("Step") or "")
         self.bookings.mark(unit, step, "started")
         self.performing[unit] = (accept, station, step)
+        self.was_held.discard(unit)
         await self._table(self.port.go, shuttle, self.clock.now())          # held at a station: it leaves now
         await self._table(self.port.submit, shuttle, priority_key, legs, INFEED, self.clock.now())
         self.trace("table", event="leg", unit=unit, shuttle=shuttle, to=to, station=station)
@@ -359,6 +369,7 @@ class TransportAgent(Agent):
         self.legs.pop(unit, None)
         self.performing.pop(unit, None)
         self.bookings.mark(unit, step, "done")
+        await self._learn(unit, station, self.clock.now() - started)
         shuttle = self.units.get(unit)
         if unit in self.unloading:                                   # unloaded: the shuttle goes home
             self.unloading.discard(unit)
@@ -367,6 +378,25 @@ class TransportAgent(Agent):
         return [{"modelType": "SubmodelElementCollection", "idShort": "Result", "value": [
             _prop("Shuttle", int(shuttle) if shuttle is not None else -1), _prop("Station", station),
             _prop("Seconds", round(self.clock.now() - started, 3))]}]
+
+    async def _learn(self, unit: str, station: str, took: float) -> None:
+        """A leg from one station to another, not held up on its way: counted for that pair's travel time
+        (``TravelLearning``); the table's travel times published again when its factor has changed."""
+        frm, self.last_station[unit] = self.last_station.get(unit), (station if station not in (WAIT, OUTFEED) else None)
+        if self.learning is None or not hasattr(self.port, "factors") or frm is None or frm == station                 or unit in self.was_held:
+            return
+        route = self.port.route_seconds().get((frm, station), 0.0)
+        before = self.port.factor(frm, station)
+        found = self.learning.observe(frm, station, route, took)
+        self.trace("table", event="travel", unit=unit, frm=frm, station=station, took=round(took, 3),
+                   route=round(route, 3), counted=found is not None, factor=round(found or before, 3))
+        if found is None or abs(found - before) < 0.02:
+            return
+        self.port.factors[(frm, station)] = found
+        await self.runtime.transport.publish(f"transport/{self.address}/travel", json.dumps(self.port.travel()).encode(),
+                                             keep=True, history=1)
+        if self.learned:
+            self.learning.save(self.learned)
 
     async def _answer_when_there(self, unit: str, accept: I40Message, station: str, step: str) -> None:
         """A leg its last incarnation accepted: answered on the same conversation when it ends."""
@@ -450,6 +480,7 @@ class TransportAgent(Agent):
                     await self.events.publish(LEG_HELD_UP, unit=unit, shuttle=shuttle, held=False)
             elif unit not in self.held:
                 self.held.add(unit)
+                self.was_held.add(unit)
                 self.trace("table", event="held up", shuttle=shuttle, station=station, unit=unit)
                 # with the travel from where its shuttle is now to each station, for the unit's choice
                 times = await self._table(self.port.travel_from, shuttle) if hasattr(self.port, "travel_from") else {}

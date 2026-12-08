@@ -179,6 +179,7 @@ class RecipeProduct(Agent):
             self.add_behaviour(behaviour)
         if self.settings.transport:
             self._faults = await self.events.subscribe(SHUTTLE_FAULT, history=False)
+            self._travel = await self.runtime.transport.subscribe(f"transport/{self.carrier}/travel")
             self._held = await self.events.subscribe(LEG_HELD_UP, history=False)
             self.add_behaviour(HeldWatch())
             # a station blocked before this unit started counts too (the events' history)
@@ -239,6 +240,7 @@ class RecipeProduct(Agent):
         while not self.graph.finished and not self.quarantined:
             await self.unpaused()
             self._replan.clear()
+            await self._fresh_travel()
             plan = await self.planner.make(self.graph, self.priority)
             plans += 1
             if plan.signature() != self.signature:
@@ -461,6 +463,16 @@ class RecipeProduct(Agent):
                         step=slot.task.id, why=why, was=slot.agent)
             self.switched.add(slot.task.id)
             await self.planner.give_back(leg_of(slot.task.id))
+
+    async def _fresh_travel(self) -> None:
+        """The table's travel times as its transport agent last published them (it learns them from its legs):
+        the latest one taken for the next plan."""
+        found = getattr(self, "_travel", None)
+        latest = None
+        while found is not None and (sample := await found.get(0)) is not None:
+            latest = sample
+        if latest is not None:
+            self.planner.travel = TableTravel.from_json(latest.payload, self.settings.travel)
 
     async def _pickup(self) -> float:
         """On no shuttle yet: in how many seconds one can be on the Infeed's dock for it, as its carrier quotes

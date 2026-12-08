@@ -39,7 +39,7 @@ import sys
 
 from aaspire_mas import Runtime, SimClock, run
 from aaspire_mas.protocols.planning import OPEN
-from aaspire_mas.protocols.travel import MANHATTAN, TravelModel
+from aaspire_mas.protocols.travel import MANHATTAN, TravelLearning, TravelModel
 from aaspire_mas.supervisor import PERMANENT, Child
 from aaspire_mas.trace import MemoryTracer
 
@@ -162,7 +162,8 @@ class Planned:
 async def start_planned(table: str = "lab", shuttles: int = 3, driver=None, rule: str = "state",
                         policy: str = "earliest-finish", settings: Settings | None = None,
                         threaded: bool = False, motion: str = "coordinated", motion_options: dict | None = None,
-                        period: float = 0.05, ends: bool = True, changeover: float = CHANGEOVER_S) -> Planned:
+                        period: float = 0.05, ends: bool = True, changeover: float = CHANGEOVER_S,
+                        learn: bool = True, learned: str | None = None) -> Planned:
     """The line on the table: resource agents at the stations, the transport agent on the table (``driver``:
     planar's simulated one by default, the shuttles in the Infeed's queue), ticking the table every ``period`` s
     (shorter: each move sent sooner after the one before it ends; 20 ms about 2% quicker in simulation).
@@ -170,7 +171,10 @@ async def start_planned(table: str = "lab", shuttles: int = 3, driver=None, rule
     ``ends``: the Infeed and the Outfeed are stations with a resource agent each (the robot's, ``ENDS``): a
     vial's recipe begins with its loading and ends with its unloading, booked like its other steps (so its
     plans count the Infeed's queue); False: the transport agent loads and unloads on its legs (before 7 Dec).
-    ``changeover``: each station's seconds between two units, kept free between its bookings."""
+    ``changeover``: each station's seconds between two units, kept free between its bookings.
+    ``learn``: the transport agent learns its travel times from its legs (``TravelLearning``), starting from
+    ``learned`` (a file of the moves of a run on the same layout) and saving them there; False: the table's
+    fixed slack (before 8 Dec)."""
     from .planar_port import CoordinatedTablePort, PlannedTablePort
     spec = routes(table)
     at = poses(spec)
@@ -187,10 +191,13 @@ async def start_planned(table: str = "lab", shuttles: int = 3, driver=None, rule
     skills = LAB_SKILLS | LAB_ENDS
     line = await start(resources={a: skills[a] for a in agents}, stations={a: at[s] for a, s in agents.items()},
                        changeover=changeover)
+    learning = TravelLearning.load(learned, start=getattr(port, "slack", 1.3)) if learn else None
     transport = await line.supervisor.supervise(Child("transport", lambda previous: TransportAgent("transport", port, agents,
                                                                                          threaded=threaded,
                                                                                          period=period,
-                                                                                         previous=previous),
+                                                                                         previous=previous,
+                                                                                         learning=learning,
+                                                                                         learned=learned),
                                                       PERMANENT))
     steps = LAB_VIAL + ([LAB_INSPECT] if "inspector" in agents else [])
     if "infeed" in agents and "outfeed" in agents:          # loaded first, unloaded last
