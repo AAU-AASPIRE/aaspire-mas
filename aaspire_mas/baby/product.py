@@ -85,7 +85,8 @@ class Move:
 
 @dataclass
 class Settings:
-    horizon: int = 3                      # steps booked beyond the next (12.5: 3)
+    horizon: int = 3                      # steps looked ahead beyond the next (12.5: 3)
+    book_ahead: int = 0                   # of those, booked tentatively (12.5: 0, the user 8 Dec; was 3)
     renew_seconds: float = 5.0            # tentative bookings renewed (12.5: 5 s)
     switch_share: float = 0.05            # its shuttle held up: another station taken if it finishes the step this
                                           # share of the time left sooner (12.5: 5 % of the cost; the user, 3 Dec)
@@ -137,7 +138,8 @@ class RecipeProduct(Agent):
         self._choosing = asyncio.Lock()
         self.carrier = self.settings.transport            # the transport agent that carries it (found at start)
         self.planner = Planner(self, self.settings.horizon, self.settings.answer_seconds, policy=self.settings.policy,
-                               travel=self.settings.travel, position=lambda: self.at, carrier=self.settings.transport)
+                               travel=self.settings.travel, position=lambda: self.at, carrier=self.settings.transport,
+                               book_ahead=self.settings.book_ahead)
         self.events = Events(self)
         self._replan = asyncio.Event()
         self.replan_why = ""

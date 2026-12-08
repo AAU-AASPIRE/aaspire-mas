@@ -16,9 +16,11 @@ plan is a sequence.
    default: the horizon's finish, then a built skill before a reconfiguration, then the shorter travel,
    then fewer bookings), ``nearest``, ``fastest``, ``least-loaded``, ``weighted``. The choice is journaled
    with every candidate for the next step (arrival, start, finish, distance) and the policy.
-3. **Bookings**: the next step firmly (``confirmed``), the rest tentatively, each at its planned start;
-   a booking kept from the last plan when it is the same step at the same resource and start (no
-   churn). A booking that overlaps one of a unit **above** this one (``priority``) gives way: the plan is
+3. **Bookings**: the next step firmly (``confirmed``) and the ``book_ahead`` steps after it tentatively,
+   each at its planned start; the steps beyond are looked ahead only, not booked (``book_ahead`` 0 on the
+   planned line, the user, 8 Dec: in simulation the bookings further ahead won no time, and most were
+   given back again). A booking is kept from the last plan when it is the same step at the same resource
+   and start (no churn). A booking that overlaps one of a unit **above** this one (``priority``) gives way: the plan is
    made again (the stations' quotes now count the booking above), at most ``yields`` times.
 4. **Renewals** (``renew``, every few seconds): the tentative bookings are renewed; a booking that
    lapsed, or one a unit above now overlaps, says the plan must be made again. **Due** (``due``): before
@@ -264,8 +266,9 @@ class Planner:
     def __init__(self, agent, horizon: int = 3, quote_seconds: float = 1.0, book_seconds: float = 2.0,
                  policy: str | Callable[[list[Option]], tuple] = "earliest-finish", yields: int = 3,
                  travel: TravelModel | None = None, position: Callable[[], Pose | None] | None = None,
-                 search_limit: int = 20_000, carrier: str | None = None):
+                 search_limit: int = 20_000, carrier: str | None = None, book_ahead: int | None = None):
         self.agent, self.horizon, self.quote_seconds, self.book_seconds = agent, horizon, quote_seconds, book_seconds
+        self.book_ahead = horizon if book_ahead is None else min(book_ahead, horizon)   # booked beyond the next
         self.policy_name = policy if isinstance(policy, str) else getattr(policy, "__name__", "custom")
         self.policy = POLICIES[policy] if isinstance(policy, str) else policy
         self.yields, self.travel, self.position, self.search_limit = yields, travel, position, search_limit
@@ -364,7 +367,7 @@ class Planner:
                          plan=[o.summary(now) for o in sequence], priority=key_for(priority_key, head.task.id),
                          attempt=attempt)
             gave_way = False
-            for position, option in enumerate(sequence):
+            for position, option in enumerate(sequence[:1 + self.book_ahead]):   # (the rest looked ahead only)
                 slot, above = await self._book(Slot(option.task, option.quote, planned=option), position == 0, priority_key)
                 if slot is None:
                     break                                # the resource took no booking: plan up to here

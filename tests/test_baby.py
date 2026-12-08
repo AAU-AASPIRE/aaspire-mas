@@ -135,7 +135,8 @@ def test_a_unit_gives_way_to_one_above_it_when_it_books_and_when_it_renews():
             filled = {u.address: u.history[0].start - now for u in (blocker, first, urgent)}
             # The label slot: "low" books it tentatively; "high" (due soon) later books over it.
             now = runtime.clock.now()
-            low = RecipeProduct("low", [Step("fill", "Fill", 10.0), Step("label", "Label", 4.0, ("fill",))], Settings())
+            low = RecipeProduct("low", [Step("fill", "Fill", 10.0), Step("label", "Label", 4.0, ("fill",))],
+                                Settings(book_ahead=1))         # (its label booked tentatively)
             await low.start()
             await asyncio.sleep(1)
             high = RecipeProduct("high", [Step("prep", "Prep", 8.0), Step("label", "Label", 4.0, ("prep",))],
