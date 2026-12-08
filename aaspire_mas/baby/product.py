@@ -118,7 +118,7 @@ class RecipeProduct(Agent):
         super().__init__(address, runtime)
         self.recipe, self.settings = recipe, settings or Settings()
         # Each step asked of every resource agent: each decides itself whether it can do it.
-        self.graph = Graph(Task(s.id, [b.EVERY_RESOURCE], [required(s.skill)], s.duration, s.after) for s in recipe)
+        self.graph = Graph(Task(s.id, [b.EVERY_RESOURCE], [required(s.skill)], s.duration, s.after, s.skill) for s in recipe)
         self.unit = f"urn:uuid:{uuid.uuid4()}"
         self.released_at: float | None = None             # admitted: the release order of the priority key
         self.history: list[Done] = []
@@ -284,6 +284,10 @@ class RecipeProduct(Agent):
             if done.outcome == "done":
                 self.graph.complete(head.task.id)
                 self.planner.done(head.task.id)
+                for step in self.graph.covered(head.quote.covers):     # done there too (built in)
+                    self.graph.complete(step, {"covered_by": head.agent, "with": head.task.id})
+                    await self.planner.give_back(step)
+                    self.trace("step", event="covered", step=step, resource=head.agent, by=head.task.id)
             else:
                 left_out = self.planner.left_out.setdefault(head.task.id, set())
                 left_out.add(head.agent)

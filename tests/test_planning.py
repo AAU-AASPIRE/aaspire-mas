@@ -109,3 +109,30 @@ def test_a_station_moved_during_the_batch_is_announced_and_the_units_go_to_where
     enter = baby.LAB["asymmetric"]["enter"]                       # from the entry to where it stands now
     assert later and all(m.distance == TravelModel(MANHATTAN).distance(enter, moved_to) for m in later)
     assert all(u.complete for u in batch.units)
+
+
+def test_a_station_whose_skill_covers_a_later_step_is_chosen_by_looking_ahead_and_the_step_is_not_run():
+    """Stoppering 1 has its inspection built in (its Stopper covers Inspect) but is slower; Stoppering 2 is
+    quicker, but then the vial goes to the inspector, slow and far. Looking ahead, the vial takes Stoppering
+    1 and is never inspected again; looking at the next step only, it takes Stoppering 2 and is inspected."""
+    stations = {"stopper-1": [Skill("Stopper", 4.0, covers=("Inspect",))], "stopper-2": [Skill("Stopper", 3.0)],
+                "capper": [Skill("Cap", 3.0)], "inspector": [Skill("Inspect", 6.0)]}
+    poses = {"stopper-1": (360.0, 480.0, 0.0), "stopper-2": (240.0, 480.0, 0.0), "capper": (360.0, 600.0, 0.0),
+             "inspector": (900.0, 60.0, 0.0)}
+    steps = [Step("stopper", "Stopper", 3.0), Step("cap", "Cap", 3.0, ("stopper",)),
+             Step("inspect", "Inspect", 2.0, ("cap",))]
+
+    async def main(horizon):
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            await baby.start(resources=stations, stations=poses)
+            unit = RecipeProduct("vial-1", steps, Settings(horizon=horizon, travel=TravelModel(MANHATTAN),
+                                                          enter=(300.0, 60.0, 0.0)))
+            await unit.start()
+            await unit.finished.wait()
+            return unit, runtime.tracer
+    (ahead, tracer), (one, _) = run(main(3), SimClock()), run(main(0), SimClock())
+    assert [d.resource for d in ahead.history] == ["stopper-1", "capper"] and ahead.graph.finished
+    assert ahead.graph.done["inspect"]["covered_by"] == "stopper-1"
+    assert tracer.where(agent="vial-1", kind="step", event="covered")
+    assert [d.resource for d in one.history] == ["stopper-2", "capper", "inspector"]
+    assert ahead.history[-1].end < one.history[-1].end

@@ -49,6 +49,7 @@ class Skill:
     built: bool = True
     setup: float = 0.0               # creating it, when only described
     fails: int = 0                   # the next n runs fail
+    covers: tuple[str, ...] = ()     # other skills it does too (a stoppering with its inspection built in)
 
 
 @dataclass
@@ -180,7 +181,7 @@ class SkillResource(Moduled, Stationed, Agent):
         if skill is not None:
             after, _, priority = timing_of(request.elements)
             quote.skill, quote.duration, quote.setup = skill.name, skill.duration, 0.0 if skill.built else skill.setup
-            quote.station = self.station
+            quote.station, quote.covers = self.station, list(skill.covers)
             unit = request.context.get("unit") or request.sender
             # each window with the changeover on either side, so the unit's own fits between them with it
             quote.busy = [self.bookings.window(b) for b in self.bookings.blocking(now, unit, priority)]

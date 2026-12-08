@@ -47,6 +47,7 @@ class Quote:
     valid_until: float = 0.0
     reasons: list[str] = field(default_factory=list)
     busy: list[tuple[float, float]] | None = None    # None: not said (only ``earliest`` is known)
+    covers: list[str] = field(default_factory=list)  # other skills the step there does too (none: only its own)
 
     @property
     def doable(self) -> bool:
@@ -78,6 +79,8 @@ class Quote:
             values.append({"modelType": "SubmodelElementCollection", "idShort": "Busy", "value": [
                 {"modelType": "Range", "idShort": f"Window{i:02d}", "valueType": "xs:double", "min": str(a), "max": str(z)}
                 for i, (a, z) in enumerate(self.busy)]})
+        if self.covers:
+            values.append(_prop("Covers", ",".join(self.covers)))
         if self.station is not None:
             values.append({"modelType": "SubmodelElementCollection", "idShort": "Station",
                            "value": [_prop(n, v, "xs:double") for n, v in zip(("X", "Y", "Rz"), self.station)]})
@@ -108,7 +111,8 @@ class Quote:
                    number("EarliestStart"), number("Duration"), number("Setup"),
                    tuple(float(e["value"]) for e in station["value"]) if station else None, number("ValidUntil"),
                    [str(e.get("value")) for e in (values.get("Reasons") or {}).get("value") or []],
-                   [(float(w["min"]), float(w["max"])) for w in busy.get("value") or []] if busy is not None else None)
+                   [(float(w["min"]), float(w["max"])) for w in busy.get("value") or []] if busy is not None else None,
+                   [c for c in text("Covers").split(",") if c])
 
 
 def quotes_of(answers) -> list[Quote]:

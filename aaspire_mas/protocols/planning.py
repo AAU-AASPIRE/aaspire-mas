@@ -68,6 +68,7 @@ class Task:
     elements: list[dict]                    # what is required: the quote request's and the call's elements
     duration: float = 0.0                   # expected (the prior, until quotes give the resource's)
     after: tuple[str, ...] = ()             # the steps it comes after
+    skill: str = ""                         # the skill it needs (a station's skill may cover it: ``covered``)
 
 
 class Graph:
@@ -97,6 +98,11 @@ class Graph:
             found += layer
             have |= {t.id for t in layer}
         return found
+
+    def covered(self, skills: Iterable[str], have: Iterable[str] = ()) -> list[str]:
+        """The steps not done (nor in ``have``) that a step done with a skill covering ``skills`` does too."""
+        skills, have = set(skills), set(self.done) | set(have)
+        return [t.id for t in self.tasks.values() if t.skill and t.skill in skills and t.id not in have]
 
     def complete(self, task: str, outputs: dict | None = None) -> None:
         if task not in self.tasks:
@@ -325,9 +331,13 @@ class Planner:
                 options = [self.option(t, q, time, where) for t in graph.ready(planned) for q in quoted.get(t.id, ())]
                 for o in sorted(options, key=lambda o: (o.finish, o.quote.agent, o.task.id)):
                     extended = True
-                    go(planned + [o.task.id], o.finish, o.quote.station or where, sequence + [o])
+                    done = [o.task.id, *graph.covered(o.quote.covers, planned + [o.task.id])]   # (and what it covers)
+                    go(planned + done, o.finish, o.quote.station or where, sequence + [o])
             if not extended and sequence:
-                key = (-len(sequence), *self.policy(sequence))
+                # the longest sequence, a sequence that ends the recipe as long as any (it got there sooner
+                # by a station that covers a later step), then the policy
+                length = len(sequence) if graph.ready(planned) else 1 + self.horizon
+                key = (-length, *self.policy(sequence))
                 if best_key is None or key < best_key:
                     best, best_key = sequence, key
 
