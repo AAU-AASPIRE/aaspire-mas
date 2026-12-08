@@ -34,3 +34,20 @@ def test_along_the_lanes_the_way_is_the_lane_graphs_and_a_one_way_lane_is_not_ta
     # Backwards on the bottom lane is not allowed: round the loop instead (up, across, down... the long way).
     assert model.distance((660, 60, 0), (60, 60, 0)) == 840.0 + 600.0 + 840.0
     assert len(model.legs((660, 60, 0), (60, 60, 0))) == 3
+
+
+def test_travel_times_learned_per_pair_of_stations_without_the_waits_and_kept_for_the_next_run(tmp_path):
+    from aaspire_mas.protocols.travel import TravelLearning
+    learning = TravelLearning(start=1.3, low=1.0, high=1.6, wait=2.0, window=3)
+    assert learning.factor("Capping", "Inspection") == 1.3                 # nothing learned yet
+    assert learning.observe("Capping", "Inspection", 2.0, 2.4) == 1.2
+    assert learning.observe("Capping", "Inspection", 2.0, 5.0) is None     # it waited (for a dock): not counted
+    for took in (2.2, 2.3, 2.3):                                           # the last three kept
+        learning.observe("Capping", "Inspection", 2.0, took)
+    assert learning.samples[("Capping", "Inspection")] == [1.1, 1.15, 1.15]
+    assert learning.factor("Capping", "Inspection") == 1.15
+    assert learning.observe("Stoppering", "Capping", 1.0, 0.8) == 1.0      # held between low and high
+    learning.save(tmp_path / "learned.json")
+    again = TravelLearning.load(tmp_path / "learned.json", window=3)
+    assert again.factors() == learning.factors()
+    assert TravelLearning.load(tmp_path / "none.json").samples == {}

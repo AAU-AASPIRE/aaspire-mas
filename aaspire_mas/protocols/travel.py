@@ -205,3 +205,59 @@ class Stationed:
             await self.events.publish(RELOCATED, station=json.dumps(list(station) if station else None),
                                       before=json.dumps(list(before)))
         return True
+
+
+@dataclass
+class TravelLearning:
+    """The transport agent's travel times learned from its own moves (8 Dec): the route graph gives each
+    way's time (its length, its turns); what a move really takes is that time a factor longer, learned for
+    each pair of stations from the moves between them. A move is counted as time taken / route time, the
+    last ``window`` of them kept; the factor is their median, held between ``low`` and ``high``, and
+    ``start`` until a pair has a move. A move that took more than ``wait`` times its route time waited (for a
+    dock, in a queue) and is not counted: that wait is the station's busy window's, not travel.
+
+    ``samples`` can be saved and loaded (``save``, ``load``): a run on the same layout starts from the last
+    one's moves."""
+    start: float = 1.3
+    low: float = 1.0
+    high: float = 1.6
+    wait: float = 2.0
+    window: int = 10
+    samples: dict = field(default_factory=dict)       # (from station, to station): [took / route, ...]
+
+    def factor(self, a: str, b: str) -> float:
+        found = self.samples.get((a, b))
+        if not found:
+            return self.start
+        ordered = sorted(found)
+        mid = len(ordered) // 2
+        median = ordered[mid] if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2
+        return min(self.high, max(self.low, median))
+
+    def factors(self) -> dict:
+        return {k: self.factor(*k) for k in self.samples}
+
+    def observe(self, a: str, b: str, route: float, took: float) -> float | None:
+        """A move from ``a`` to ``b`` that took ``took`` s, ``route`` s by the route graph: the pair's factor
+        now, or None if the move was not counted (it waited, or no route time is known)."""
+        if route <= 0 or took <= 0 or took > self.wait * route:
+            return None
+        kept = self.samples.setdefault((a, b), [])
+        kept.append(round(took / route, 4))
+        del kept[:-self.window]
+        return self.factor(a, b)
+
+    def save(self, path) -> None:
+        from pathlib import Path
+        Path(path).write_text(json.dumps([{"from": a, "to": b, "ratios": r} for (a, b), r in sorted(self.samples.items())],
+                                         indent=1), encoding="utf-8")
+
+    @classmethod
+    def load(cls, path=None, **settings) -> "TravelLearning":
+        """From ``path`` if it is there, else none learned yet."""
+        from pathlib import Path
+        found = cls(**settings)
+        if path is not None and Path(path).is_file():
+            for row in json.loads(Path(path).read_text(encoding="utf-8")):
+                found.samples[(row["from"], row["to"])] = [float(x) for x in row["ratios"]][-found.window:]
+        return found
