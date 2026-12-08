@@ -4,14 +4,16 @@ broadcast to the line.
 
 **At start-up** (``Moduled.start_module``, from the agent's ``prepare``): the module is brought to
 Execute from wherever it is (Clear from Aborted, Reset from Stopped, Start from Idle), under the agent's
-own session (occupied meanwhile, released after). If it is not reachable, is occupied by someone else,
+own session (``module_session``): occupied meanwhile, released after; or kept, by an agent that holds its
+module while it is ready (``aaspire_mas.line.held``: the session is then the agent's address). If it is not reachable, is occupied by someone else,
 or does not reach Execute in ``start_seconds``, the agent publishes ``ModuleFault`` (why, the state it is
 in) and is not ready (``NotReady``): its supervisor tries again, backing off.
 
 **While it runs** (``ModuleWatch``): every change of the module's state is published (``ModuleState``:
 the state, the one before). Out of Execute the station is not usable: its agent quotes Unavailable and
 proposes nothing. A **fault** is ``ModuleFault``: Aborting or Aborted, Stopping or Stopped without an
-order of the agent's, or the module out of reach (its OPC UA server gone: the state ``Unreachable``).
+order of the agent's, the module out of reach (its OPC UA server gone: the state ``Unreachable``), or a
+held module occupied by another session (``Taken``).
 Units that booked the station plan again. The agent does **not** clear an abort by itself: a person
 orders ``recover`` (``control/<name>``, journaled with who and why), and the agent brings the module to
 Execute again. A module brought back to Execute by someone else (the HMI) is usable again at once.
@@ -28,9 +30,11 @@ from ..agent import Cyclic, NotReady
 
 # PackML module states, as the modules number them (modlink.codes.ModuleState); 0: not reachable.
 UNREACHABLE, CLEARING, STOPPED, STARTING, IDLE, EXECUTE, STOPPING, ABORTING, ABORTED, RESETTING = 0, 1, 2, 3, 4, 6, 7, 8, 9, 15
-NAMES = {UNREACHABLE: "Unreachable", CLEARING: "Clearing", STOPPED: "Stopped", STARTING: "Starting", IDLE: "Idle",
+# Not a PackML state: occupied by another session, so not the agent's to use (an agent that holds its module).
+TAKEN = -1
+NAMES = {TAKEN: "Taken", UNREACHABLE: "Unreachable", CLEARING: "Clearing", STOPPED: "Stopped", STARTING: "Starting", IDLE: "Idle",
          EXECUTE: "Execute", STOPPING: "Stopping", ABORTING: "Aborting", ABORTED: "Aborted", RESETTING: "Resetting"}
-FAULTS = frozenset({UNREACHABLE, STOPPING, STOPPED, ABORTING, ABORTED})
+FAULTS = frozenset({TAKEN, UNREACHABLE, STOPPING, STOPPED, ABORTING, ABORTED})
 MODULE_STATE, MODULE_FAULT = "ModuleState", "ModuleFault"
 RECOVER = "recover"                                          # a person's order: bring it to Execute again
 
@@ -131,6 +135,10 @@ class Moduled:
     def module_port(self) -> ModulePort | None:                     # pragma: no cover (overridden)
         return None
 
+    def module_session(self, when: str) -> str:
+        """The occupation session it brings the module up under (an agent that holds it: one for its life)."""
+        return f"{self.address}:{when}"
+
     @property
     def module_ok(self) -> bool:
         """The module can run skills now (in Execute; no module: yes)."""
@@ -150,7 +158,7 @@ class Moduled:
         self._bringing_up = True
         before = self.module_state
         try:
-            state = await asyncio.wait_for(port.bring_up(f"{self.address}:{when}", self.start_seconds), self.start_seconds)
+            state = await asyncio.wait_for(port.bring_up(self.module_session(when), self.start_seconds), self.start_seconds)
         except (ModuleError, asyncio.TimeoutError, OSError) as e:
             state = getattr(e, "state", None)
             why = str(e) or f"it did not reach Execute in {self.start_seconds:.0f} s"
