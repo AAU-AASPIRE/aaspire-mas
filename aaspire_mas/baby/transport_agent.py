@@ -6,8 +6,8 @@ A product agent asks it as it asks a station:
 
 | Message | From the product agent | The transport agent |
 | --- | --- | --- |
-| quote (``requestQuote``) | Transporting from a station to another | **Ready** with the travel time (the route graph's, with slack) and the earliest pickup; **Unavailable** with no shuttle in service |
-| ``book`` / ``renew`` / ``confirm`` / ``cancel`` | the leg to each step's station, beside the step's booking (firm for the next, tentative after) | its booking list; legs do not conflict (each unit has its shuttle) |
+| quote (``queryRef``) | Transporting from a station to another | **Ready** with the travel time (the route graph's, with slack) and the earliest pickup; **Unavailable** with no shuttle in service |
+| ``book`` / ``renew`` / ``makeFirm`` / ``cancel`` | the leg to each step's station, beside the step's booking (firm for the next, tentative after) | its booking list; legs do not conflict (each unit has its shuttle) |
 | call for proposals (binding) | the leg due: to a station (``To``: its agent), to a waiting place (``wait``) or off the line (``Outfeed``), with the station's booked start and the unit's priority | a **proposal** naming the unit's shuttle (a free one on its first leg, the one nearest the Infeed's dock); a **refusal**: no shuttle free (busy: ask again), the unit's shuttle out of service, the station blocked |
 | accept | | the shuttle sets off (from the station it was held at, if any), routed among the others by priority; **informConfirm** when it is docked at the station (or waiting, or unloaded at the Outfeed), **failure** if it cannot get there |
 

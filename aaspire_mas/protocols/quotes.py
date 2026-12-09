@@ -1,8 +1,9 @@
 """Quotes (mas-framework.md, 5.2): what a resource could do for a step and when, **binding nothing**,
 so a product agent can look ahead over its frontier without holding anybody.
 
-``requestQuote`` (the required capability, the unit's state, the earliest time the unit can be there)
-goes to every resource serving the capability's key, as one query; each answers with a ``quote``:
+``queryRef`` (the required capability, the unit's state, the earliest time the unit can be there)
+goes to every resource serving the capability's key, as one query; each answers with an ``inform``
+carrying its quote (VDI/VDE 2193-1 Table 2: query-ref, inform; a quote binds nothing):
 
 | Field | |
 | --- | --- |
@@ -25,7 +26,7 @@ from dataclasses import dataclass, field
 
 QUOTING = "https://smartproductionlab.aau.dk/agents/quoting/1/0"     # VDI/VDE 2193-1 Annex A: .../version/revision
 REQUESTER, PROVIDER = "quoteRequester", "quoteProvider"           # the roles
-REQUEST, QUOTE = "requestQuote", "quote"
+REQUEST, QUOTE = "queryRef", "inform"                          # Table 2: query-ref, inform
 READY, AFTER_RECONFIGURATION, BUSY, CANNOT_DO, UNAVAILABLE = "Ready", "AfterReconfiguration", "Busy", "CannotDo", "Unavailable"
 DOABLE = (READY, AFTER_RECONFIGURATION, BUSY)
 

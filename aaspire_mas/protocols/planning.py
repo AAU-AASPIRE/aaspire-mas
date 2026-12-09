@@ -6,7 +6,7 @@ planner (``Planner.make``) plans a rolling horizon: one unit runs its steps one 
 plan is a sequence.
 
 1. **Quotes**: every step within the horizon (the ready ones and the next ``horizon`` layers of the
-   graph) is quoted at once (``requestQuote`` to its keys). A quote says where the station is and the
+   graph) is quoted at once (``queryRef`` to its keys). A quote says where the station is and the
    windows it plans this unit around (``Busy``), so the start for any arrival is known without asking
    again.
 2. **The search**: every sequence of the next 1 + ``horizon`` steps the graph allows, with a station for
@@ -16,7 +16,7 @@ plan is a sequence.
    default: the horizon's finish, then a built skill before a reconfiguration, then the shorter travel,
    then fewer bookings), ``nearest``, ``fastest``, ``least-loaded``, ``weighted``. The choice is journaled
    with every candidate for the next step (arrival, start, finish, distance) and the policy.
-3. **Bookings**: the next step firmly (``confirmed``) and the ``book_ahead`` steps after it tentatively,
+3. **Bookings**: the next step firmly (``firm``) and the ``book_ahead`` steps after it tentatively,
    each at its planned start; the steps beyond are looked ahead only, not booked (``book_ahead`` 0 on the
    planned line, the user, 8 Dec: in simulation the bookings further ahead won no time, and most were
    given back again). A booking is kept from the last plan when it is the same step at the same resource
@@ -24,11 +24,11 @@ plan is a sequence.
    made again (the stations' quotes now count the booking above), at most ``yields`` times.
 4. **Renewals** (``renew``, every few seconds): the tentative bookings are renewed; a booking that
    lapsed, or one a unit above now overlaps, says the plan must be made again. **Due** (``due``): before
-   the unit sets off for its next step, that booking is confirmed again, with the same check.
+   the unit sets off for its next step, that booking is made firm again, with the same check.
 
 **Carried** (``carrier``: the table's transport agent, a resource like the stations): each step's leg to
 its station is booked there too, beside the step (``leg_of(step)``: from when the unit sets off, for the
-travel), firm for the next and tentative after, renewed, confirmed and given back like the steps'.
+travel), firm for the next and tentative after, renewed, made firm and given back like the steps'.
 
 The binding call for proposals (VDI/VDE 2193-2) is the product agent's, for the next step only, when
 it is due; a booking is a plan, the station is the truth on the floor (D35, D37).
@@ -49,7 +49,7 @@ from typing import Awaitable, Callable, Iterable
 
 from ..message import I40Message, new_id
 from . import bidding as b
-from .bookings import BOOK, CANCEL, CONFIRM, RENEW, TENTATIVE, Booking, booked_of, request as booking_request
+from .bookings import BOOK, CANCEL, MAKE_FIRM, RENEW, TENTATIVE, Booking, booked_of, request as booking_request
 from .quotes import BUSY, PROVIDER as QUOTE_PROVIDER, QUOTING, REQUEST, REQUESTER as QUOTE_REQUESTER, UNAVAILABLE, Quote, quotes_of
 from .travel import Pose, TravelModel
 
@@ -419,12 +419,12 @@ class Planner:
     async def _reserve(self, name: str, resource: str, start: float, length: float, firm: bool,
                        priority_key: str) -> tuple[Booking, list[Booking]] | None:
         """``name`` booked at ``resource`` from ``start`` for ``length`` (the same booking from the last plan
-        kept, confirmed if now firm): the booking and the bookings it overlaps; None if it took none."""
+        kept, made firm if now firm): the booking and the bookings it overlaps; None if it took none."""
         kept = self.booked.get(name)
         if kept and kept[0] == resource and abs(kept[1].start - start) < 1e-6 and kept[1].end >= start + length - 1e-6:
             booking = kept[1]
             if firm and booking.state == TENTATIVE:
-                found = booked_of(await booking_request(self.agent, resource, CONFIRM, self.book_seconds, BookingId=booking.id))
+                found = booked_of(await booking_request(self.agent, resource, MAKE_FIRM, self.book_seconds, BookingId=booking.id))
                 if found is None:
                     self.booked.pop(name, None)
                     return None
@@ -463,13 +463,13 @@ class Planner:
         return None
 
     async def due(self, step: str, priority_key: Priorities) -> str | None:
-        """Just before the step's call for proposals: its booking confirmed again; why the plan must
+        """Just before the step's call for proposals: its booking made firm again; why the plan must
         be made again first (a unit above booked over it), or None."""
         async with self._lock:
             if step not in self.booked:
                 return None
             resource, booking = self.booked[step]
-            found = booked_of(await booking_request(self.agent, resource, CONFIRM, self.book_seconds, BookingId=booking.id))
+            found = booked_of(await booking_request(self.agent, resource, MAKE_FIRM, self.book_seconds, BookingId=booking.id))
             if found is None:
                 self.booked.pop(step, None)
                 return f"the booking of {step} at {resource} lapsed"

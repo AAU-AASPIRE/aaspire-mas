@@ -33,7 +33,7 @@ module fails.
 A step that fails is asked for again of the other resource agents (``retries`` times); a step nobody
 proposes for, or that fails each time, ends the product (what was done, each attempt and each
 transport and each change of custody, is in ``history``). ``report_to`` (whoever ordered, the order's conversation) is informed
-at the end: ``informConfirm`` with the steps when every step was done, else ``failure``
+at the end: ``inform`` with the steps when every step was done, else ``failure``
 (aaspire_mas.line.orders).
 
 Each call for proposals is a conversation: its answers are taken until every resource agent asked has
@@ -55,7 +55,7 @@ from aaspire_mas.protocols.cnp import Initiator, LateProposals, Round
 from ..protocols import bidding as i40
 from .aas import HELD_BY, Offer, request, state_element, state_of, steps, transport_request
 from .bop import CALL, DECISION, Node, Walk, read as read_bop
-from .orders import FULFILLER, ORDERING
+from .orders import FAILURE, FULFILLER, INFORM, ORDERING
 from aaspire_mas.protocols import bookings, quotes
 from aaspire_mas.protocols.bookings import BOOKING
 from aaspire_mas.protocols.quotes import QUOTING
@@ -209,7 +209,7 @@ class Order(OneShot):
                 agent.history.append(await self.custody(RELEASE))
         if agent.report_to:
             orderer, conversation = agent.report_to
-            await self.send(i40.I40Message(i40.DONE if agent.complete else i40.FAILED, agent.address, orderer,
+            await self.send(i40.I40Message(INFORM if agent.complete else FAILURE, agent.address, orderer,
                                            conversation, agent.record(), FULFILLER, protocol=ORDERING))
         agent.finished.set()
 

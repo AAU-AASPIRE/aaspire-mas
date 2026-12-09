@@ -8,7 +8,7 @@ no bill of processes and no matching). Each round:
 2. it **waits** until it must set off for the next step (its start less the travel), or until the plan
    must be made again: a renewal found a booking lapsed or a unit above in its slot, a station it
    booked was reconfigured, moved, failed a step or went down, an order paused or quarantined it;
-3. it **sets off**: its booking confirmed again first (a unit above may have taken it: J4, before the
+3. it **sets off**: its booking made firm again first (a unit above may have taken it: J4, before the
    move, not after), then the move to the station's transfer point on its own shuttle (``moves``; the
    baby line's travel is the estimate's time), then the **call for proposals** to that station
    (VDI/VDE 2193-2: binding), asking again while it is busy; ``Late`` when it starts later than booked;
@@ -18,7 +18,7 @@ no bill of processes and no matching). Each round:
 **Carried by the planar table** (``Settings.transport``: its transport agent, ``transport_agent.py``), a
 resource like the stations: the unit costs its plans with the table's travel times (published by the
 transport agent, ``TableTravel``: the quickest way between two stations, with slack); it books each step's leg there beside the step (``Planner(carrier=...)``); when the
-step is due it confirms both, then **calls for proposals for the leg** (binding, to the station's agent),
+step is due it makes both firm, then **calls for proposals for the leg** (binding, to the station's agent),
 accepts the transport agent's proposal (its shuttle: a free one on the first leg) and waits for the
 result: docked at the station (the shuttle holds it there until its next leg is accepted), or a failure
 (its shuttle out of service: quarantine; the station blocked: planned without it). With nothing to do

@@ -109,7 +109,7 @@ def test_bookings_and_their_conflict_sets():
     second, conflicts = bookings.book("unit-2", "p2", "Filling", 110, 20, now=0)
     assert none == [] and [c.unit for c in conflicts] == ["unit-1"]
     assert bookings.earliest(15, after=100, now=0, unit="unit-3") == 130  # after both
-    bookings.confirm(first.id)
+    bookings.make_firm(first.id)
     assert [b.unit for b in bookings.live(now=11)] == ["unit-1"]       # the tentative one expired
     renewed, _ = bookings.book("unit-2", "p2", "Filling", 120, 20, now=11)
     assert bookings.renew(renewed.id, now=20).expires == 30 and len(bookings.live(now=25)) == 2

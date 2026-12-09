@@ -162,8 +162,8 @@ def test_an_order_from_another_process_gets_a_product_agent_per_vial(manager, tm
     found = next((l for l in done.stdout.splitlines() if l.startswith("RECEIVED ")), None)
     assert found, done.stdout[-2000:] + done.stderr[-2000:]
     received = json.loads(found[len("RECEIVED "):])
-    assert received[0][0] == "orderConfirm" and received[0][2] == ["Agents"]
-    assert sorted(m[0] for m in received[1:]) == ["informConfirm", "informConfirm"], received
+    assert received[0][0] == "agree" and received[0][2] == ["Agents"]
+    assert sorted(m[0] for m in received[1:]) == ["inform", "inform"], received
     assert all(m[1].startswith("vial2mlaas-") for m in received[1:])
 
 

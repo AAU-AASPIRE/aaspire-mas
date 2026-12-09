@@ -18,7 +18,7 @@ from aaspire_mas import Agent, OneShot, Runtime, SimClock, run               # n
 from aaspire_mas.protocols import bidding as i40                                                   # noqa: E402
 from aaspire_mas.line.aas import is_module                                         # noqa: E402
 from aaspire_mas.line.execute import SimulatedExecutor                             # noqa: E402
-from aaspire_mas.line.orders import CONFIRM, OrderAgent, order_message             # noqa: E402
+from aaspire_mas.line.orders import AGREE, FAILURE, INFORM, REFUSE, OrderAgent, order_message             # noqa: E402
 from aaspire_mas.line.product import ProductAgent                                  # noqa: E402
 from aaspire_mas.line.resource import ResourceAgent                                # noqa: E402
 
@@ -90,10 +90,10 @@ async def take_orders(orders: list[tuple[str, int]]):
 
 def test_an_order_of_three_vials_gets_a_product_agent_for_each():
     received, started, executors = run(take_orders([("Vial2mLAAS", 3)]), SimClock())
-    confirm = [m for m in received if m.type == CONFIRM]
+    confirm = [m for m in received if m.type == AGREE]
     assert len(confirm) == 1 and len(confirm[0].elements[0]["value"]) == 3
-    reports = [m for m in received if m.type in (i40.DONE, i40.FAILED)]
-    assert [m.type for m in reports] == [i40.DONE] * 3, [m.elements for m in reports]
+    reports = [m for m in received if m.type in (INFORM, FAILURE)]
+    assert [m.type for m in reports] == [INFORM] * 3, [m.elements for m in reports]
     assert {m.sender for m in reports} == {a.address for a in started}
     assert all(m.conversation == confirm[0].conversation for m in reports)      # the order's conversation
     assert all([d.outcome for d in a.history] == ["done"] * 4 for a in started)
@@ -105,5 +105,5 @@ def test_an_order_of_three_vials_gets_a_product_agent_for_each():
 
 def test_an_order_of_a_product_nobody_knows_is_refused():
     received, started, _ = run(take_orders([("Unknown", 1)]), SimClock())
-    assert [m.type for m in received] == [i40.REFUSE] and not started
+    assert [m.type for m in received] == [REFUSE] and not started
     assert "Unknown" in received[0].elements[0]["value"]

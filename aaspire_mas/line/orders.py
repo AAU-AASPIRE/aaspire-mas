@@ -8,9 +8,11 @@ The messages are the I4.0 language's (aaspire_mas.message) under a protocol of t
 
 | Message | From → to | Carries |
 | --- | --- | --- |
-| ``order`` | orderer → order agent | Product (the product's AAS idShort or id), Quantity |
-| ``orderConfirm`` / ``refuseProposal`` | order agent → orderer | Agents: the product agents' names / why not |
-| ``informConfirm`` / ``failure`` | each product agent → orderer | Product: its steps, who did each, the results / where it stopped |
+| ``request`` | orderer → order agent | Product (the product's AAS idShort or id), Quantity |
+| ``agree`` / ``refuse`` | order agent → orderer | Agents: the product agents' names / why not |
+| ``inform`` / ``failure`` | each product agent → orderer | Product: its steps, who did each, the results / where it stopped |
+
+The types are VDI/VDE 2193-1's (Table 2), meant as it means them.
 
 All in the conversation the order opened. Over HTTP the same (``--http`` on the manager): ``POST
 /orders`` with ``{"product": "Vial2mLAAS", "quantity": 3}`` answers the product agents; ``GET
@@ -25,7 +27,7 @@ from aaspire_mas import Agent, Match, OnMessage
 from ..protocols import bidding as i40
 
 ORDERING = "https://smartproductionlab.aau.dk/agents/ordering/1/0"     # VDI/VDE 2193-1 Annex A: .../version/revision
-ORDER, CONFIRM = "order", "orderConfirm"
+ORDER, AGREE, REFUSE, INFORM, FAILURE = "request", "agree", "refuse", "inform", "failure"     # Table 2
 ORDERER, TAKER, FULFILLER = "orderer", "orderTaker", "orderFulfiller"      # the roles (a product agent fulfils)
 
 
@@ -71,13 +73,13 @@ class TakeOrders(OnMessage):
     async def handle(self, order: i40.I40Message) -> None:
         product, quantity = ordered(order)
         if not product or quantity < 1:
-            answer = order.answer(i40.REFUSE, [prop("Reason", "an order names a Product and a Quantity of at least 1")], TAKER)
+            answer = order.answer(REFUSE, [prop("Reason", "an order names a Product and a Quantity of at least 1")], TAKER)
         else:
             try:
                 agents = await self.agent.place(product, quantity, (order.sender, order.conversation))
-                answer = order.answer(CONFIRM, [{"modelType": "SubmodelElementCollection", "idShort": "Agents",
+                answer = order.answer(AGREE, [{"modelType": "SubmodelElementCollection", "idShort": "Agents",
                                                  "value": [prop(f"Agent{i:02d}", name) for i, name in enumerate(agents, 1)]}], TAKER)
             except KeyError as e:
-                answer = order.answer(i40.REFUSE, [prop("Reason", str(e).strip("'\""))], TAKER)
+                answer = order.answer(REFUSE, [prop("Reason", str(e).strip("'\""))], TAKER)
         answer.protocol = ORDERING
         await self.send(answer)

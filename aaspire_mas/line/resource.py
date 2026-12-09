@@ -26,7 +26,7 @@ before it offers (``offer``), reconfigures (``reconfigure``) and runs (``run``).
 
 **Nothing is created on a quote or a proposal**: a reconfiguration is done only when a proposal that
 needs one is accepted (the proposal is binding, VDI/VDE 2193-2). It is journaled as a decision (what,
-for which unit and step, planned or described), its window is placed after the confirmed bookings so it
+for which unit and step, planned or described), its window is placed after the firm bookings so it
 never takes the module from a unit already promised a slot, and ``Reconfigured`` tells the line that
 its quotes changed. A failed step is ``StepFailed``.
 

@@ -3,7 +3,7 @@ above it, never over one that is due or started; the answers to renew and confir
 import json
 
 from aaspire_mas.message import I40Message
-from aaspire_mas.protocols.bookings import (BOOK, BOOKED, BOOKING, CONFIRM, RENEW, STARTED, BookingList, answer,
+from aaspire_mas.protocols.bookings import (BOOK, BOOKED, BOOKING, MAKE_FIRM, RENEW, STARTED, BookingList, answer,
                                             booked_of)
 from aaspire_mas.protocols.planning import priority
 
@@ -42,8 +42,8 @@ def test_renew_and_confirm_name_the_bookings_that_overlap_now():
     renewed = answer(bookings, message(RENEW, BookingId=first[0].id), now + 1)
     assert renewed.type == BOOKED and [c.unit for c in booked_of(renewed)[1]] == ["high"]
     assert booked_of(renewed)[1][0].above(key(50.0, "low"))
-    confirmed = booked_of(answer(bookings, message(CONFIRM, BookingId=first[0].id), now + 2))
-    assert confirmed[0].state == "confirmed" and [c.unit for c in confirmed[1]] == ["high"]
+    confirmed = booked_of(answer(bookings, message(MAKE_FIRM, BookingId=first[0].id), now + 2))
+    assert confirmed[0].state == "firm" and [c.unit for c in confirmed[1]] == ["high"]
 
 
 def test_the_priority_key_ranks_least_slack_then_least_work_then_release():
@@ -115,7 +115,7 @@ def test_a_station_quotes_its_busy_windows_with_its_changeover():
         clock, module_ok = Clock(), True
     station = Station("filler", [Skill("Fill", 8.0)], changeover=3.0)
     station.bookings.book("a", "a-agent", "fill", 110.0, 8.0, 100.0)
-    request = I40Message("requestQuote", "b-agent", "filler", "c", [required("Fill"), timing_element(100.0, 8.0, "")])
+    request = I40Message("queryRef", "b-agent", "filler", "c", [required("Fill"), timing_element(100.0, 8.0, "")])
     quote = Quote.from_element(station.quote(request).element())
     assert quote.busy == [(107.0, 121.0)] and quote.earliest == 121.0
     assert quote.start(95.0) == 121.0
