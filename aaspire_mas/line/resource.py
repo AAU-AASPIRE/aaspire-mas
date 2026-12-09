@@ -42,6 +42,7 @@ from typing import Awaitable, Callable
 from aaspire_mas import Agent
 from aaspire_mas.agent import NotReady
 from aaspire_mas.protocols import bidding as i40
+from aaspire_mas.protocols import bookings, quotes
 from aaspire_mas.protocols.bookings import (BOOKING, DONE as BOOKING_DONE, FAILED as BOOKING_FAILED, STARTED,
                                             BookingList, Bookings, answer as answer_booking)
 from aaspire_mas.protocols.cnp import Awards, Calls, serve_calls
@@ -122,7 +123,7 @@ class Assessment:
 
 class ResourceAgent(Moduled, Stationed, Agent):
     kind = "resource"
-    protocols = ((i40.BIDDING, ROLE), (QUOTING, ROLE), (BOOKING, ROLE))
+    protocols = ((i40.BIDDING, ROLE), (QUOTING, quotes.PROVIDER), (BOOKING, bookings.PROVIDER))
     controls = Agent.controls + (TAKE_OUT, PUT_BACK, RECOVER)
 
     def __init__(self, address: str, module: dict, executor_for: Callable[[dict], Executor],
@@ -344,8 +345,8 @@ class ResourceAgent(Moduled, Stationed, Agent):
     async def answer(self, message: i40.I40Message) -> i40.I40Message | None:
         """A request served under its keys that is not a call: a quote request."""
         if message.type != REQUEST_QUOTE or not message.elements:
-            return message.answer(i40.NOT_UNDERSTOOD, [], ROLE)
-        return message.answer(QUOTE, [(await self.quote(message)).element()], ROLE)
+            return message.answer(i40.NOT_UNDERSTOOD, [], quotes.PROVIDER)
+        return message.answer(QUOTE, [(await self.quote(message)).element()], quotes.PROVIDER)
 
     async def quote(self, request: i40.I40Message) -> Quote:
         """What it could do for the requested step and when: nothing reserved."""

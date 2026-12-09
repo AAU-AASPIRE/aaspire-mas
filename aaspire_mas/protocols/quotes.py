@@ -23,7 +23,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-QUOTING = "https://smartproductionlab.aau.dk/agents/quoting"
+QUOTING = "https://smartproductionlab.aau.dk/agents/quoting/1/0"     # VDI/VDE 2193-1 Annex A: .../version/revision
+REQUESTER, PROVIDER = "quoteRequester", "quoteProvider"           # the roles
 REQUEST, QUOTE = "requestQuote", "quote"
 READY, AFTER_RECONFIGURATION, BUSY, CANNOT_DO, UNAVAILABLE = "Ready", "AfterReconfiguration", "Busy", "CannotDo", "Unavailable"
 DOABLE = (READY, AFTER_RECONFIGURATION, BUSY)

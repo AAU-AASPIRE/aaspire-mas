@@ -50,7 +50,7 @@ from typing import Awaitable, Callable, Iterable
 from ..message import I40Message, new_id
 from . import bidding as b
 from .bookings import BOOK, CANCEL, CONFIRM, RENEW, TENTATIVE, Booking, booked_of, request as booking_request
-from .quotes import BUSY, QUOTING, REQUEST, UNAVAILABLE, Quote, quotes_of
+from .quotes import BUSY, PROVIDER as QUOTE_PROVIDER, QUOTING, REQUEST, REQUESTER as QUOTE_REQUESTER, UNAVAILABLE, Quote, quotes_of
 from .travel import Pose, TravelModel
 
 NO_DUE = 1e12                   # the slack of a unit without a due time
@@ -294,7 +294,7 @@ class Planner:
         answers: dict[str, I40Message] = {}
         for key in task.keys:
             request = I40Message(REQUEST, agent.address, "", new_id(), [*task.elements, timing_element(after, task.duration, key_for(priority_key, task.id))],
-                                 b.REQUESTER, b.PROVIDER, protocol=QUOTING)
+                                 QUOTE_REQUESTER, QUOTE_PROVIDER, protocol=QUOTING)
             async for answer in agent.ask(key, request, self.quote_seconds):
                 answers.setdefault(answer.sender, answer)
         left_out = self.left_out.get(task.id, set())

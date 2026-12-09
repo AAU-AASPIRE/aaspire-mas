@@ -30,7 +30,8 @@ from ..agent import Match, OnMessage
 from ..message import I40Message, new_id
 from . import bidding as b
 
-BOOKING = "https://smartproductionlab.aau.dk/agents/booking"
+BOOKING = "https://smartproductionlab.aau.dk/agents/booking/1/0"     # VDI/VDE 2193-1 Annex A: .../version/revision
+REQUESTER, PROVIDER = "bookingRequester", "bookingProvider"       # the roles
 BOOK, RENEW, CONFIRM, CANCEL, BOOKED = "book", "renew", "confirm", "cancel", "booked"
 TENTATIVE, CONFIRMED, STARTED, DONE, FAILED, EXPIRED, CANCELLED = (
     "tentative", "confirmed", "started", "done", "failed", "expired", "cancelled")
@@ -223,12 +224,12 @@ def answer(bookings: BookingList, message: I40Message, now: float) -> I40Message
             elif message.type == CANCEL:
                 booked = bookings.cancel(str(values["BookingId"]))
             else:
-                return message.answer(b.NOT_UNDERSTOOD, [], b.PROVIDER)
+                return message.answer(b.NOT_UNDERSTOOD, [], PROVIDER)
             conflicts = bookings.conflicts(booked.start, booked.end, now, booked.unit) if booked.state in LIVE else []
     except (KeyError, ValueError, TypeError) as e:
-        return message.answer(b.REFUSE, refusal(f"{type(e).__name__}: {e}"), b.PROVIDER)
+        return message.answer(b.REFUSE, refusal(f"{type(e).__name__}: {e}"), PROVIDER)
     return message.answer(BOOKED, [booked.element(), {"modelType": "SubmodelElementCollection", "idShort": "Conflicts",
-                                                      "value": [c.element() for c in conflicts]}], b.PROVIDER)
+                                                      "value": [c.element() for c in conflicts]}], PROVIDER)
 
 
 def booked_of(message: I40Message) -> tuple[Booking, list[Booking]] | None:
@@ -252,7 +253,7 @@ async def request(agent, resource: str, type_: str, seconds: float = 3.0, **valu
     """A booking message to ``resource`` (Unit, Step, Start, Duration, Tentative, Priority for ``book``;
     BookingId for the others) and its answer, None if none came in ``seconds``."""
     message = I40Message(type_, agent.address, resource, new_id(), [_prop(k, v) for k, v in values.items()],
-                         b.REQUESTER, b.PROVIDER, protocol=BOOKING)
+                         REQUESTER, PROVIDER, protocol=BOOKING)
     with agent.conversation(message.conversation, deadline=agent.clock.deadline(seconds), expect=[resource]) as talk:
         if not await talk.send(message):
             return None

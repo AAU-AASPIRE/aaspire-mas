@@ -43,14 +43,14 @@ from aaspire_mas import Agent, Cyclic, OneShot, Periodic
 from aaspire_mas.agent import NOTHING
 from aaspire_mas.governance import PAUSE, QUARANTINE
 from aaspire_mas.protocols import bidding as b
-from aaspire_mas.protocols.bookings import BOOKING
+from aaspire_mas.protocols.bookings import BOOKING, REQUESTER as BOOKING_REQUESTER
 from aaspire_mas.protocols.cnp import Initiator, LateProposals
 from aaspire_mas.protocols.events import (DOWN, LATE, PLAN_CHANGED, RECONFIGURED, RELEASED, RELOCATED, STEP_FAILED,
                                           SUSPECTED, Events)
 from aaspire_mas.protocols.modules import MODULE_FAULT, MODULE_STATE
 from aaspire_mas.protocols.planning import Graph, Planner, Slot, Task, leg_of, priority
 from aaspire_mas.protocols.travel import Pose, TableTravel, TravelModel
-from aaspire_mas.protocols.quotes import QUOTING
+from aaspire_mas.protocols.quotes import QUOTING, REQUESTER as QUOTE_REQUESTER
 
 from .resource import required
 from .transport_agent import INFEED, LEG_HELD_UP, OUTFEED, SHUTTLE_FAULT, STATION_BLOCKED, TRANSPORTING, WAIT
@@ -110,7 +110,7 @@ class Settings:
 
 class RecipeProduct(Agent):
     kind = "product"
-    protocols = ((b.BIDDING, b.REQUESTER), (QUOTING, b.REQUESTER), (BOOKING, b.REQUESTER))
+    protocols = ((b.BIDDING, b.REQUESTER), (QUOTING, QUOTE_REQUESTER), (BOOKING, BOOKING_REQUESTER))
     controls = Agent.controls + (QUARANTINE,)
 
     def __init__(self, address: str, recipe: list[Step], settings: Settings | None = None,

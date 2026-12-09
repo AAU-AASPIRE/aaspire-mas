@@ -24,9 +24,9 @@ from aaspire_mas import Agent, Match, OnMessage
 
 from ..protocols import bidding as i40
 
-ORDERING = "https://smartproductionlab.aau.dk/agents/ordering"
+ORDERING = "https://smartproductionlab.aau.dk/agents/ordering/1/0"     # VDI/VDE 2193-1 Annex A: .../version/revision
 ORDER, CONFIRM = "order", "orderConfirm"
-ORDERER, TAKER = "orderer", "orderTaker"            # the roles
+ORDERER, TAKER, FULFILLER = "orderer", "orderTaker", "orderFulfiller"      # the roles (a product agent fulfils)
 
 
 def prop(name: str, value, kind: str = "xs:string") -> dict:

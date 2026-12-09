@@ -36,6 +36,7 @@ from aaspire_mas import Agent, Cyclic, Periodic
 from aaspire_mas.agent import NOTHING
 from aaspire_mas.message import I40Message
 from aaspire_mas.protocols import bidding as b
+from aaspire_mas.protocols import bookings, quotes
 from aaspire_mas.protocols.bookings import (BOOKING, CANCEL, BookingList, Bookings, answer as booking_answer,
                                             values_of as booking_values)
 from aaspire_mas.protocols.cnp import Awards, Calls, serve_calls
@@ -106,7 +107,7 @@ def _prop(name: str, value) -> dict:
 
 class TransportAgent(Agent):
     kind = "transport"
-    protocols = ((b.BIDDING, b.PROVIDER), (QUOTING, b.PROVIDER), (BOOKING, b.PROVIDER))
+    protocols = ((b.BIDDING, b.PROVIDER), (QUOTING, quotes.PROVIDER), (BOOKING, bookings.PROVIDER))
 
     def __init__(self, address: str, port: TablePort, stations: dict[str, str], load_s: float = 2.0,
                  unload_s: float = 2.0, period: float = 0.05, threaded: bool = False, previous=None, runtime=None,
@@ -200,7 +201,7 @@ class TransportAgent(Agent):
     async def answer(self, message: I40Message) -> I40Message | None:
         """A quote request (served under its key beside the calls)."""
         if message.type != REQUEST:
-            return message.answer(b.NOT_UNDERSTOOD, [], b.PROVIDER)
+            return message.answer(b.NOT_UNDERSTOOD, [], quotes.PROVIDER)
         values, now = _values(message.elements), self.clock.now()
         in_service = [s for s in self.port.shuttles if s not in self.out]
         if required_of(message.elements) != TRANSPORTING:          # asked of every resource: not for it
@@ -221,7 +222,7 @@ class TransportAgent(Agent):
                 pickup = await self._pickup()
                 if pickup is not None:
                     quote.duration, quote.earliest = 0.0, max(after, now + pickup)
-        return message.answer(QUOTE, [quote.element()], b.PROVIDER)
+        return message.answer(QUOTE, [quote.element()], quotes.PROVIDER)
 
     async def booking(self, message: I40Message) -> I40Message:
         """A leg booked like a step at a station, but legs do not conflict: each unit has its shuttle (the

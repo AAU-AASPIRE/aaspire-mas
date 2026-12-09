@@ -55,7 +55,8 @@ from aaspire_mas.protocols.cnp import Initiator, LateProposals, Round
 from ..protocols import bidding as i40
 from .aas import HELD_BY, Offer, request, state_element, state_of, steps, transport_request
 from .bop import CALL, DECISION, Node, Walk, read as read_bop
-from .orders import ORDERING
+from .orders import FULFILLER, ORDERING
+from aaspire_mas.protocols import bookings, quotes
 from aaspire_mas.protocols.bookings import BOOKING
 from aaspire_mas.protocols.quotes import QUOTING
 
@@ -81,7 +82,7 @@ class Done:
 
 class ProductAgent(Agent):
     kind = "product"
-    protocols = ((i40.BIDDING, i40.REQUESTER), (QUOTING, i40.REQUESTER), (BOOKING, i40.REQUESTER), (ORDERING, "productAgent"))
+    protocols = ((i40.BIDDING, i40.REQUESTER), (QUOTING, quotes.REQUESTER), (BOOKING, bookings.REQUESTER), (ORDERING, FULFILLER))
     def __init__(self, address: str, product: dict, resources: Callable[[], list[str]] | None = None,
                  answer_seconds: float = 3.0, step_seconds: float = 600.0, retries: int = 1,
                  again_seconds: float = 1.0, report_to: tuple[str, str] | None = None, count: int | None = None,
@@ -209,7 +210,7 @@ class Order(OneShot):
         if agent.report_to:
             orderer, conversation = agent.report_to
             await self.send(i40.I40Message(i40.DONE if agent.complete else i40.FAILED, agent.address, orderer,
-                                           conversation, agent.record(), ROLE, protocol=ORDERING))
+                                           conversation, agent.record(), FULFILLER, protocol=ORDERING))
         agent.finished.set()
 
     async def along(self, walk: Walk) -> None:

@@ -24,6 +24,7 @@ from aaspire_mas.agent import NotReady
 from aaspire_mas.governance import PUT_BACK, TAKE_OUT
 from aaspire_mas.message import I40Message
 from aaspire_mas.protocols import bidding as b
+from aaspire_mas.protocols import bookings, quotes
 from aaspire_mas.protocols.bookings import (BOOKING, DONE as BOOKED_DONE, FAILED as BOOKED_FAILED, STARTED, BookingList,
                                             Bookings, fit)
 from aaspire_mas.protocols.cnp import Awards, Calls, serve_calls
@@ -88,7 +89,7 @@ def reasons(why: str, busy: bool = False) -> list[dict]:
 
 class SkillResource(Moduled, Stationed, Agent):
     kind = "resource"
-    protocols = ((b.BIDDING, b.PROVIDER), (QUOTING, b.PROVIDER), (BOOKING, b.PROVIDER))
+    protocols = ((b.BIDDING, b.PROVIDER), (QUOTING, quotes.PROVIDER), (BOOKING, bookings.PROVIDER))
     controls = Agent.controls + (TAKE_OUT, PUT_BACK, RECOVER)
 
     def __init__(self, address: str, skills: list[Skill], station: tuple[float, float, float] | None = None,
@@ -178,8 +179,8 @@ class SkillResource(Moduled, Stationed, Agent):
     async def answer(self, message: I40Message) -> I40Message | None:
         """A quote request (served under its keys beside the calls)."""
         if message.type != REQUEST:
-            return message.answer(b.NOT_UNDERSTOOD, [], b.PROVIDER)
-        return message.answer(QUOTE, [self.quote(message).element()], b.PROVIDER)
+            return message.answer(b.NOT_UNDERSTOOD, [], quotes.PROVIDER)
+        return message.answer(QUOTE, [self.quote(message).element()], quotes.PROVIDER)
 
     def quote(self, request: I40Message) -> Quote:
         kind, skill, why = self.assess(required_of(request.elements))
