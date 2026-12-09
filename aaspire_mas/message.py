@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 import json
 import uuid
 
+from . import vocabulary
+
 
 def new_id() -> str:
     return str(uuid.uuid4())
@@ -60,7 +62,10 @@ class I40Message:
         return found
 
     def to_dict(self) -> dict:
-        return {"frame": self.frame(), "interactionElements": self.elements}
+        """The message as JSON: its elements with their semantic IDs (the ID semantic level, VDI/VDE
+        2193-1 section 4.3) unless its protocol's partners agreed to leave them out (``vocabulary``)."""
+        elements = self.elements if self.protocol in vocabulary.ID_FREE else vocabulary.described(self.elements)
+        return {"frame": self.frame(), "interactionElements": elements}
 
     def to_json(self) -> str:
         return json.dumps(self.to_dict())
