@@ -35,6 +35,9 @@ OPAQUE = ("Arguments", "Results")    # their children are the skill's: described
 STRING, BOOLEAN, INTEGER, REAL, TIMESTAMP = "STRING", "BOOLEAN", "INTEGER_COUNT", "REAL_MEASURE", "TIMESTAMP"
 RANGE, COLLECTION = REAL, ""                 # a collection has no data type of its own
 EPOCH = "s since 1970-01-01 (the agent's clock)"
+# ECLASS "time of service provision", as the OvGU demonstrator of the I4.0 language describes a service by
+# its technical and commercial properties (time, place, price; Belyaev and Diedrich, IFAT-LIA 07/2019, 5)
+SERVICE_TIME = "0173-1#02-AAO738#001"
 
 
 @dataclass(frozen=True)
@@ -43,6 +46,7 @@ class Concept:
     definition: str
     data_type: str = STRING
     unit: str = ""
+    case_of: tuple[str, ...] = ()        # the same meaning elsewhere (ECLASS IRDIs): its isCaseOf
 
     @property
     def id(self) -> str:
@@ -57,8 +61,10 @@ class Concept:
             content["dataType"] = self.data_type
         if self.unit:
             content["unit"] = self.unit
-        return {"modelType": "ConceptDescription", "id": self.id, "idShort": self.name,
-                "embeddedDataSpecifications": [{
+        found = {"modelType": "ConceptDescription", "id": self.id, "idShort": self.name}
+        if self.case_of:
+            found["isCaseOf"] = [reference(i) for i in self.case_of]
+        return {**found, "embeddedDataSpecifications": [{
                     "dataSpecification": reference("https://admin-shell.io/DataSpecificationTemplates/DataSpecificationIEC61360/3/0"),
                     "dataSpecificationContent": content}]}
 
@@ -74,7 +80,7 @@ CONCEPTS = {c.name: c for c in [
     Concept("Destination", "The station a transport ends at.", STRING),
     Concept("Step", "The step of the unit's bill of processes, by its name.", STRING),
     Concept("Unit", "The product unit (one vial), by its name.", STRING),
-    Concept("Start", "When a step or a booking starts.", TIMESTAMP, EPOCH),
+    Concept("Start", "When a step or a booking starts.", TIMESTAMP, EPOCH, (SERVICE_TIME,)),
     Concept("End", "When a booking ends.", TIMESTAMP, EPOCH),
     # a quote
     Concept("Quote", "What a resource could do for a step and when, binding nothing.", COLLECTION),
@@ -83,7 +89,7 @@ CONCEPTS = {c.name: c for c in [
     Concept("Agent", "An agent, by its name (its address on the line).", STRING),
     Concept("Skill", "A skill of the module, by its name.", STRING),
     Concept("Arguments", "The skill's arguments (each described by the skill).", COLLECTION),
-    Concept("EarliestStart", "The earliest time the resource could start the step.", TIMESTAMP, EPOCH),
+    Concept("EarliestStart", "The earliest time the resource could start the step.", TIMESTAMP, EPOCH, (SERVICE_TIME,)),
     Concept("Setup", "The reconfiguration before the step (creating its skill).", REAL, "s"),
     Concept("ValidUntil", "When a quote is stale.", TIMESTAMP, EPOCH),
     Concept("Reasons", "Why a resource cannot do a step.", COLLECTION),
