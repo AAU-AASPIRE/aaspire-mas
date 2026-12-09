@@ -97,6 +97,7 @@ class ProductAgent(Agent):
         self.at: tuple[float, float, float] | None = None      # where the product is on the table
         self.finished = asyncio.Event()
         self.unit = f"urn:uuid:{uuid.uuid4()}"                   # the unit it makes (D35)
+        self.product_id = next(iter(product.get("assetAdministrationShells") or []), {}).get("id", "")
         self.context.update(unit=self.unit, product=self.name)
         self.bop = read_bop(product)                             # its bill of processes, if it has one
         self.walk = Walk(self.bop, count) if self.bop is not None else None
@@ -152,6 +153,12 @@ class ProductAgent(Agent):
     @property
     def done(self) -> bool:
         return self.finished.is_set() and self.complete
+
+    @property
+    def identity(self) -> str:
+        """Its product's AAS ID with its unit after ``#`` (VDI/VDE 2193-1 Annex A: an instance of the type;
+        no AAS per vial: what a vial has of its own is in its trace)."""
+        return f"{self.product_id}#{self.unit.removeprefix('urn:uuid:')}" if self.product_id else super().identity
 
     def record(self) -> list[dict]:
         """What was done, as interaction elements: the product, its agent, each attempt at a step."""

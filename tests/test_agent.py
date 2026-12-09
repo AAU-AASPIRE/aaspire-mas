@@ -8,7 +8,7 @@ import pytest
 from aaspire_mas.agent import Agent, Match, OnMessage, OneShot, Periodic
 from aaspire_mas.clock import SimClock, run
 from aaspire_mas.message import I40Message, new_id
-from aaspire_mas.runtime import Runtime
+from aaspire_mas.runtime import Runtime, agent_uri
 from aaspire_mas.trace import MemoryTracer, verify
 
 ASK, ANSWER, IGNORED = "ask", "answer", "other"
@@ -170,7 +170,7 @@ def test_every_message_and_decision_is_traced_with_its_causation_and_chained():
     assert (mine[6]["reason"], mine[6]["messages"], mine[-1]["event"]) == ("closed", 3, "stopped")
     last = mine[5]
     assert [e["kind"] for e in tracer.causes(last)] == ["sent", "decision", "received"]   # why it was sent
-    assert tracer.causes(last)[-1]["message"]["frame"]["sender"]["identification"]["id"] == "a"
+    assert tracer.causes(last)[-1]["message"]["frame"]["sender"]["identification"]["id"] == agent_uri("lab", "a")
     # The answerer's answer was caused by the ask it received.
     answered = tracer.where(agent="a", kind="sent")[0]
     assert answered["causation"] == mine[2]["message_id"]
@@ -203,6 +203,34 @@ def test_a_failing_handler_is_traced_and_the_next_message_handled():
     assert handled == ["good"] and errors[0]["error"] == "RuntimeError: cannot" and errors[0]["where"] == "Fragile"
 
 
+def test_an_agent_speaks_as_its_aas_and_is_answered_at_its_address():
+    """The frame says AAS IDs (VDI/VDE 2193-1); the transport routes by address; the directory knows both."""
+    module = "https://example.org/aas/FillingModuleAAS"
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            answerer = Answerer("filler", 0.0)
+            answerer.aas_id = module
+            await answerer.start()
+            elsewhere = Runtime(runtime.transport, tracer=runtime.tracer)   # another process: its directory knows nobody
+            asker = Agent("asker", elsewhere)
+            await asker.start()
+            with asker.conversation(deadline=asker.clock.deadline(5), expect=["filler"]) as c:
+                await c.send(I40Message(ASK, "asker", "filler", c.id))
+                got = [m async for m in c.answers()]
+            interface = await runtime.transport.latest("agent/filler/interface")
+            await asker.stop()
+            return got, elsewhere.directory, runtime.tracer, interface
+    got, directory, tracer, interface = run(main(), SimClock())
+    sent = tracer.where(agent="asker", kind="sent")[0]["message"]["frame"]
+    assert sent["receiver"]["identification"]["id"] == module            # looked up in its interface
+    assert sent["sender"]["identification"]["id"] == agent_uri("lab", "asker")   # no AAS: a URI of its own
+    assert [(m.sender, m.sender_id) for m in got] == [("filler", module)]
+    assert directory.address_of(module) == "filler" and directory.id_of("filler") == module
+    import json
+    assert json.loads(interface[0].payload)["id"] == module
+
+
 def test_names_are_one_key_chunk():
     with pytest.raises(ValueError):
         Agent("filling@localhost")
@@ -221,7 +249,7 @@ def test_a_message_to_an_agent_that_is_not_there_is_not_awaited():
             return got, c.undelivered, c.ended, agent.clock.monotonic(), runtime.tracer
     got, undelivered, ended, took, tracer = run(main(), SimClock())
     assert (got, undelivered, ended) == (["a"], {"gone"}, "completed") and took < 60   # not the deadline
-    assert tracer.where(agent="asker", kind="sent", delivered=False)[0]["message"]["frame"]["receiver"]["identification"]["id"] == "gone"
+    assert tracer.where(agent="asker", kind="sent", delivered=False)[0]["message"]["frame"]["receiver"]["identification"]["id"] == agent_uri("lab", "gone")
 
 
 def test_the_policy_refuses_and_says_by_which_rule():

@@ -261,8 +261,8 @@ class ZenohTransport(Transport):
 
     async def _answer(self, query, served: str, request: Request, handler: Handler) -> None:
         try:
-            for key, payload in replies(await handler(request), served):
-                query.reply(self._key(key), payload, encoding=JSON)
+            for key, payload, attachment in replies(await handler(request), served):
+                query.reply(self._key(key), payload, encoding=JSON, attachment=encode_attachment(attachment))
         except Exception as e:                       # noqa: BLE001 (the asker sees no answer from here)
             query.reply_err(f"{type(e).__name__}: {e}")
         finally:

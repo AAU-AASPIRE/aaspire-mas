@@ -467,3 +467,19 @@ def test_a_held_up_shuttle_moving_on_is_said_once():
     agent.legs.clear()
     asyncio.run(TransportAgent._held_up(agent))
     assert agent.held == set() and said[-1] == ("u1", True)
+
+
+def test_each_agent_speaks_as_its_aas_the_vials_as_their_products_with_the_unit():
+    """VDI/VDE 2193-1: the frame's sender and receiver are AAS IDs. A station's agent its module's, the
+    transport agent the planar table's, a vial its product's with the unit after '#' (no AAS per vial)."""
+    from aaspire_mas.baby.planned_line import PRODUCT_AAS, TABLE_AAS, aas_id
+    planned, batch, _, tracer, _ = line_run(units=2)
+    said = {}
+    for e in tracer.entries:
+        if e["kind"] == "sent" and "message" in e:
+            said.setdefault(e["agent"], set()).add(e["message"]["frame"]["sender"]["identification"]["id"])
+    assert said["transport"] == {TABLE_AAS}
+    assert said["filler-1"] == {aas_id("FillingModuleAAS")} and said["filler-2"] == {aas_id("Filling2ModuleAAS")}
+    assert said["infeed"] == {aas_id("LoadingModuleAAS")} and said["outfeed"] == {aas_id("UnloadingModuleAAS")}
+    for unit in batch.units:
+        assert said[unit.address] == {f"{PRODUCT_AAS}#{unit.unit.removeprefix('urn:uuid:')}"}

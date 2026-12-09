@@ -43,13 +43,25 @@ from aaspire_mas.protocols.travel import MANHATTAN, TravelLearning, TravelModel
 from aaspire_mas.supervisor import PERMANENT, Child
 from aaspire_mas.trace import MemoryTracer
 
-from . import LAB_ENDS, LAB_INSPECT, LAB_LOAD, LAB_SKILLS, LAB_STATES, LAB_UNLOAD, LAB_VIAL, Settings, order, start
+from . import LAB_ENDS, LAB_INSPECT, LAB_LOAD, LAB_SKILLS, LAB_STATES, LAB_UNLOAD, LAB_VIAL, Settings, order, speaking_as, start
 from .transport_agent import TransportAgent
+from aaspire_mas.runtime import LAB
 
 # The resource agents and the table's stations they stand at (planar-controller config/routes/*.json).
 AGENTS = {"filler-1": "Filling", "filler-2": "Filling2", "stopper": "Stoppering", "capper": "Capping",
           "inspector": "Inspection"}
 ENDS = {"infeed": "Infeed", "outfeed": "Outfeed"}     # the robot's agents at the table's ends (``ends``)
+# The AAS each agent speaks as (VDI/VDE 2193-1): a station's agent its module's, the robot's at the ends the
+# Loading and Unloading modules', the transport agent the planar table's (its shuttles in its BoM), a vial its
+# product's with the unit after '#'. IDs as modreg gives them (<base>/aas/<idShort>, aseptic-line/cell).
+MODULES = {**AGENTS, "infeed": "Loading", "outfeed": "Unloading"}
+
+
+def aas_id(id_short: str) -> str:
+    return f"{LAB}/aas/{id_short}"
+
+
+TABLE_AAS, PRODUCT_AAS = aas_id("PlanarTableAAS"), aas_id("Vial2mLAAS")
 # Seconds a station needs between two units: the last one's shuttle off its dock, the next one's on it
 # (live, 7 Dec: 1.8 to 4.6 s at the fillers, the stoppering and the inspection, median 3.0)
 CHANGEOVER_S = 3.0
@@ -191,22 +203,19 @@ async def start_planned(table: str = "lab", shuttles: int = 3, driver=None, rule
     agents = {a: s for a, s in (AGENTS | (ENDS if ends else {})).items() if s in at}
     skills = LAB_SKILLS | LAB_ENDS
     line = await start(resources={a: skills[a] for a in agents}, stations={a: at[s] for a, s in agents.items()},
-                       changeover=changeover, modules=modules)
+                       changeover=changeover, modules=modules,
+                       ids={a: aas_id(f"{MODULES[a]}ModuleAAS") for a in agents if a in MODULES})
     learning = TravelLearning.load(learned, start=getattr(port, "slack", 1.3)) if learn else None
-    transport = await line.supervisor.supervise(Child("transport", lambda previous: TransportAgent("transport", port, agents,
-                                                                                         threaded=threaded,
-                                                                                         period=period,
-                                                                                         previous=previous,
-                                                                                         learning=learning,
-                                                                                         learned=learned),
-                                                      PERMANENT))
+    transport = await line.supervisor.supervise(Child("transport", lambda previous: speaking_as(
+        TransportAgent("transport", port, agents, threaded=threaded, period=period, previous=previous,
+                       learning=learning, learned=learned), TABLE_AAS), PERMANENT))
     steps = LAB_VIAL + ([LAB_INSPECT] if "inspector" in agents else [])
     if "infeed" in agents and "outfeed" in agents:          # loaded first, unloaded last
         steps = [LAB_LOAD, replace(steps[0], after=(LAB_LOAD.id,)), *steps[1:],
                  replace(LAB_UNLOAD, after=(steps[-1].id,))]
     settings = replace(settings or Settings(), transport="transport", policy=policy, priority_rule=rule,
                        travel=TravelModel(MANHATTAN), enter=at["Infeed"], exit=at["Outfeed"],
-                       states=dict(LAB_STATES), start_state=OPEN)
+                       states=dict(LAB_STATES), start_state=OPEN, product_id=PRODUCT_AAS)
     return Planned(line, transport, port, steps, settings)
 
 

@@ -105,6 +105,7 @@ class Settings:
     start_state: str | None = None        # the product state a unit starts in (planning.OPEN, ...)
     priority_rule: str = "state"          # planning.RULES
     transport: str | None = None          # the planar table's transport agent (None: the unit's own travel)
+    product_id: str = ""                  # the product type's AAS ID: a unit speaks as <it>#<unit>
     unloads: str = "Unload"               # a step of this skill takes the unit off the line (the Outfeed's)
 
 
@@ -151,6 +152,16 @@ class RecipeProduct(Agent):
             self.released_at, self.in_question = previous.released_at, previous.current
             self.planner.booked, self.planner.left_out = previous.planner.booked, previous.planner.left_out
         self.context.update(unit=self.unit, product=address.rsplit("-", 1)[0])
+
+    @property
+    def product_id(self) -> str:
+        return self.settings.product_id
+
+    @property
+    def identity(self) -> str:
+        """Its product's AAS ID with its unit after ``#`` (VDI/VDE 2193-1 Annex A: an instance of the type;
+        no AAS per vial: what a vial has of its own is in its trace)."""
+        return f"{self.product_id}#{self.unit.removeprefix('urn:uuid:')}" if self.product_id else super().identity
 
     @property
     def complete(self) -> bool:

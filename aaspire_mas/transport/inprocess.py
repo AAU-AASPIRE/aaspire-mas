@@ -85,9 +85,9 @@ class InProcessTransport(Transport):
                     break                                        # the timeout: the rest missed it
                 for task in done:
                     if task.exception() is None:
-                        for k, p in replies(task.result(), asked[task]):
+                        for k, p, a in replies(task.result(), asked[task]):
                             if intersects(k, keyexpr):
-                                yield Sample(k, p, timestamp=self.timestamp())
+                                yield Sample(k, p, attachment=a, timestamp=self.timestamp())
         finally:
             for task in asked:
                 task.cancel()

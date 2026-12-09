@@ -64,6 +64,27 @@ def test_a_call_to_many_is_written_without_a_receiver():
 
 
 def test_written_and_read_back_it_is_the_same():
-    sent = I40Message("proposal", "a", "b", "c", [{"idShort": "Price", "value": "1"}], "serviceProvider",
-                      "serviceRequester", reply_to="m-0", reply_by=5, protocol="p")
-    assert I40Message.from_json(sent.to_json()) == sent
+    sent = I40Message("proposal", "a", "", "c", [{"idShort": "Price", "value": "1"}], "serviceProvider",
+                      "serviceRequester", reply_to="m-0", reply_by=5, protocol="p",
+                      sender_id="https://example.org/aas/a", receiver_id="https://example.org/aas/b")
+    read = I40Message.from_json(sent.to_json(), {"from": "a"})
+    read.receiver = ""                                        # the receiving agent's address: its own to set
+    assert read == sent
+
+
+def test_the_frame_says_aas_ids_and_the_attachment_the_address():
+    sent = I40Message("book", "vial-1", "filler-1", "c", protocol="p",
+                      sender_id="https://example.org/aas/Vial2mLAAS#u1", receiver_id="https://example.org/aas/FillingModuleAAS")
+    frame = sent.frame()
+    assert frame["sender"]["identification"]["id"] == "https://example.org/aas/Vial2mLAAS#u1"
+    assert frame["receiver"]["identification"]["id"] == "https://example.org/aas/FillingModuleAAS"
+    read = I40Message.from_json(sent.to_json(), {"from": "vial-1"})
+    assert (read.sender, read.sender_id) == ("vial-1", "https://example.org/aas/Vial2mLAAS#u1")
+    answer = read.answer("agree")                             # back to the address, from the ID it was sent to
+    assert (answer.receiver, answer.receiver_id, answer.sender_id) == (
+        "vial-1", "https://example.org/aas/Vial2mLAAS#u1", "https://example.org/aas/FillingModuleAAS")
+
+
+def test_without_the_address_beside_it_the_sender_is_its_id():
+    read = I40Message.from_json(json.dumps(standard_shaped()))
+    assert read.sender == read.sender_id == "https://example.org/aas/requester"

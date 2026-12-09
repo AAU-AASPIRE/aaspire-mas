@@ -13,6 +13,12 @@ elements are AAS submodel elements, the JSON an AAS server holds:
 
 The names of the frame's fields are those of VDI/VDE 2193-1 as the OvGU testbed (2019) implements them
 (docs/agents-literature.md, section 5.1). The protocols are in ``aaspire_mas.protocols``.
+
+**Who.** ``sender`` and ``receiver`` are the agents' addresses (their names on the line: the transport
+routes by them); ``sender_id`` and ``receiver_id`` are what the frame says, the AAS IDs they speak as
+(``Runtime.directory``). The sender's address travels beside the frame (the transport's attachment,
+``from``), so an answer finds its way back; a message without it (another implementation's) is
+answered to its sender's ID. A message without a receiver is a call to many (a broadcast).
 """
 from __future__ import annotations
 
@@ -40,6 +46,8 @@ class I40Message:
     reply_to: str | None = None                              # the message this one answers
     reply_by: int | None = None                              # ms since the epoch: answers after it are not taken
     protocol: str = ""
+    sender_id: str = ""                                      # the AAS IDs in the frame ("": the address)
+    receiver_id: str = ""
     # Not part of the frame: what the sender's trace said the message was about (unit, batch, step,
     # its causation), carried beside it (the transport's attachment) so the receiver's trace says it too.
     context: dict = field(default_factory=dict, compare=False, repr=False)
@@ -49,10 +57,10 @@ class I40Message:
             "semanticProtocol": {"type": "ExternalReference",
                                  "keys": [{"type": "GlobalReference", "value": self.protocol}]},
             "type": self.type, "messageId": self.message_id,
-            "sender": _member(self.sender, self.sender_role),
+            "sender": _member(self.sender_id or self.sender, self.sender_role),
         }
-        if self.receiver:                                # none: a call to many (a broadcast, 2193-1 Table 1)
-            found["receiver"] = _member(self.receiver, self.receiver_role)
+        if self.receiver_id or self.receiver:            # none: a call to many (a broadcast, 2193-1 Table 1)
+            found["receiver"] = _member(self.receiver_id or self.receiver, self.receiver_role)
         if self.conversation:
             found["conversationId"] = self.conversation
         if self.reply_to:
@@ -74,18 +82,22 @@ class I40Message:
         return self.to_json().encode()
 
     @classmethod
-    def from_json(cls, text: str | bytes) -> "I40Message":
+    def from_json(cls, text: str | bytes, attachment: dict | None = None) -> "I40Message":
         """A message as the standard allows it: ``type``, ``sender``, ``messageId`` and
         ``semanticProtocol`` must be there; ``receiver`` (none: a broadcast), ``conversationId``,
         ``role`` (under the sender and receiver, as Annex C has it, or in the frame, as Table 1 does),
         ``inReplyTo`` (or ``replyTo``) and ``replyBy`` may be left out. A missing mandatory field is a
-        KeyError."""
+        KeyError. ``attachment``: what the transport carried beside it; its ``from`` is the sender's
+        address (else the sender's ID is). The receiver's address is the receiving agent's to set."""
         data = json.loads(text)
         f = data["frame"]
         sender, receiver = f["sender"], f.get("receiver") or {}
         protocol = f["semanticProtocol"]
-        return cls(type=f["type"], sender=sender["identification"]["id"],
-                   receiver=(receiver.get("identification") or {}).get("id", ""),
+        sender_id = sender["identification"]["id"]
+        receiver_id = (receiver.get("identification") or {}).get("id", "")
+        came_from = (attachment or {}).get("from")
+        return cls(type=f["type"], sender=came_from if isinstance(came_from, str) and came_from else sender_id,
+                   receiver=receiver_id, sender_id=sender_id, receiver_id=receiver_id,
                    conversation=f.get("conversationId") or "",
                    elements=data.get("interactionElements") or [],
                    sender_role=_role(sender) or _role(f), receiver_role=_role(receiver),
@@ -96,7 +108,8 @@ class I40Message:
         """The message that answers this one: to its sender, in its conversation and protocol."""
         return I40Message(type_, self.receiver, self.sender, self.conversation, elements or [],
                           sender_role=role or self.receiver_role, receiver_role=self.sender_role,
-                          reply_to=self.message_id, protocol=self.protocol)
+                          reply_to=self.message_id, protocol=self.protocol,
+                          sender_id=self.receiver_id, receiver_id=self.sender_id)
 
 
 def _member(id_: str, role: str) -> dict:

@@ -41,8 +41,13 @@ servers are declared (``setup``); then it is **ready**: its liveliness token is 
 see it), its interface is published with the state ``ready``, and its behaviours run. **Stopping**:
 its interface says ``stopped`` before its token goes, so whoever watches tells a stop from a death.
 
+**Who it is.** Its name is its address on the line; in the I4.0 language it speaks as ``identity``:
+its AAS ID (``aas_id``: a module's agent its module's, the transport agent the planar table's, a product
+agent its product's with the unit after ``#``), else a URI of its own (``runtime.agent_uri``). The
+runtime's directory knows both ways (``runtime.directory``).
+
 **Its interface** (``interface()``, published at ``agent/<name>/interface``, kept for late readers):
-its kind and version, this run, the protocols it speaks and in which role, the keys it serves,
+its ID, its kind and version, this run, the protocols it speaks and in which role, the keys it serves,
 subscribes to and publishes (``serve``, ``subscribe`` and ``publishes`` record them), its state, and
 what its kind adds (``describe``: a resource agent its capabilities).
 
@@ -354,6 +359,7 @@ class Agent:
 
     def __init__(self, address: str, runtime: runtimes.Runtime | None = None):
         self.address = check_name(address)
+        self.aas_id = ""                               # the AAS it speaks as, if it has one
         self._runtime = runtime
         self.behaviours: list[Behaviour] = []
         self.conversations: dict[str, Conversation] = {}
@@ -384,6 +390,11 @@ class Agent:
         return self._runtime
 
     @property
+    def identity(self) -> str:
+        """The ID it speaks as in the I4.0 language: its AAS ID, else a URI of its own."""
+        return self.aas_id or runtimes.agent_uri(self.runtime.transport.line, self.address)
+
+    @property
     def clock(self) -> clocks.Clock:
         try:
             return self.runtime.clock
@@ -401,7 +412,7 @@ class Agent:
         return {}
 
     def interface(self) -> dict:
-        return {"name": self.address, "kind": self.kind, "version": self.version, "run": self._chain.run,
+        return {"name": self.address, "id": self.identity, "kind": self.kind, "version": self.version, "run": self._chain.run,
                 "state": self.lifecycle, "line": self.runtime.transport.line,
                 "protocols": [{"protocol": p, "role": r} for p, r in self.protocols],
                 "inbox": self.runtime.transport.inbox_key(self.address),
@@ -439,6 +450,7 @@ class Agent:
         if self.address in runtime.agents:
             raise ValueError(f"an agent {self.address} runs already")
         runtime.agents[self.address] = self
+        runtime.directory.add(self.address, self.identity)
         self._chain = Chain()                                # a new run: its own chain
         self.crashed = None
         self._stop_asked = False
@@ -552,10 +564,12 @@ class Agent:
         """Send ``message`` to its receiver; whether the receiver was there to take it."""
         if not message.sender:
             message.sender = self.address
+        message.sender_id = message.sender_id or self.identity
+        message.receiver_id = message.receiver_id or await self.runtime.directory.resolve(message.receiver)
         about = {k: v for k, v in {**self.context, **(_correlation.get() or {})}.items() if k in CARRIED}
         message.context = about
-        delivered = await self.runtime.transport.send(message.receiver, message.to_bytes(),
-                                                     attachment={"context": about, "causation": _cause.get()})
+        delivered = await self.runtime.transport.send(message.receiver, message.to_bytes(), attachment={
+            "context": about, "causation": _cause.get(), "from": self.address})
         self.trace("sent", message, **({} if delivered else {"delivered": False}))
         return delivered
 
@@ -564,13 +578,15 @@ class Agent:
         comes, until all have answered or ``seconds`` have passed. The key is the transport's: the
         message has no receiver (a call to many, VDI/VDE 2193-1 Table 1)."""
         message.sender = message.sender or self.address
+        message.sender_id = message.sender_id or self.identity
         about = {k: v for k, v in {**self.context, **(_correlation.get() or {})}.items() if k in CARRIED}
         message.context = about
         self.trace("sent", message, key=key)
         async for sample in self.runtime.transport.query_stream(
-                key, message.to_bytes(), seconds, attachment={"context": about, "causation": _cause.get()}):
+                key, message.to_bytes(), seconds,
+                attachment={"context": about, "causation": _cause.get(), "from": self.address}):
             try:
-                answer = I40Message.from_json(sample.payload)
+                answer = self._received(sample.payload, sample.attachment)
             except (ValueError, KeyError, TypeError, IndexError) as e:
                 self.trace("error", where="ask", error=f"not an I4.0 message from {sample.key}: {e}")
                 continue
@@ -583,12 +599,12 @@ class Agent:
         (or None) is the reply; both traced under what the request was about."""
         async def handler(request):
             try:
-                message = I40Message.from_json(request.payload or b"")
+                message = self._received(request.payload or b"", request.attachment)
             except (ValueError, KeyError, TypeError, IndexError):
                 return None
             carried = (request.attachment or {}).get("context")
             message.context = dict(carried) if isinstance(carried, dict) else {}
-            message.receiver = self.address              # asked by key: received by this agent, answered from it
+            message.receiver_id = self.identity          # asked by key (no receiver): received by this agent
             _correlation.set(None)
             _taking(message, own=False)
             self.trace("received", message, **_carried(message), key=key)
@@ -600,8 +616,9 @@ class Agent:
             if reply is None:
                 return None
             reply.context = message.context
+            reply.sender_id = reply.sender_id or self.identity
             self.trace("sent", reply, key=key)
-            return reply.to_bytes()
+            return [(key, reply.to_bytes(), {"from": self.address})]
 
         async def in_agent(request):                    # in a context of the agent's, not the transport's
             return await asyncio.get_running_loop().create_task(handler(request), context=_fresh())
@@ -610,13 +627,21 @@ class Agent:
     async def _read(self) -> None:
         async for sample in self._inbox:
             try:
-                message = I40Message.from_json(sample.payload)
+                message = self._received(sample.payload, sample.attachment)
             except (ValueError, KeyError, TypeError, IndexError) as e:
                 self.trace("error", where="inbox", error=f"not an I4.0 message: {e}")
                 continue
             carried = (sample.attachment or {}).get("context")
             message.context = dict(carried) if isinstance(carried, dict) else {}
             self._dispatch(message)
+
+    def _received(self, payload: bytes, attachment: dict | None) -> I40Message:
+        """A message that came to this agent: its sender's address and ID learned, its receiver this agent."""
+        message = I40Message.from_json(payload, attachment)
+        if message.sender != message.sender_id:
+            self.runtime.directory.add(message.sender, message.sender_id)
+        message.receiver = self.address
+        return message
 
     def _dispatch(self, message: I40Message) -> None:
         conversation = self.conversations.get(message.conversation)

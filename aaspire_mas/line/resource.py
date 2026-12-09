@@ -133,6 +133,7 @@ class ResourceAgent(Moduled, Stationed, Agent):
                  setup_seconds: float = SETUP_SECONDS, runtime=None):
         super().__init__(address, runtime)
         self.module, self.executor_for = module, executor_for
+        self.aas_id = next(iter(module.get("assetAdministrationShells") or []), {}).get("id", "")
         self.executor: Executor | None = None
         self.server, self.management_host, self.reconfigurer = server, management_host, reconfigurer
         self.components, self.planner, self.setup_seconds = components, planner, setup_seconds

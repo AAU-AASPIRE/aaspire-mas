@@ -51,8 +51,9 @@ class Request:
     attachment: dict | None = None
 
 
-# A server's answer to a query: payloads under its own (concrete) key, or (key, payload) pairs.
-Handler = Callable[[Request], Awaitable["bytes | Iterable[tuple[str, bytes]] | None"]]
+# A server's answer to a query: payloads under its own (concrete) key, or (key, payload) pairs, or
+# (key, payload, attachment) triples.
+Handler = Callable[[Request], Awaitable["bytes | Iterable[tuple] | None"]]
 
 
 def encode_attachment(attachment: dict | None) -> bytes | None:
@@ -140,15 +141,16 @@ class Subscription:
                 await self._close()
 
 
-def replies(answer, served: str) -> list[tuple[str, bytes]]:
-    """A server's answer as (key, payload) pairs; a bare payload is under the server's own key."""
+def replies(answer, served: str) -> list[tuple[str, bytes, dict | None]]:
+    """A server's answer as (key, payload, attachment) triples; a bare payload is under the server's own
+    key, a pair has no attachment."""
     if answer is None:
         return []
     if isinstance(answer, (bytes, bytearray)):
         if not concrete(served):
             raise ValueError(f"a server under {served!r} answers with (key, payload) pairs, not a bare payload")
-        return [(served, bytes(answer))]
-    return [(k, bytes(p)) for k, p in answer]
+        return [(served, bytes(answer), None)]
+    return [(item[0], bytes(item[1]), item[2] if len(item) > 2 else None) for item in answer]
 
 
 def check_name(name: str) -> str:
