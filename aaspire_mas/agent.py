@@ -560,8 +560,9 @@ class Agent:
         return delivered
 
     async def ask(self, key: str, message: I40Message, seconds: float):
-        """``message`` as a query to every agent serving a key that meets ``key`` (its receiver is the
-        key); each answer, as it comes, until all have answered or ``seconds`` have passed."""
+        """``message`` as a query to every agent serving a key that meets ``key``; each answer, as it
+        comes, until all have answered or ``seconds`` have passed. The key is the transport's: the
+        message has no receiver (a call to many, VDI/VDE 2193-1 Table 1)."""
         message.sender = message.sender or self.address
         about = {k: v for k, v in {**self.context, **(_correlation.get() or {})}.items() if k in CARRIED}
         message.context = about

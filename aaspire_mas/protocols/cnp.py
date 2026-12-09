@@ -115,7 +115,7 @@ class Initiator:
             refused: dict[str, I40Message] = {}
 
             async def keyed(key: str):
-                call = I40Message(type_, agent.address, key, found.id, list(elements), self.role, self.provider,
+                call = I40Message(type_, agent.address, "", found.id, list(elements), self.role, self.provider,
                                   reply_by=conversation.reply_by, protocol=self.protocol)
                 async for answer in agent.ask(key, call, max(0.0, deadline - agent.clock.now())):
                     if answer.sender in answered and not (answer.type == b.PROPOSAL and answer.sender in refused):

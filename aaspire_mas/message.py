@@ -46,10 +46,13 @@ class I40Message:
         found = {
             "semanticProtocol": {"type": "ExternalReference",
                                  "keys": [{"type": "GlobalReference", "value": self.protocol}]},
-            "type": self.type, "messageId": self.message_id, "conversationId": self.conversation,
-            "sender": {"identification": {"id": self.sender}, "role": {"name": self.sender_role}},
-            "receiver": {"identification": {"id": self.receiver}, "role": {"name": self.receiver_role}},
+            "type": self.type, "messageId": self.message_id,
+            "sender": _member(self.sender, self.sender_role),
         }
+        if self.receiver:                                # none: a call to many (a broadcast, 2193-1 Table 1)
+            found["receiver"] = _member(self.receiver, self.receiver_role)
+        if self.conversation:
+            found["conversationId"] = self.conversation
         if self.reply_to:
             found["inReplyTo"] = self.reply_to
         if self.reply_by is not None:
@@ -67,21 +70,38 @@ class I40Message:
 
     @classmethod
     def from_json(cls, text: str | bytes) -> "I40Message":
+        """A message as the standard allows it: ``type``, ``sender``, ``messageId`` and
+        ``semanticProtocol`` must be there; ``receiver`` (none: a broadcast), ``conversationId``,
+        ``role`` (under the sender and receiver, as Annex C has it, or in the frame, as Table 1 does),
+        ``inReplyTo`` (or ``replyTo``) and ``replyBy`` may be left out. A missing mandatory field is a
+        KeyError."""
         data = json.loads(text)
         f = data["frame"]
-        return cls(type=f["type"], sender=f["sender"]["identification"]["id"],
-                   receiver=f["receiver"]["identification"]["id"], conversation=f["conversationId"],
+        sender, receiver = f["sender"], f.get("receiver") or {}
+        protocol = f["semanticProtocol"]
+        return cls(type=f["type"], sender=sender["identification"]["id"],
+                   receiver=(receiver.get("identification") or {}).get("id", ""),
+                   conversation=f.get("conversationId") or "",
                    elements=data.get("interactionElements") or [],
-                   sender_role=f["sender"].get("role", {}).get("name", ""),
-                   receiver_role=f["receiver"].get("role", {}).get("name", ""),
+                   sender_role=_role(sender) or _role(f), receiver_role=_role(receiver),
                    message_id=f["messageId"], reply_to=f.get("inReplyTo", f.get("replyTo")), reply_by=f.get("replyBy"),
-                   protocol=f["semanticProtocol"]["keys"][0]["value"])
+                   protocol=protocol if isinstance(protocol, str) else protocol["keys"][0]["value"])
 
     def answer(self, type_: str, elements: list[dict] | None = None, role: str = "") -> "I40Message":
         """The message that answers this one: to its sender, in its conversation and protocol."""
         return I40Message(type_, self.receiver, self.sender, self.conversation, elements or [],
                           sender_role=role or self.receiver_role, receiver_role=self.sender_role,
                           reply_to=self.message_id, protocol=self.protocol)
+
+
+def _member(id_: str, role: str) -> dict:
+    """A conversation member (Annex C): its identification and, if it has one, its role."""
+    return {"identification": {"id": id_}, **({"role": {"name": role}} if role else {})}
+
+
+def _role(member: dict) -> str:
+    role = member.get("role")
+    return (role.get("name") or "") if isinstance(role, dict) else ""
 
 
 def reply_by(seconds: float, now: float) -> int:

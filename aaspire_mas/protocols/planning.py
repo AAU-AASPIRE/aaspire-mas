@@ -293,7 +293,7 @@ class Planner:
         agent = self.agent
         answers: dict[str, I40Message] = {}
         for key in task.keys:
-            request = I40Message(REQUEST, agent.address, key, new_id(), [*task.elements, timing_element(after, task.duration, key_for(priority_key, task.id))],
+            request = I40Message(REQUEST, agent.address, "", new_id(), [*task.elements, timing_element(after, task.duration, key_for(priority_key, task.id))],
                                  b.REQUESTER, b.PROVIDER, protocol=QUOTING)
             async for answer in agent.ask(key, request, self.quote_seconds):
                 answers.setdefault(answer.sender, answer)
