@@ -33,6 +33,7 @@ OPAQUE = ("Arguments", "Results")    # their children are the skill's: described
 
 # IEC 61360 data types
 STRING, BOOLEAN, INTEGER, REAL, TIMESTAMP = "STRING", "BOOLEAN", "INTEGER_COUNT", "REAL_MEASURE", "TIMESTAMP"
+IRI = "IRI"                                   # a reference, by its ID
 RANGE, COLLECTION = REAL, ""                 # a collection has no data type of its own
 EPOCH = "s since 1970-01-01 (the agent's clock)"
 # ECLASS "time of service provision", as the OvGU demonstrator of the I4.0 language describes a service by
@@ -81,7 +82,7 @@ CONCEPTS = {c.name: c for c in [
     Concept("Step", "The step of the unit's bill of processes, by its name.", STRING),
     Concept("Unit", "The product unit (one vial), by its name.", STRING),
     Concept("Start", "When a step or a booking starts.", TIMESTAMP, EPOCH, (SERVICE_TIME,)),
-    Concept("End", "When a booking ends.", TIMESTAMP, EPOCH),
+    Concept("End", "When a step or a booking ends.", TIMESTAMP, EPOCH),
     # a quote
     Concept("Quote", "What a resource could do for a step and when, binding nothing.", COLLECTION),
     Concept("QuoteKind", "Ready, AfterReconfiguration (a skill created first), Busy, CannotDo or Unavailable.", STRING),
@@ -131,6 +132,21 @@ CONCEPTS = {c.name: c for c in [
     Concept("Name", "A step's name.", STRING),
     Concept("Outcome", "done, failed, refused, ...", STRING),
     Concept("Detail", "What happened, in words.", STRING),
+    # a unit's own AAS (units.py): only what the unit has of its own
+    Concept("UnitRecord", "What one unit has of its own: its batch, admission, release, verdict, the steps carried "
+                          "out on it and its deviations; the rest is its product type's (derivedFrom).", COLLECTION),
+    Concept("Batch", "The batch the unit belongs to, by its batch AAS.", IRI),
+    Concept("Admitted", "When the unit was admitted to the line.", TIMESTAMP, EPOCH),
+    Concept("Released", "When the unit was released from the line (sealing its record).", TIMESTAMP, EPOCH),
+    Concept("Verdict", "OK or NOK: whether a step, or the unit, went as asked; a unit also InProcess or Quarantined.", STRING),
+    Concept("StepRecords", "The steps carried out on the unit, in order.", COLLECTION),
+    Concept("StepRecord", "A step carried out on the unit: the step, resource, skill, shuttle, times, verdict, the "
+                          "skill's results and the journal entry it comes from.", COLLECTION),
+    Concept("ResourceAAS", "The resource that carried out a step, by its AAS.", IRI),
+    Concept("JournalEntry", "The journal entry a record comes from: its agent, run and sequence number.", STRING),
+    Concept("Deviations", "What did not go as asked for the unit.", COLLECTION),
+    Concept("Deviation", "A deviation: its kind, the step, what happened and the journal entry.", COLLECTION),
+    Concept("DeviationKind", "step failed, nobody (no resource for a step), quarantine, late, ...", STRING),
 ]}
 
 # (idShort, model type) → concept; an idShort alone where its model type does not matter

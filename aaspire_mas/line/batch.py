@@ -31,8 +31,10 @@ class BatchAgent(Agent):
     def __init__(self, address: str, product: dict | str, quantity: int, supervisor: Supervisor, names: list[str],
                  wip: int = 1, report_to: tuple[str, str] | None = None,
                  product_options: dict | None = None,
-                 make_unit: Callable[[int, str, Agent | None], Agent] | None = None, runtime=None):
+                 make_unit: Callable[[int, str, Agent | None], Agent] | None = None, batch_id: str = "",
+                 runtime=None):
         super().__init__(address, runtime)
+        self.batch_id = batch_id                                 # the batch's AAS ID (its units' AAS refer to it)
         self.product, self.quantity, self.supervisor, self.names = product, quantity, supervisor, names
         self.wip, self.report_to, self.product_options = max(1, wip), report_to, product_options or {}
         self.make_unit = make_unit
@@ -58,6 +60,8 @@ class BatchAgent(Agent):
                 agent = ProductAgent(name, self.product, report_to=self.report_to, count=n, previous=previous,
                                      runtime=self.runtime, **self.product_options)
             agent.context.update(batch=self.address)
+            if self.batch_id and hasattr(agent, "batch_id") and not agent.batch_id:
+                agent.batch_id = self.batch_id
             return agent
         return make
 

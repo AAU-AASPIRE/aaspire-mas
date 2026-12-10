@@ -39,7 +39,7 @@ import json
 from dataclasses import dataclass, field
 import uuid
 
-from aaspire_mas import Agent, Cyclic, OneShot, Periodic
+from aaspire_mas import Agent, Cyclic, OneShot, Periodic, units
 from aaspire_mas.agent import NOTHING
 from aaspire_mas.governance import PAUSE, QUARANTINE
 from aaspire_mas.protocols import bidding as b
@@ -105,7 +105,8 @@ class Settings:
     start_state: str | None = None        # the product state a unit starts in (planning.OPEN, ...)
     priority_rule: str = "state"          # planning.RULES
     transport: str | None = None          # the planar table's transport agent (None: the unit's own travel)
-    product_id: str = ""                  # the product type's AAS ID: a unit speaks as <it>#<unit>
+    product_id: str = ""                  # the product type's AAS ID: a unit speaks as <it>#<unit>, its own AAS's ID
+    batch_id: str = ""                    # the batch's AAS ID (its unit's AAS refers to it)
     unloads: str = "Unload"               # a step of this skill takes the unit off the line (the Outfeed's)
 
 
@@ -118,6 +119,7 @@ class RecipeProduct(Agent):
                  previous: "RecipeProduct | None" = None, runtime=None):
         super().__init__(address, runtime)
         self.recipe, self.settings = recipe, settings or Settings()
+        self.batch_id = self.settings.batch_id            # its batch's AAS ID (its unit's AAS refers to it)
         # Each step asked of every resource agent: each decides itself whether it can do it.
         self.graph = Graph(Task(s.id, [b.EVERY_RESOURCE], [required(s.skill)], s.duration, s.after, s.skill) for s in recipe)
         self.unit = f"urn:uuid:{uuid.uuid4()}"
@@ -159,9 +161,9 @@ class RecipeProduct(Agent):
 
     @property
     def identity(self) -> str:
-        """Its product's AAS ID with its unit after ``#`` (VDI/VDE 2193-1 Annex A: an instance of the type;
-        no AAS per vial: what a vial has of its own is in its trace)."""
-        return f"{self.product_id}#{self.unit.removeprefix('urn:uuid:')}" if self.product_id else super().identity
+        """Its unit's own AAS ID: its product's AAS ID with the unit after ``#`` (VDI/VDE 2193-1 Annex A: an
+        instance of the type). The unit's AAS (``units``) holds only what the unit has of its own."""
+        return units.instance_id(self.product_id, self.unit) if self.product_id else super().identity
 
     @property
     def complete(self) -> bool:
@@ -175,6 +177,7 @@ class RecipeProduct(Agent):
     async def prepare(self) -> None:
         if self.released_at is None:
             self.released_at = self.clock.now()
+            units.record(self, units.ADMITTED)              # its own AAS begins
         if self.settings.transport:                       # who carries it: asked of every resource agent
             self.carrier = await self._find_carrier()
             self.planner.carrier = self.carrier
@@ -298,6 +301,9 @@ class RecipeProduct(Agent):
                 for step in self.graph.covered(head.quote.covers):     # done there too (built in)
                     self.graph.complete(step, {"covered_by": head.agent, "with": head.task.id})
                     await self.planner.give_back(step)
+                    units.record(self, units.STEP, node=step, outcome="done", resource=head.agent,
+                                 resource_id=self.runtime.directory.id_of(head.agent), start=done.start, end=done.end,
+                                 detail=f"done with {head.task.id}")
                     self.trace("step", event="covered", step=step, resource=head.agent, by=head.task.id)
             else:
                 left_out = self.planner.left_out.setdefault(head.task.id, set())
@@ -335,6 +341,8 @@ class RecipeProduct(Agent):
             start = clock.now()
             if start - slot.start > settings.late_seconds:
                 await self.events.publish(LATE, step=task.id, resource=slot.agent, by=round(start - slot.start, 3))
+                units.record(self, units.DEVIATION, what="late", node=task.id,
+                             detail=f"started {start - slot.start:.1f} s later than booked at {slot.agent}")
             self.current = task.id
             self.trace("step", event="accepted", node=task.id, resource=slot.agent)
             await round_.accept(proposal)
@@ -352,6 +360,10 @@ class RecipeProduct(Agent):
             done.end = clock.now()
             self.trace("step", event=done.outcome, node=task.id, resource=slot.agent,
                        **({"detail": done.detail} if done.detail else {}))
+            units.record(self, units.STEP, node=task.id, outcome=done.outcome, resource=slot.agent,
+                         resource_id=self.runtime.directory.id_of(slot.agent), skill=task.skill, shuttle=self.shuttle,
+                         start=done.start, end=done.end, reconfigured=done.reconfigured or None, detail=done.detail,
+                         results=units.results_of(result.elements) if result is not None and done.outcome == "done" else None)
             self.current = None
             return done
 
@@ -393,6 +405,10 @@ class RecipeProduct(Agent):
         if self.quarantined and not any(d.outcome == "quarantine" for d in self.history):
             self.history.append(Done(self.current or "", "quarantine", detail=self.quarantined))
         outcome = "done" if self.complete else "quarantine" if self.quarantined else "failed"
+        for d in self.history:                            # what kept it from its steps: deviations of its own
+            if d.outcome in ("nobody", "quarantine"):
+                units.record(self, units.DEVIATION, what=d.outcome, node=d.step, detail=d.detail)
+        units.record(self, units.RELEASED, outcome=outcome)    # its own AAS sealed
         await self.events.publish(RELEASED, unit=self.unit, outcome=outcome)
         self.finished.set()
 

@@ -48,7 +48,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 import uuid
 
-from aaspire_mas import Agent, OneShot
+from aaspire_mas import Agent, OneShot, units
 from aaspire_mas.agent import NOTHING
 from aaspire_mas.protocols.cnp import Initiator, LateProposals, Round
 
@@ -98,6 +98,8 @@ class ProductAgent(Agent):
         self.finished = asyncio.Event()
         self.unit = f"urn:uuid:{uuid.uuid4()}"                   # the unit it makes (D35)
         self.product_id = next(iter(product.get("assetAdministrationShells") or []), {}).get("id", "")
+        self.batch_id = ""                                       # its batch's AAS ID, if it has one (the batch agent's)
+        self.admitted = previous is not None or bool(journal)    # restarted: its own AAS begun already
         self.context.update(unit=self.unit, product=self.name)
         self.bop = read_bop(product)                             # its bill of processes, if it has one
         self.walk = Walk(self.bop, count) if self.bop is not None else None
@@ -156,9 +158,9 @@ class ProductAgent(Agent):
 
     @property
     def identity(self) -> str:
-        """Its product's AAS ID with its unit after ``#`` (VDI/VDE 2193-1 Annex A: an instance of the type;
-        no AAS per vial: what a vial has of its own is in its trace)."""
-        return f"{self.product_id}#{self.unit.removeprefix('urn:uuid:')}" if self.product_id else super().identity
+        """Its unit's own AAS ID: its product's AAS ID with the unit after ``#`` (VDI/VDE 2193-1 Annex A: an
+        instance of the type). The unit's AAS (``units``) holds only what the unit has of its own."""
+        return units.instance_id(self.product_id, self.unit) if self.product_id else super().identity
 
     def record(self) -> list[dict]:
         """What was done, as interaction elements: the product, its agent, each attempt at a step."""
@@ -177,6 +179,9 @@ class ProductAgent(Agent):
             {"modelType": "SubmodelElementCollection", "idShort": "Steps", "value": attempts}]}]
 
     async def setup(self) -> None:
+        if not self.admitted:
+            self.admitted = True
+            units.record(self, units.ADMITTED)                  # its own AAS begins
         self.add_behaviour(Order())
         self.add_behaviour(LateProposals())          # a proposal after its round: rejected
 
@@ -191,6 +196,8 @@ class Order(OneShot):
             if agent.in_question is not None:                # restarted in the middle of a step (D17)
                 agent.history.append(Done(agent.in_question, outcome="quarantine",
                                           detail="in question after a restart: the unit's state is unconfirmed"))
+                units.record(agent, units.DEVIATION, what="quarantine", node=agent.in_question,
+                             detail=agent.history[-1].detail)
                 agent.decide("quarantine", agent.in_question, alternatives=["go on", "quarantine"],
                              criteria="a step accepted without a result: its state is unconfirmed (D17)")
             elif agent.walk is not None:
@@ -214,6 +221,8 @@ class Order(OneShot):
         if agent.held_by and agent.running:   # off its carrier (not while the agent is being stopped)
             with agent.correlated(step=RELEASE):
                 agent.history.append(await self.custody(RELEASE))
+        quarantined = any(d.outcome == "quarantine" for d in agent.history)
+        units.record(agent, units.RELEASED, outcome="done" if agent.complete else "quarantine" if quarantined else "failed")
         if agent.report_to:
             orderer, conversation = agent.report_to
             await self.send(i40.I40Message(INFORM if agent.complete else FAILURE, agent.address, orderer,
@@ -249,6 +258,7 @@ class Order(OneShot):
         done = Done(node.id, outcome="nobody", detail=f"{node.part} is a part made on the line: calls are not run yet"
                     if node.kind == CALL else f"{node.id} names no required capability")
         self.agent.history.append(done)
+        units.record(self.agent, units.DEVIATION, what="nobody", node=node.id, detail=done.detail)
         return done
 
     async def attempt(self, name: str, required: dict) -> Done:
@@ -313,6 +323,8 @@ class Order(OneShot):
                            f"no proposal from {refusals} resource agents" + (f", {len(round_.unreached)} not reached"
                                                                             if round_.unreached else ""))
             done.seconds = clock.monotonic() - started
+            if name not in HANDLING:
+                units.record(agent, units.DEVIATION, what="nobody", node=name, detail=done.detail)
             return done, [], round_, started
         # A built skill before one a reconfiguration creates; then whoever answered first.
         ranked = sorted(proposals, key=lambda p: not p[1].built)
@@ -376,6 +388,7 @@ class Order(OneShot):
         agent: ProductAgent = self.agent
         answer, offer = chosen
         agent.current = done.step
+        start = agent.clock.now()
         agent.trace("step", event="accepted", node=done.step, resource=offer.resource, skill=offer.skill)
         await round_.accept(answer, [offer.element()])
         done.resource, done.skill, done.agent = offer.resource, offer.skill, answer.sender
@@ -395,5 +408,10 @@ class Order(OneShot):
         done.seconds = agent.clock.monotonic() - started
         agent.trace("step", event=done.outcome, node=done.step, resource=offer.resource, outputs=done.results,
                     **({"detail": done.detail} if done.detail else {}))
+        if done.step not in HANDLING:                            # a step of the product, on its own AAS
+            units.record(agent, units.STEP, node=done.step, outcome=done.outcome, resource=offer.resource,
+                         resource_id=agent.runtime.directory.id_of(answer.sender), skill=offer.skill, start=start,
+                         end=agent.clock.now(), reconfigured=done.reconfigured or None, detail=done.detail,
+                         results=done.results)
         agent.current = None
         return done

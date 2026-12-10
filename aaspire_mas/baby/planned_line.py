@@ -62,6 +62,7 @@ def aas_id(id_short: str) -> str:
 
 
 TABLE_AAS, PRODUCT_AAS = aas_id("PlanarTableAAS"), aas_id("Vial2mLAAS")
+BATCH_AAS = aas_id("Vial2mLBatch0001AAS")       # aas-model's example batch of 2 mL vials
 # Seconds a station needs between two units: the last one's shuttle off its dock, the next one's on it
 # (live, 7 Dec: 1.8 to 4.6 s at the fillers, the stoppering and the inspection, median 3.0)
 CHANGEOVER_S = 3.0
@@ -215,7 +216,7 @@ async def start_planned(table: str = "lab", shuttles: int = 3, driver=None, rule
                  replace(LAB_UNLOAD, after=(steps[-1].id,))]
     settings = replace(settings or Settings(), transport="transport", policy=policy, priority_rule=rule,
                        travel=TravelModel(MANHATTAN), enter=at["Infeed"], exit=at["Outfeed"],
-                       states=dict(LAB_STATES), start_state=OPEN, product_id=PRODUCT_AAS)
+                       states=dict(LAB_STATES), start_state=OPEN, product_id=PRODUCT_AAS, batch_id=BATCH_AAS)
     return Planned(line, transport, port, steps, settings)
 
 

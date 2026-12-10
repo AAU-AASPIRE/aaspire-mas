@@ -16,6 +16,9 @@ MongoDB by the recorder (12.9, decided 30 Nov).
 - **The store** (``JournalStore``): ``MemoryJournal`` for tests, ``MongoJournal`` for the line (database
   ``aaspire``, collection ``journal``, each entry's ``_id`` its agent, run and sequence number; indexed
   by unit, batch, conversation and time). ``unit(uuid)`` is a unit's whole history in one query.
+- **The units' AAS** (``units.py``): each entry of kind ``unit`` a product agent records is projected, as it
+  is kept, onto its unit's own AAS, kept beside the journal (collection ``units``, by AAS ID; ``instance``,
+  ``instances``). A view of the journal: ``units.rebuild`` makes the same from the entries.
 """
 from __future__ import annotations
 
@@ -25,6 +28,7 @@ from dataclasses import dataclass
 import json
 from typing import Any
 
+from . import units as unit_aas
 from .agent import Agent
 from .trace import GENESIS, Tracer, canonical, digest
 from .transport import TRACE
@@ -187,10 +191,20 @@ class JournalStore:
         if entry.get("hash") != digest(entry):
             problems.append("its hash is not its own")
         await self._insert(entry)
+        await self._project(entry)
         if problems:
             await self._integrity({"agent": run[0], "run": run[1], "seq": entry["seq"], "problems": problems})
         self._last[run] = (entry["seq"], entry.get("hash", ""))
         return "broken" if problems else "stored"
+
+    async def _project(self, entry: dict) -> None:
+        """An entry about a unit (kind ``unit``) onto the unit's own AAS."""
+        if entry.get("kind") != unit_aas.KIND or not entry.get("instance"):
+            return
+        before = await self.instance(entry["instance"])
+        after = unit_aas.project(before, entry)
+        if after is not None and after is not before:
+            await self._keep_instance(unit_aas.document(after))
 
     # What a store keeps, and how it is asked.
     async def open(self) -> None:
@@ -219,6 +233,17 @@ class JournalStore:
         """A unit's whole history: every agent's entries about it."""
         return await self.entries(unit=unit)
 
+    async def instance(self, aas_id: str) -> dict | None:            # pragma: no cover
+        """A unit's own AAS (an AAS environment: its shell and its record), None if there is none."""
+        raise NotImplementedError
+
+    async def instances(self, **match) -> list[dict]:                # pragma: no cover
+        """The units' AAS as kept (``units.document``) whose fields (unit, type, batch, status) have these values."""
+        raise NotImplementedError
+
+    async def _keep_instance(self, document: dict) -> None:          # pragma: no cover
+        raise NotImplementedError
+
 
 def _order(entry: dict):
     return entry.get("hlc") or "", entry["agent"], entry.get("run") or "", entry["seq"]
@@ -229,6 +254,7 @@ class MemoryJournal(JournalStore):
         super().__init__()
         self.kept: dict[str, dict] = {}
         self.integrity: list[dict] = []
+        self.units: dict[str, dict] = {}
 
     async def _tail(self, agent: str, run: str) -> tuple[int, str]:
         mine = [e for e in self.kept.values() if e["agent"] == agent and e["run"] == run]
@@ -247,13 +273,24 @@ class MemoryJournal(JournalStore):
     async def breaks(self) -> list[dict]:
         return list(self.integrity)
 
+    async def instance(self, aas_id: str) -> dict | None:
+        found = self.units.get(aas_id)
+        return None if found is None else found["environment"]
+
+    async def instances(self, **match) -> list[dict]:
+        return [d for d in self.units.values() if all(d.get(k) == v for k, v in match.items())]
+
+    async def _keep_instance(self, document: dict) -> None:
+        self.units[document["_id"]] = document
+
 
 class MongoJournal(JournalStore):
     """The journal in MongoDB (``url``, e.g. ``mongodb://localhost:27017``)."""
 
-    def __init__(self, url: str = "mongodb://localhost:27017", database: str = "aaspire", collection: str = "journal"):
+    def __init__(self, url: str = "mongodb://localhost:27017", database: str = "aaspire", collection: str = "journal",
+                 units: str = "units"):
         super().__init__()
-        self.url, self.database, self.collection = url, database, collection
+        self.url, self.database, self.collection, self.units = url, database, collection, units
         self.client = self.db = None
 
     async def open(self) -> None:
@@ -264,6 +301,8 @@ class MongoJournal(JournalStore):
         await journal.create_index([("agent", ASCENDING), ("run", ASCENDING), ("seq", ASCENDING)], unique=True)
         for field in ("unit", "batch", "conversation", "hlc", "kind"):
             await journal.create_index([(field, ASCENDING)])
+        for field in ("unit", "type", "batch", "status"):
+            await self.db[self.units].create_index([(field, ASCENDING)])
 
     async def close(self) -> None:
         if self.client is not None:
@@ -290,6 +329,16 @@ class MongoJournal(JournalStore):
 
     async def breaks(self) -> list[dict]:
         return [{k: v for k, v in e.items() if k != "_id"} async for e in self.db[f"{self.collection}_integrity"].find()]
+
+    async def instance(self, aas_id: str) -> dict | None:
+        found = await self.db[self.units].find_one({"_id": aas_id})
+        return None if found is None else found["environment"]
+
+    async def instances(self, **match) -> list[dict]:
+        return [d async for d in self.db[self.units].find(match)]
+
+    async def _keep_instance(self, document: dict) -> None:
+        await self.db[self.units].replace_one({"_id": document["_id"]}, document, upsert=True)
 
 
 # The recorder ------------------------------------------------------------------------------------------
