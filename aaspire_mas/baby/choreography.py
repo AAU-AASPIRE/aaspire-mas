@@ -4,30 +4,32 @@ table's stations (``sim-full``), timed by who holds which slot, and replayed on 
 
 The rules:
 
-1. **One loop round the edge, clockwise.** Infeed, up the left to the fillers, along the top (Stoppering,
-   Capping), down the right (Inspection, Outfeed), back along the bottom.
+1. **One loop round the edge, clockwise.** Infeed, up the left to Filling (and Stoppering2), along the top
+   (Stoppering, Capping), down the right (Inspection, Outfeed), back along the bottom.
 2. **The fixture faces the station.** 90 deg on the left, 0 on top, -90 on the right: a 90 deg turn after
-   filling, a 90 deg turn before the Inspection, 180 deg on the way back. The shuttles are set on the table
-   turned 90 (facing the fillers).
+   the left edge, a 90 deg turn before the Inspection, 180 deg on the way back. The shuttles are set on the table
+   turned 90 (facing Filling).
 3. **Turns only on flyway centres** (the PMC refuses a turn anywhere else, even 1 mm off), **where no one
    waits**:
    * after Filling at (360, 360), in the middle;
-   * after Filling2 in its own flyway (the next one for it waits below that flyway);
+   * after Stoppering2 in its own flyway (the next one for it waits at Filling);
    * before the Inspection at (840, 600), the Inspection queue's flyway (the loop does not queue there);
    * on the way back at (600, 120), the far end of the Infeed's queue.
 4. **No stopping on the way into a dock.** A shuttle enters a station's flyway only when it can drive on
-   to the dock (``group``). The column beside the fillers is one way (up); Filling2's shuttles leave along
-   the top.
+   to the dock (``group``). Stoppering2's shuttles go on to Capping below the top edge's docks, then up.
 5. **The PMC's obstacle check obeyed.** No move into another's trail (its path and a slot behind it) while
    that one has longer than ``TRAIL_S`` to go (as planar's simulated table stops it).
-6. **Fillers by a fixed pattern** (``--fillers``, alternating by default); where two shuttles want the same
+6. **The stoppering stations by a fixed pattern** (``--stoppers``, alternating by default; stoppering is the
+   slowest step, so the line has two since 11 Dec); where two shuttles want the same
    slots, the one carrying the vial loaded first goes first.
 
-    python -m aaspire_mas.baby.choreography [--shuttles 3] [--vials 6] [--speed 0.5] [--fillers 121121]
+    python -m aaspire_mas.baby.choreography [--shuttles 3] [--vials 6] [--speed 0.5] [--stoppers 121121]
                                             [--out golden.json]
 
-What it showed (the design log, 2 Dec): 3 shuttles, 6 vials in 69.2 s at 0.5 m/s with fillers 121121 (the
-agents 73-75 s, the proven bound 67.7 s), 65.0 s at 1 m/s; 6 shuttles, 12 vials 89.5 s (bound 81.1 s).
+What it showed (the design log, 2 Dec, two fillers then, a 3 s stoppering): 3 shuttles, 6 vials in 69.2 s at
+0.5 m/s with fillers 121121 (the agents 73-75 s, the proven bound 67.7 s), 65.0 s at 1 m/s; 6 shuttles, 12 vials
+89.5 s (bound 81.1 s). 11 Dec, one filler (8 s) and two stoppering stations (16 s), alternating: 3 shuttles,
+6 vials 103.5 s at 0.5 m/s (golden_batch's bound 102.2 s), 97.5 s at 1 m/s; 6 shuttles, 12 vials 143.5 s.
 """
 import argparse
 import json
@@ -38,8 +40,8 @@ from planar.planned import Timing
 
 TABLE = "sim-full"
 CELL = 120                                 # mm, a slot
-INF, F1, F2, ST, CP, IN, OUT = (60, 180), (60, 420), (60, 660), (420, 660), (660, 660), (900, 420), (900, 60)
-DUR = {"Infeed": 2.0, "Filling": 8.0, "Filling2": 8.0, "Stoppering": 3.0, "Capping": 3.0, "Inspection": 2.0,
+INF, F1, S2, ST, CP, IN, OUT = (60, 180), (60, 420), (60, 660), (420, 660), (660, 660), (900, 420), (900, 60)
+DUR = {"Infeed": 2.0, "Filling": 8.0, "Stoppering": 16.0, "Stoppering2": 16.0, "Capping": 3.0, "Inspection": 2.0,
        "Outfeed": 2.0}
 FLYWAY_CENTRES = {(x, y) for x in (120, 360, 600, 840) for y in (120, 360, 600)}
 STARTS = [INF, (60, 60), (180, 60), (300, 60), (420, 60), (540, 60)]   # the Infeed's dock, then its queue
@@ -59,16 +61,16 @@ def D(station):
     return ("dwell", station)
 
 
-def trip(filler, last, park):
+def trip(stopper, last, park):
     """One vial's trip from the Infeed's dock (loaded, turned 90) back to it (or to its parking place)."""
-    if filler == "Filling":
-        s = [M(F1, group=True), D(filler),
-             M((300, 420), (360, 360)), T(0), M((420, 420), ST, group=True)]       # turned in the middle
+    s = [M(F1, group=True), D("Filling")]
+    if stopper == "Stoppering":
+        s += [M((300, 420), (360, 360)), T(0), M((420, 420), ST, group=True), D(stopper),   # turned in the middle
+              M(CP, group=True)]
     else:
-        s = [M((180, 180), (180, 300)), M((180, 660), F2, group=True), D(filler),
-             M((120, 600)), T(0), M((180, 660), ST, group=True)]                    # turned in its own flyway
-    s += [D("Stoppering"),
-          M(CP, group=True), D("Capping"),
+        s += [M(S2, group=True), D(stopper),
+              M((120, 600)), T(0), M((180, 540), (660, 540)), M(CP, group=True)]   # turned in its own flyway
+    s += [D("Capping"),
           M((780, 660), (840, 600)), T(-90), M((900, 540), IN, group=True), D("Inspection"),
           M(OUT, group=True), D("Outfeed")]
     if last:
@@ -106,9 +108,9 @@ class _Shuttle:
         self.log = []                      # (time, kind, arg, seconds)
 
 
-def run(shuttles=3, vials=6, speed=0.5, fillers=None, turns=True, dt=0.01, limit=600.0):
+def run(shuttles=3, vials=6, speed=0.5, stoppers=None, turns=True, dt=0.01, limit=600.0):
     """The batch played out: (makespan, the last inspection's end, or None if stuck; {xid: _Shuttle} with
-    its ``log``). ``fillers``: a string of 1 (Filling) and 2 (Filling2), one per vial (alternating if
+    its ``log``). ``stoppers``: a string of 1 (Stoppering) and 2 (Stoppering2), one per vial (alternating if
     None); ``turns``: False to time turns as free (fixtures that take any heading: a what-if)."""
     from aaspire_mas.baby import planned_line as pl
     from planar.layout import overlap
@@ -118,8 +120,8 @@ def run(shuttles=3, vials=6, speed=0.5, fillers=None, turns=True, dt=0.01, limit
     sh = {k + 1: _Shuttle(k + 1, p, START_RZ) for k, p in enumerate(STARTS[:shuttles])}
     approach = {k: [M((60 + CELL * j, 60)) for j in range(k - 3, -1, -1)] + [M(INF, group=True)]
                 for k in range(2, 7)}      # along the Infeed's queue, then up to its dock
-    fill = (lambda v: "Filling" if fillers[v] == "1" else "Filling2") if fillers else \
-        (lambda v: "Filling" if v % 2 == 0 else "Filling2")
+    stop = (lambda v: "Stoppering" if stoppers[v] == "1" else "Stoppering2") if stoppers else \
+        (lambda v: "Stoppering" if v % 2 == 0 else "Stoppering2")
     park = {x: (180 + CELL * (x - 1), 60) for x in sh}   # the first done furthest in
     for x, s in sh.items():
         mine = [v for v in range(vials) if v % shuttles == x - 1]
@@ -127,7 +129,7 @@ def run(shuttles=3, vials=6, speed=0.5, fillers=None, turns=True, dt=0.01, limit
             s.script.append(("vial", v))
             if j == 0:
                 s.script += approach.get(x, [])
-            s.script += [D("Infeed")] + trip(fill(v), j == len(mine) - 1, park[x])
+            s.script += [D("Infeed")] + trip(stop(v), j == len(mine) - 1, park[x])
     held_by, trails, ends = {}, {}, {}
 
     def free(cells, x):
@@ -409,20 +411,20 @@ def main():
     ap.add_argument("--shuttles", type=int, default=3, choices=range(1, 7))
     ap.add_argument("--vials", type=int, default=6)
     ap.add_argument("--speed", type=float, default=0.5, help="m/s (the acceleration 4 times that, per s)")
-    ap.add_argument("--fillers", default=None, help="one per vial: 1 Filling, 2 Filling2 (alternating if not given)")
+    ap.add_argument("--stoppers", default=None, help="one per vial: 1 Stoppering, 2 Stoppering2 (alternating if not given)")
     ap.add_argument("--out", default=None, help="the run's commands (time, shuttle, what, where) as JSON")
     ap.add_argument("--pmc", default=None, metavar="FOLDER",
                     help="then run it on the PMC (127.0.0.1) in the live window; its record and figure in FOLDER")
     a = ap.parse_args()
-    if a.fillers and len(a.fillers) < a.vials:
-        ap.error("--fillers needs one digit per vial")
-    ms, sh = run(a.shuttles, a.vials, a.speed, a.fillers)
+    if a.stoppers and len(a.stoppers) < a.vials:
+        ap.error("--stoppers needs one digit per vial")
+    ms, sh = run(a.shuttles, a.vials, a.speed, a.stoppers)
     if ms is None:
         raise SystemExit("the choreography got stuck")
     collisions, late = replay(sh, a.speed)
     commands = sorted((e[0], x, e[1], e[2], e[3]) for x, s in sh.items() for e in s.log)
     waited = sum(max(0.0, e[0] - (p[0] + p[3])) for s in sh.values() for p, e in zip(s.log, s.log[1:]))
-    print(f"{a.shuttles} shuttles, {a.vials} vials, {a.speed} m/s, fillers {a.fillers or 'alternating'}: makespan "
+    print(f"{a.shuttles} shuttles, {a.vials} vials, {a.speed} m/s, stoppers {a.stoppers or 'alternating'}: makespan "
           f"{ms:.1f} s; {sum(1 for c in commands if c[2] in ('move', 'turn'))} moves and turns; {waited:.1f} s waiting "
           f"in all; replayed on the simulated table: {len(collisions)} collisions, commands at most {late:.2f} s late")
     if a.out:

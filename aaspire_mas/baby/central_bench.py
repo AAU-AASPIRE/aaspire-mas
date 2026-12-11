@@ -2,7 +2,7 @@
 rules. One planner knows every vial's recipe and plans the whole batch up front in space and time
 (planar-controller's SIPP, ``planar.planned``), trip by trip in the vials' order: each trip (load at the
 Infeed, fill, stopper, cap, inspect, unload at the Outfeed, back to the shuttle's own place by the Infeed)
-routed around every trip planned before it, its filler the one that gets it done first; vial v on shuttle
+routed around every trip planned before it, its stoppering station the one that gets it done first; vial v on shuttle
 v % n. With ``--tries`` more, random swaps in the vials' order are planned too and the shortest kept. The
 plan is then driven on the simulated table by the executor (by dependencies, as the windowed planner's
 routes are), and measured as ``planned_bench`` measures the line (the makespan: the last step's end).
@@ -22,8 +22,9 @@ import aaspire_mas.baby.planar_port  # noqa: F401  (finds planar-controller)
 from aaspire_mas.baby import planned_bench as pb, planned_line as pl
 from planar.planned import INF, Executor, Planner, Request, Reservations, RouteGraph, Step, Timeline, Timing, Visit
 
-RECIPE = [("Infeed", 2.0), ("Fill", 8.0), ("Stoppering", 3.0), ("Capping", 3.0), ("Inspection", 2.0), ("Outfeed", 2.0)]
-FILLERS = ("Filling", "Filling2")
+# stoppering the slowest step (11 Dec), so the line has two stations for it
+RECIPE = [("Infeed", 2.0), ("Filling", 8.0), ("Stopper", 16.0), ("Capping", 3.0), ("Inspection", 2.0), ("Outfeed", 2.0)]
+STOPPERS = ("Stoppering", "Stoppering2")
 
 
 class Central:
@@ -45,7 +46,7 @@ class Central:
                      for x in self.xids}
 
     def plan(self, order):
-        """The vials in ``order``: (makespan, {xid: Timeline}, {vial: filler}), or None if a trip could not
+        """The vials in ``order``: (makespan, {xid: Timeline}, {vial: stoppering station}), or None if a trip could not
         be routed."""
         g = self.graph
         planner = Planner(g, self.timing, node_limit=50_000)
@@ -60,15 +61,15 @@ class Central:
             place, rz, t0 = at[x]
             res.drop_static(x)
             best = None
-            for filler in FILLERS:
-                visits = [Visit(filler if s == "Fill" else s, d, 0.0, hold=False) for s, d in RECIPE]
+            for stopper in STOPPERS:
+                visits = [Visit(stopper if s == "Stopper" else s, d, 0.0, hold=False) for s, d in RECIPE]
                 tl = planner._route(Request(x, 0, place, rz, visits, end="Infeed", t0=t0), res, self.home[x])
                 if tl is not None and (best is None or tl.end < best[1].end):
-                    best = (filler, tl)
+                    best = (stopper, tl)
             if best is None:
                 return None
-            filler, tl = best
-            chosen[v] = filler
+            stopper, tl = best
+            chosen[v] = stopper
             trip, last = tl.steps[:-1], tl.steps[-1]       # (its stay at the end: until its next trip)
             res.add_timeline(Timeline(x, 0, trip))
             res.add(x, last.cells, last.t0, INF, static=True)

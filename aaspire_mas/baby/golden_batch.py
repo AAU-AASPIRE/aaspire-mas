@@ -1,15 +1,16 @@
 """The golden batch: the best the line on the planar table can do, bracketed from both sides.
 
 * **A lower bound, proven.** The batch as a scheduling problem, solved exactly (OR-Tools' CP-SAT): which
-  shuttle carries which vial and in which order, each vial's filler, and when every step starts.
+  shuttle carries which vial and in which order, each vial's stoppering station (the slowest step, so
+  two of them), and when every step starts.
   * Each station does one step at a time.
   * A shuttle does one trip at a time: load at the Infeed, fill, stopper, cap, inspect, unload at the
     Outfeed, back to the Infeed.
   * Between two steps a shuttle needs at least its travel time alone on the table: the route graph's
     quickest, turns included (``planar.planned``'s search with nobody else there). Where a station has
     no turn of its own (the Infeed, the Outfeed) the way it is turned there depends on how it came: so
-    the stretch from the Inspection through the Outfeed and the Infeed to the filler, and from where a
-    shuttle stands at first through the Infeed to the filler, are bounded as a whole too.
+    the stretch from the Inspection through the Outfeed and the Infeed to the filling, and from where a
+    shuttle stands at first through the Infeed to the filling, are bounded as a whole too.
   * At a dock one shuttle's step ends and the next one's starts at least a move off, the margin and a
     move on apart (one slot each way: the planner's model of a dock handed over).
 
@@ -27,7 +28,7 @@
                                             [--speed 0.5] [--seconds 120] [--gap 0 0.5 1] [--slack 1 1.15 1.3]
                                             [--infeed 0] [--tick 0.05]
 
-What it showed (the design log, 2 Dec): 3 shuttles, 6 vials: bound 66.8 s, golden batch 70.7 s driven
+What it showed (the design log, 2 Dec, with two fillers and a 3 s stoppering): 3 shuttles, 6 vials: bound 66.8 s, golden batch 70.7 s driven
 (the agents 75.7 s). 6 shuttles, 12 vials: bound 80.5 s, but the schedule planned on the table loses
 about 10 s to the shuttles getting in each other's way (93.5 s driven, as the agents): the optimum lies
 between, not found.
@@ -43,7 +44,7 @@ import time
 
 import aaspire_mas.baby.planar_port  # noqa: F401  (finds planar-controller)
 from aaspire_mas.baby import planned_bench as pb, planned_line as pl
-from aaspire_mas.baby.central_bench import RECIPE, FILLERS
+from aaspire_mas.baby.central_bench import RECIPE, STOPPERS
 from planar.planned import (HEADINGS, INF, Planner, Request, Reservations, RouteGraph, Step, Timeline,
                             Timing, Visit)
 
@@ -64,7 +65,7 @@ class Golden:
             [g.place_at(b[0] / 1000, b[1] / 1000) for b in self.spec.get("buffers", [])]
         self.home = {x: self.starts[x][0] if self.starts[x][0] not in (inf.dock, inf.queue[0]) else free.pop(0)
                      for x in self.xids}
-        self.stations = sorted({FILLERS[0], FILLERS[1]} | {s for s, _ in RECIPE if s != "Fill"})
+        self.stations = sorted(set(STOPPERS) | {s for s, _ in RECIPE if s != "Stopper"})
 
     # travel times, alone on the table ------------------------------------------------------------
 
@@ -86,14 +87,13 @@ class Golden:
         return INF if tl is None else max(start for _, _, start, _ in tl.visits())
 
     def chains(self):
-        """{name: s}: Inspection > Outfeed > Infeed, Inspection > Outfeed > Infeed > each filler, and from
-        each shuttle's place at first > Infeed > each filler."""
+        """{name: s}: Inspection > Outfeed > Infeed, Inspection > Outfeed > Infeed > Filling, and from
+        each shuttle's place at first > Infeed > Filling."""
         insp = self.graph.stations["Inspection"]
         out = {"back": self.chain(insp.dock, insp.rz, ["Outfeed", "Infeed"])}
-        for f in FILLERS:
-            out["back", f] = self.chain(insp.dock, insp.rz, ["Outfeed", "Infeed", f])
-            for x, (p, rz) in self.starts.items():
-                out["first", x, f] = self.chain(p, rz, ["Infeed", f])
+        out["back", "Filling"] = self.chain(insp.dock, insp.rz, ["Outfeed", "Infeed", "Filling"])
+        for x, (p, rz) in self.starts.items():
+            out["first", x] = self.chain(p, rz, ["Infeed", "Filling"])
         return out
 
     def handover(self):
@@ -122,9 +122,9 @@ class Golden:
         """The batch scheduled with the least makespan. ``bound``: times rounded down, nothing more (a lower
         bound). Else, a schedule to be planned on the table: times rounded up and multiplied by ``slack``,
         ``gap`` s more between two at a dock (``infeed`` s more again at the Infeed's, where the one leaving
-        turns to its filler close by as the next comes in), and the shuttles' first trips loaded in the order they stand
+        turns to Filling close by as the next comes in), and the shuttles' first trips loaded in the order they stand
         in the Infeed's queue (none driving round the ones ahead). (makespan s, proven lower bound s,
-        optimal?, [{vial, shuttle, filler, starts: {station: s}}])."""
+        optimal?, [{vial, shuttle, stopper, starts: {station: s}}])."""
         from ortools.sat.python import cp_model
         rnd = (math.floor if bound else math.ceil)
         f = 1.0 if bound else slack
@@ -146,21 +146,21 @@ class Golden:
         for v in range(self.vials):
             start, end = {}, {}
             for s, _ in RECIPE:
-                if s == "Fill":
+                if s == "Stopper":
                     continue
                 start[s] = m.NewIntVar(0, horizon, f"s{v}{s}")
                 end[s] = start[s] + dur[s]
                 g_s = gap_u + extra[s]
                 at[s].append(m.NewIntervalVar(start[s], dur[s] + g_s, end[s] + g_s, f"i{v}{s}"))
-            fs = m.NewIntVar(0, horizon, f"s{v}Fill")
-            use = {f: m.NewBoolVar(f"u{v}{f}") for f in FILLERS}
+            ss = m.NewIntVar(0, horizon, f"s{v}Stopper")
+            use = {f: m.NewBoolVar(f"u{v}{f}") for f in STOPPERS}
             m.AddExactlyOne(use.values())
-            for f in FILLERS:
-                at[f].append(m.NewOptionalIntervalVar(fs, dur["Fill"] + gap_u, fs + dur["Fill"] + gap_u, use[f],
-                                                      f"i{v}{f}"))
-                m.Add(fs >= end["Infeed"] + tau["Infeed", f]).OnlyEnforceIf(use[f])
-                m.Add(start["Stoppering"] >= fs + dur["Fill"] + tau[f, "Stoppering"]).OnlyEnforceIf(use[f])
-            for a, b in (("Stoppering", "Capping"), ("Capping", "Inspection"), ("Inspection", "Outfeed")):
+            for f in STOPPERS:
+                at[f].append(m.NewOptionalIntervalVar(ss, dur["Stopper"] + gap_u, ss + dur["Stopper"] + gap_u,
+                                                      use[f], f"i{v}{f}"))
+                m.Add(ss >= end["Filling"] + tau["Filling", f]).OnlyEnforceIf(use[f])
+                m.Add(start["Capping"] >= ss + dur["Stopper"] + tau[f, "Capping"]).OnlyEnforceIf(use[f])
+            for a, b in (("Infeed", "Filling"), ("Capping", "Inspection"), ("Inspection", "Outfeed")):
                 m.Add(start[b] >= end[a] + tau[a, b])
             carry = {x: m.NewBoolVar(f"c{v}{x}") for x in self.xids}
             m.AddExactlyOne(carry.values())
@@ -171,23 +171,21 @@ class Golden:
                 trips[x].append(m.NewOptionalIntervalVar(start["Infeed"], m.NewIntVar(0, horizon, f"d{v}{x}"),
                                                          tend, carry[x], f"t{v}{x}"))
                 m.Add(start["Infeed"] >= tau0[x]).OnlyEnforceIf(carry[x])
-            for x in self.xids:
-                for f in FILLERS:                  # from where it stands at first, as a whole
-                    m.Add(fs >= chain["first", x, f] + dur["Infeed"]).OnlyEnforceIf([carry[x], use[f]])
+            for x in self.xids:                    # from where it stands at first, as a whole
+                m.Add(start["Filling"] >= chain["first", x] + dur["Infeed"]).OnlyEnforceIf(carry[x])
             ends.append(end["Inspection"])
             loads.append(start["Infeed"])
             self._vars = getattr(self, "_vars", {})
-            self._vars[v] = (start, fs, use, carry)
+            self._vars[v] = (start, ss, use, carry)
         for v in range(self.vials):                # a trip after another on the same shuttle, as a whole
-            start, fs, use, carry = self._vars[v]
+            start, ss, use, carry = self._vars[v]
             for u in range(v):
                 su, _, _, cu = self._vars[u]
                 done = su["Inspection"] + dur["Inspection"] + dur["Outfeed"]
                 for x in self.xids:
                     both = [cu[x], carry[x]]
                     m.Add(start["Infeed"] >= done + chain["back"]).OnlyEnforceIf(both)
-                    for f in FILLERS:
-                        m.Add(fs >= done + chain["back", f] + dur["Infeed"]).OnlyEnforceIf(both + [use[f]])
+                    m.Add(start["Filling"] >= done + chain["back", "Filling"] + dur["Infeed"]).OnlyEnforceIf(both)
         for st, ivs in at.items():
             m.AddNoOverlap(ivs)
         for x, ivs in trips.items():
@@ -205,12 +203,12 @@ class Golden:
             raise SystemExit(f"no schedule found ({solver.StatusName(status)})")
         plan = []
         for v in range(self.vials):
-            start, fs, use, carry = self._vars[v]
-            filler = next(f for f in FILLERS if solver.Value(use[f]))
+            start, ss, use, carry = self._vars[v]
+            stopper = next(f for f in STOPPERS if solver.Value(use[f]))
             starts = {s: solver.Value(var) * UNIT for s, var in start.items()}
-            starts[filler] = solver.Value(fs) * UNIT
+            starts[stopper] = solver.Value(ss) * UNIT
             plan.append({"vial": v, "shuttle": next(x for x in self.xids if solver.Value(carry[x])),
-                         "filler": filler, "starts": starts})
+                         "stopper": stopper, "starts": starts})
         self._vars = {}
         return (solver.ObjectiveValue() * UNIT, solver.BestObjectiveBound() * UNIT,
                 status == cp_model.OPTIMAL, plan)
@@ -239,7 +237,7 @@ class Golden:
             res.drop_static(x)
             visits = []
             for s, d in RECIPE:
-                station = trip["filler"] if s == "Fill" else s
+                station = trip["stopper"] if s == "Stopper" else s
                 visits.append(Visit(station, d, trip["starts"][station], hold=False))
             if more:
                 tl = planner._route(Request(x, 0, place, rz, visits, end=None, t0=t0), res, None, open_end=True)
@@ -284,14 +282,14 @@ def main():
     travel, first = gb.travel()
     print(f"travel times alone ({time.perf_counter() - t:.1f} s): " +
           ", ".join(f"{p}>{q} {s:.1f}" for (p, q), s in sorted(travel.items()) if (p, q) in
-                    {("Infeed", "Filling"), ("Infeed", "Filling2"), ("Filling", "Stoppering"),
-                     ("Filling2", "Stoppering"), ("Stoppering", "Capping"), ("Capping", "Inspection"),
+                    {("Infeed", "Filling"), ("Filling", "Stoppering"), ("Filling", "Stoppering2"),
+                     ("Stoppering", "Capping"), ("Stoppering2", "Capping"), ("Capping", "Inspection"),
                      ("Inspection", "Outfeed"), ("Outfeed", "Infeed")}), flush=True)
     t = time.perf_counter()
     t = time.perf_counter()
     chains = gb.chains()
     print(f"stretches alone ({time.perf_counter() - t:.1f} s): Inspection>Outfeed>Infeed {chains['back']:.1f}, "
-          f">Filling {chains['back', 'Filling']:.1f}, >Filling2 {chains['back', 'Filling2']:.1f}; "
+          f">Filling {chains['back', 'Filling']:.1f}; "
           f"handover at a dock {gb.handover():.2f}", flush=True)
     t = time.perf_counter()
     lb, proven, optimal, _ = gb.schedule(travel, first, chains, a.seconds, bound=True)
