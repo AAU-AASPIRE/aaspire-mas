@@ -97,8 +97,8 @@ if __name__ == "__main__":
 """
 
 
-# The line has two filling modules (since 23 Nov 2026): either may win the Filling step.
-FILLING = {"FillingModuleAAS", "Filling2ModuleAAS"}
+# The line has two stoppering modules (since 11 Dec 2026; the slowest step): either may win the Stoppering step.
+STOPPERING = {"StopperingModuleAAS", "Stoppering2ModuleAAS"}
 
 
 def test_a_product_agent_in_another_process_orders_over_zenoh(manager, tmp_path):
@@ -114,9 +114,9 @@ def test_a_product_agent_in_another_process_orders_over_zenoh(manager, tmp_path)
     history = json.loads(found[len("HISTORY "):])
     steps = [h for h in history if h[0] not in HANDLING]
     assert [h[0] for h in steps] == ["Filling", "Stoppering", "Capping", "Inspection"], history
-    assert all(h[2] == "done" for h in steps) and [h[1] for h in steps][1:] == [
-        "StopperingModuleAAS", "CappingModuleAAS", "InspectionModuleAAS"], history
-    assert steps[0][1] in FILLING, history
+    assert all(h[2] == "done" for h in steps) and [h[1] for h in steps[::2]] == [
+        "FillingModuleAAS", "CappingModuleAAS"] and steps[3][1] == "InspectionModuleAAS", history
+    assert steps[1][1] in STOPPERING, history
     carried = [h for h in history if h[0] in HANDLING]
     assert carried and all(h[2] == "done" for h in carried) and len({h[1] for h in carried}) == 1, history
 

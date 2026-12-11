@@ -26,29 +26,30 @@ def lab_batch(layout: str, policy: str, units: int = 6, move=None):
     return run(main(), SimClock())
 
 
-def fills(batch) -> Counter:
-    return Counter(d.resource for u in batch.units for d in u.history if d.step == "fill" and d.outcome == "done")
+def stops(batch) -> Counter:
+    """Where the units were stoppered (the slowest step, at either of two stations)."""
+    return Counter(d.resource for u in batch.units for d in u.history if d.step == "stopper" and d.outcome == "done")
 
 
 def finished(batch, t0) -> float:
     return max(u.moves[-1].end for u in batch.units) - t0
 
 
-def test_the_earliest_finish_uses_both_fillers_where_the_nearest_queues_at_one():
+def test_the_earliest_finish_uses_both_stoppering_stations_where_the_nearest_queues_at_one():
     line, best, t0, _ = lab_batch("asymmetric", "earliest-finish")
     _, near, n0, _ = lab_batch("asymmetric", "nearest")
     assert all(u.complete for u in best.units + near.units)
-    assert set(fills(best)) == {"filler-1", "filler-2"} and fills(near) == {"filler-1": 6}
-    assert finished(best, t0) < finished(near, n0) - 5.0          # the far filler is worth the travel
+    assert set(stops(best)) == {"stopper-1", "stopper-2"} and stops(near) == {"stopper-1": 6}
+    assert finished(best, t0) < finished(near, n0) - 5.0          # the far one is worth the travel
     for resource in line.resources.values():                      # a station runs one step at a time
         runs = sorted(resource.runs, key=lambda r: r.start)
         assert all(a.end <= b.start + 1e-9 for a, b in zip(runs, runs[1:]))
 
 
-def test_with_the_fillers_as_far_the_policies_come_out_even():
+def test_with_the_stoppering_stations_as_far_the_policies_come_out_even():
     _, best, t0, _ = lab_batch("symmetric", "earliest-finish")
     _, near, n0, _ = lab_batch("symmetric", "nearest")
-    assert abs(finished(best, t0) - finished(near, n0)) < 1e-6 and set(fills(best)) == {"filler-1", "filler-2"}
+    assert abs(finished(best, t0) - finished(near, n0)) < 1e-6 and set(stops(best)) == {"stopper-1", "stopper-2"}
 
 
 def test_a_unit_looks_ahead_to_the_station_after_the_filler():
@@ -77,15 +78,16 @@ def test_the_unit_moves_station_to_station_and_its_choice_is_journaled_with_ever
     unit = batch.units[0]
     travel = TravelModel(MANHATTAN)
     poses = baby.LAB["asymmetric"]
-    assert [m.to for m in unit.moves] == ["filler-1", "stopper", "capper", "exit"]
-    assert unit.moves[0].distance == travel.distance(poses["enter"], poses["filler-1"])
+    assert [m.to for m in unit.moves] == ["filler", "stopper-1", "capper", "exit"]
+    assert unit.moves[0].distance == travel.distance(poses["enter"], poses["filler"])
     assert unit.history[0].start >= unit.moves[0].end                   # there before it starts
-    choice = tracer.where(agent="vial-1", kind="decision", what="next step")[0]
-    assert "earliest-finish" in choice["criteria"] and len(choice["plan"]) == 3
+    choice = next(c for c in tracer.where(agent="vial-1", kind="decision", what="next step")
+                  if c["chosen"].startswith("stopper"))
+    assert "earliest-finish" in choice["criteria"] and len(choice["plan"]) == 2
     candidates = {c["agent"]: c for c in choice["alternatives"]}
-    assert set(candidates) == {"filler-1", "filler-2"}
-    assert candidates["filler-2"]["distance"] > candidates["filler-1"]["distance"]
-    assert {"arrival", "start", "finish", "distance", "load"} <= set(candidates["filler-1"])
+    assert set(candidates) == {"stopper-1", "stopper-2"}
+    assert candidates["stopper-2"]["distance"] > candidates["stopper-1"]["distance"]
+    assert {"arrival", "start", "finish", "distance", "load"} <= set(candidates["stopper-1"])
 
 
 def test_a_station_moved_during_the_batch_is_announced_and_the_units_go_to_where_it_is_now():
@@ -95,19 +97,19 @@ def test_a_station_moved_during_the_batch_is_announced_and_the_units_go_to_where
     async def move(line, runtime):
         events = await line.supervisor.events.subscribe(RELOCATED)
         await asyncio.sleep(10)
-        assert await line.resources["filler-2"].relocate(moved_to)
+        assert await line.resources["stopper-2"].relocate(moved_to)
         seen.append(await events.get(1.0))
-        interface = await runtime.transport.latest("agent/filler-2/interface")
+        interface = await runtime.transport.latest("agent/stopper-2/interface")
         seen.append(interface)
         await events.close()
     line, batch, t0, tracer = lab_batch("asymmetric", "earliest-finish", move=move)
     event, interface = seen
-    assert event is not None and event.source == "filler-2" and line.resources["filler-2"].station == moved_to
+    assert event is not None and event.source == "stopper-2" and line.resources["stopper-2"].station == moved_to
     import json
     assert json.loads(interface[0].payload)["station"] == list(moved_to)
-    later = [m for u in batch.units for m in u.moves if m.to == "filler-2" and m.start > t0 + 10]
-    enter = baby.LAB["asymmetric"]["enter"]                       # from the entry to where it stands now
-    assert later and all(m.distance == TravelModel(MANHATTAN).distance(enter, moved_to) for m in later)
+    later = [m for u in batch.units for m in u.moves if m.to == "stopper-2" and m.start > t0 + 10]
+    filler = baby.LAB["asymmetric"]["filler"]                     # from the filler to where it stands now
+    assert later and all(m.distance == TravelModel(MANHATTAN).distance(filler, moved_to) for m in later)
     assert all(u.complete for u in batch.units)
 
 

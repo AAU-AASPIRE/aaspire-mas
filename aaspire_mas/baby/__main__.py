@@ -2,7 +2,7 @@
 
     python -m aaspire_mas.baby --units 6 --wip 3                         # one process, simulated time
     python -m aaspire_mas.baby --units 6 --fault capper-1:1 --take-out filler-2
-    python -m aaspire_mas.baby --table lab --policy nearest       # the lab's table, two fillers, travel
+    python -m aaspire_mas.baby --table lab --policy nearest       # the lab's table, two stoppering stations, travel
     python -m aaspire_mas.baby --transport zenoh --scale 0.1 --units 3   # one process over Zenoh, wall time
     python -m aaspire_mas.baby --transport zenoh --role resources --listen tcp/127.0.0.1:7447 --scale 0.1
     python -m aaspire_mas.baby --transport zenoh --role order --connect tcp/127.0.0.1:7447 --units 3 --scale 0.1
@@ -104,8 +104,8 @@ def main(argv=None) -> int:
     parser.add_argument("--table", choices=("none", "lab"), default="none",
                         help="lab: the stations around the lab's 3 x 4 table, units travelling between them")
     parser.add_argument("--layout", choices=("asymmetric", "symmetric", "adjacent"), default="asymmetric",
-                        help="on the lab's table: the second filler farther away, or as far, or the fillers side by "
-                             "side with an inspector (the planned table's layout)")
+                        help="on the lab's table: the second stoppering station farther away, or as far, or the "
+                             "planned table's layout (with an inspector)")
     parser.add_argument("--priority", choices=("state", "slack", "fifo"), default="state",
                         help="units ranked by product state (filled open, open, closed), by slack, or by release")
     parser.add_argument("--policy", default="earliest-finish",

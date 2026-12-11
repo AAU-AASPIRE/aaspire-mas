@@ -266,12 +266,13 @@ def test_the_line_over_zenoh_stations_in_one_runtime_units_in_another():
 
 
 def test_a_held_up_unit_switches_station_once_per_step_never_back():
-    """The user, 3 Dec: live, a unit switched filler three times in 9 s. Held up, it takes another station
+    """The user, 3 Dec: live, a unit switched filler three times in 9 s (two fillers then; now the
+    stoppering stations are two). Held up, it takes another station
     that finishes the step 5 % of the time left sooner, once; held up there too, it waits, even when the
     quotes now favour the one it left."""
     from types import SimpleNamespace as NS
 
-    finish = {"filler-2": 30.0, "filler-1": 20.0}                 # first: filler-1 the sooner
+    finish = {"stopper-2": 30.0, "stopper-1": 20.0}                 # first: stopper-1 the sooner
     given = []
 
     class Planner:
@@ -286,18 +287,18 @@ def test_a_held_up_unit_switches_station_once_per_step_never_back():
 
     unit = NS(clock=NS(now=lambda: 0.0), planner=Planner(), priority=(0,), at=None, held_up=True, held_times={},
               settings=Settings(), switched=set(), _choosing=asyncio.Lock(), decide=lambda *a, **k: None)
-    unit.carrying = NS(task=NS(id="fill"), agent="filler-2")
+    unit.carrying = NS(task=NS(id="stopper"), agent="stopper-2")
     asyncio.run(RecipeProduct.choose_again(unit, "held up"))
-    assert given == ["to:fill"] and unit.switched == {"fill"}
-    unit.carrying = NS(task=NS(id="fill"), agent="filler-1")        # its new leg, held up again
-    finish.update({"filler-2": 10.0})                               # and now the one it left the sooner
+    assert given == ["to:stopper"] and unit.switched == {"stopper"}
+    unit.carrying = NS(task=NS(id="stopper"), agent="stopper-1")        # its new leg, held up again
+    finish.update({"stopper-2": 10.0})                               # and now the one it left the sooner
     asyncio.run(RecipeProduct.choose_again(unit, "held up"))
-    assert given == ["to:fill"]
+    assert given == ["to:stopper"]
 
 
 def test_a_held_up_unit_costs_the_travel_from_where_its_shuttle_is():
-    """Live, 3 Dec: units held up by Filling2 switched to Filling, costed from the Infeed (Filling nearer),
-    though their shuttles stood by Filling2, Filling behind them on the one-way ring. The table's
+    """Live, 3 Dec (two fillers then): units held up by Filling2 switched to Filling, costed from the Infeed
+    (Filling nearer), though their shuttles stood by Filling2, Filling behind them on the one-way ring. The table's
     times from where the shuttle is (``LegHeldUp``) are the ones counted."""
     from types import SimpleNamespace as NS
 
@@ -305,20 +306,20 @@ def test_a_held_up_unit_costs_the_travel_from_where_its_shuttle_is():
 
     class Planner:
         async def quotes(self, task, now, priority):
-            return [NS(agent=a, doable=True) for a in ("filler-1", "filler-2")]
+            return [NS(agent=a, doable=True) for a in ("stopper-1", "stopper-2")]
 
         def option(self, task, q, now, at, seconds=None):
-            travel = seconds if seconds is not None else {"filler-1": 2.0, "filler-2": 3.6}[q.agent]
-            return NS(finish=now + travel + {"filler-1": 9.0, "filler-2": 10.0}[q.agent], quote=q,
+            travel = seconds if seconds is not None else {"stopper-1": 2.0, "stopper-2": 3.6}[q.agent]
+            return NS(finish=now + travel + {"stopper-1": 9.0, "stopper-2": 10.0}[q.agent], quote=q,
                       summary=lambda now: q.agent)
 
         async def give_back(self, step):
             given.append(step)
 
     unit = NS(clock=NS(now=lambda: 0.0), planner=Planner(), priority=(0,), at=None, held_up=True,
-              held_times={"filler-1": 9.5, "filler-2": 0.6}, settings=Settings(), switched=set(),
+              held_times={"stopper-1": 9.5, "stopper-2": 0.6}, settings=Settings(), switched=set(),
               _choosing=asyncio.Lock(), decide=lambda *a, **k: None)
-    unit.carrying = NS(task=NS(id="fill"), agent="filler-2")
+    unit.carrying = NS(task=NS(id="stopper"), agent="stopper-2")
     asyncio.run(RecipeProduct.choose_again(unit, "held up"))
     assert given == []                                  # from the Infeed it would have switched (11 < 13.6)
 
@@ -330,7 +331,7 @@ def test_a_unit_whose_shuttle_moves_on_no_longer_chooses_again():
     from aaspire_mas.baby.product import HeldWatch
 
     chosen = []
-    events = [NS(data={"unit": "u", "held": True, "agent": "filler-2", "times": {"filler-1": 2.1}}),
+    events = [NS(data={"unit": "u", "held": True, "agent": "stopper-2", "times": {"stopper-1": 2.1}}),
               NS(data={"unit": "u", "held": False})]
 
     async def get():
@@ -342,6 +343,6 @@ def test_a_unit_whose_shuttle_moves_on_no_longer_chooses_again():
     unit = NS(unit="u", carrying=NS(), held_up=False, held_times={}, _held=NS(get=get), choose_again=choose_again)
     watch = NS(agent=unit)
     asyncio.run(HeldWatch.run(watch))
-    assert unit.held_up and unit.held_times == {"filler-1": 2.1} and chosen == ["held up for filler-2"]
+    assert unit.held_up and unit.held_times == {"stopper-1": 2.1} and chosen == ["held up for stopper-2"]
     asyncio.run(HeldWatch.run(watch))
     assert not unit.held_up and unit.held_times == {} and len(chosen) == 1

@@ -9,11 +9,13 @@ supervisor (watching the line), the recorder (its child), the resource agents (i
 through its start-up to ready), then a batch agent that admits units up to the WIP limit.
 
 **The lab's table** (``LAB``): the stations around the 3 × 4 flyway table (720 × 960 mm, the top
-right flyway missing) at their transfer points, as plan-planar-test.md (section 2) proposes; two filling
-stations, the second farther from the Infeed and the Stoppering (``asymmetric``) or as far (``symmetric``),
-and units that travel between them on their own shuttle (a ``TravelModel``). ``adjacent``: the planned
-table's layout (planar-controller ``config/routes/lab.json``): the two fillers side by side after the
-Infeed, Stoppering and Capping on the top edge, an Inspection station on the right, the Outfeed.
+right flyway missing) at their transfer points, as plan-planar-test.md (section 2) proposes; one filling
+station and two stoppering stations (stoppering is the slowest step: 16 s, twice the filling, so two keep up
+with one filler; 11 Dec), the second farther from the filler and the Capping (``asymmetric``) or as far
+(``symmetric``), and units that travel between them on their own shuttle (a ``TravelModel``). ``adjacent``:
+the planned table's layout (planar-controller ``config/routes/lab.json``): Filling after the Infeed and
+Stoppering2 above it on the left edge, Stoppering and Capping on the top edge, an Inspection station on the
+right, the Outfeed.
 
 A vial is open until it is stoppered (``LAB_STATES``): its priority ranks a filled open vial first, then
 an open one, a closed one last (``Settings.priority_rule``, planning.py).
@@ -53,21 +55,22 @@ VIAL = [Step("fill", "Fill", 5.0), Step("cap", "Cap", 3.0, ("fill",)), Step("ins
         Step("weigh", "Weigh", 3.0, ("cap",)), Step("label", "Label", 2.0, ("inspect", "weigh"))]
 
 # The lab's table: transfer points (x, y, rz: mm, degrees). A station's rz is its module's yaw plus 180
-# (the shuttle faces the module): left edge 90, right edge -90, top edge 0.
+# (the shuttle faces the module): left edge 90, right edge -90, top edge 0, bottom edge 180.
 LAB = {
-    "asymmetric": {"enter": (60.0, 120.0, 0.0), "exit": (600.0, 60.0, 0.0),
-                   "filler-1": (60.0, 600.0, 90.0), "filler-2": (660.0, 360.0, -90.0),
-                   "stopper": (120.0, 900.0, 0.0), "capper": (360.0, 900.0, 0.0)},
-    "symmetric": {"enter": (360.0, 60.0, 0.0), "exit": (600.0, 60.0, 0.0),
-                  "filler-1": (60.0, 480.0, 90.0), "filler-2": (660.0, 480.0, -90.0),
-                  "stopper": (360.0, 900.0, 0.0), "capper": (120.0, 900.0, 0.0)},
-    "adjacent": {"enter": (60.0, 180.0, 0.0), "exit": (660.0, 60.0, 0.0),
-                 "filler-1": (60.0, 300.0, 90.0), "filler-2": (60.0, 420.0, 90.0),
-                 "stopper": (180.0, 900.0, 0.0), "capper": (420.0, 900.0, 0.0), "inspector": (660.0, 420.0, -90.0)},
+    "asymmetric": {"enter": (60.0, 120.0, 0.0), "exit": (600.0, 60.0, 0.0), "filler": (60.0, 600.0, 90.0),
+                   "stopper-1": (120.0, 900.0, 0.0), "stopper-2": (660.0, 360.0, -90.0),
+                   "capper": (360.0, 900.0, 0.0)},
+    "symmetric": {"enter": (120.0, 60.0, 0.0), "exit": (600.0, 60.0, 0.0), "filler": (360.0, 900.0, 0.0),
+                  "stopper-1": (60.0, 480.0, 90.0), "stopper-2": (660.0, 480.0, -90.0),
+                  "capper": (360.0, 60.0, 180.0)},
+    "adjacent": {"enter": (60.0, 180.0, 0.0), "exit": (660.0, 60.0, 0.0), "filler": (60.0, 420.0, 90.0),
+                 "stopper-1": (180.0, 900.0, 0.0), "stopper-2": (60.0, 660.0, 90.0),
+                 "capper": (420.0, 900.0, 0.0), "inspector": (660.0, 420.0, -90.0)},
 }
-LAB_SKILLS = {"filler-1": [Skill("Fill", 8.0)], "filler-2": [Skill("Fill", 8.0)],
-              "stopper": [Skill("Stopper", 3.0)], "capper": [Skill("Cap", 3.0)], "inspector": [Skill("Inspect", 2.0)]}
-LAB_VIAL = [Step("fill", "Fill", 8.0), Step("stopper", "Stopper", 3.0, ("fill",)), Step("cap", "Cap", 3.0, ("stopper",))]
+# Stoppering the slowest step (11 Dec: the real module's arm turns out and back, 15 s each): two stations
+LAB_SKILLS = {"filler": [Skill("Fill", 8.0)], "stopper-1": [Skill("Stopper", 16.0)], "stopper-2": [Skill("Stopper", 16.0)],
+              "capper": [Skill("Cap", 3.0)], "inspector": [Skill("Inspect", 2.0)]}
+LAB_VIAL = [Step("fill", "Fill", 8.0), Step("stopper", "Stopper", 16.0, ("fill",)), Step("cap", "Cap", 3.0, ("stopper",))]
 LAB_INSPECT = Step("inspect", "Inspect", 2.0, ("cap",))      # where the layout has an inspector
 # The planar table's ends as stations (the robot that loads at the Infeed and unloads at the Outfeed)
 LAB_ENDS = {"infeed": [Skill("Load", 2.0)], "outfeed": [Skill("Unload", 2.0)]}

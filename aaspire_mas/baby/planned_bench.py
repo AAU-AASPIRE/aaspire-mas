@@ -1,7 +1,8 @@
 """The negotiated line on the planar table, in simulated time, over a set of scenarios (the lab's table and
-the simulator's; 6 and 9 units on 3 shuttles; shuttles as fast as planned and 1.5 times slower; a filler
-failing): each run 5 times (the units' ids break priority ties), one line of means each. How the transport
-agent's refinements were judged (the design log, 1 Dec).
+the simulator's; 6 and 9 units on 3 shuttles; shuttles as fast as planned and 1.5 times slower; a stoppering
+station failing): each run 5 times (the units' ids break priority ties), one line of means each. How the transport
+agent's refinements were judged (the design log, 1 Dec; with two fillers until 11 Dec, now one filler and two
+stoppering stations).
 
     python -m aaspire_mas.baby.planned_bench [label]       # appends to planned-bench.jsonl
     BENCH_MOTION='{"speed": 1.0, "accel": 4.0}' python -m aaspire_mas.baby.planned_bench fast
@@ -23,7 +24,7 @@ from aaspire_mas.trace import MemoryTracer
 import aaspire_mas.baby.planar_port  # noqa: F401  (finds planar-controller)
 from planar.sim_driver import SimDriver, _travel_time
 
-SCENARIOS = [  # (table, units, shuttles, slow, fail_fill)
+SCENARIOS = [  # (table, units, shuttles, slow, fail_stop)
     ("lab", 6, 3, 1.0, 0), ("lab", 9, 3, 1.0, 0), ("lab", 6, 3, 1.5, 0),
     ("sim", 6, 3, 1.0, 0), ("sim", 9, 3, 1.0, 0), ("sim", 6, 3, 1.5, 0),
     ("sim", 6, 3, 1.0, 2),
@@ -45,14 +46,14 @@ def driver_for(table, shuttles, slow):
     return Slow(pl.layout(table), poses, turn_speed=3.0 / slow, turn_accel=10.0 / slow ** 2)
 
 
-async def scenario(table, units, shuttles, slow, fail_fill):
+async def scenario(table, units, shuttles, slow, fail_stop):
     async with Runtime(tracer=MemoryTracer()) as runtime:
         driver = driver_for(table, shuttles, slow)
         import os
         opts = json.loads(os.environ.get('BENCH_MOTION', '{}'))
         planned = await pl.start_planned(table, shuttles, driver, motion_options=opts)
-        if fail_fill:
-            planned.line.resources["filler-1"].skills["Fill"].fails = fail_fill
+        if fail_stop:
+            planned.line.resources["stopper-1"].skills["Stopper"].fails = fail_stop
         port = planned.port
         t0 = runtime.clock.now()
         batch = await order(planned.line, units, wip=shuttles, steps=planned.steps, settings=planned.settings)

@@ -48,7 +48,8 @@ from .transport_agent import TransportAgent
 from aaspire_mas.runtime import LAB
 
 # The resource agents and the table's stations they stand at (planar-controller config/routes/*.json).
-AGENTS = {"filler-1": "Filling", "filler-2": "Filling2", "stopper": "Stoppering", "capper": "Capping",
+# One filler, two stoppering stations (stoppering the slowest step; 11 Dec)
+AGENTS = {"filler": "Filling", "stopper-1": "Stoppering", "stopper-2": "Stoppering2", "capper": "Capping",
           "inspector": "Inspection"}
 ENDS = {"infeed": "Infeed", "outfeed": "Outfeed"}     # the robot's agents at the table's ends (``ends``)
 # The AAS each agent speaks as (VDI/VDE 2193-1): a station's agent its module's, the robot's at the ends the
@@ -108,7 +109,7 @@ def poses(spec: dict) -> dict[str, tuple[float, float, float]]:
 
 def start_heading(spec: dict) -> float | None:
     """The way the shuttles face at the start (degrees): as the Infeed's dock wants them, where it says;
-    else as the stations of the line's first step want them (the fillers': both 90), so the first trip needs
+    else as the stations of the line's first step want them (Filling's: 90), so the first trip needs
     no turn; None where they differ or say nothing."""
     infeed = spec["stations"].get("Infeed", {}).get("dock", [None, None, None])
     if len(infeed) > 2 and infeed[2] is not None:
@@ -235,7 +236,7 @@ def measures(batch, t0: float, loaded_at: dict | None = None) -> dict:
         units.append({"unit": u.address, "open": done["stopper"].end - loaded,
                       "waiting filled open": done["stopper"].start - done["fill"].end,
                       "flow": last - u.released_at, "end": last - t0,
-                      "filler": done["fill"].resource})
+                      "stopper": done["stopper"].resource})
     if not units:
         return {"units": []}
     mean = lambda k: statistics.mean(x[k] for x in units)
@@ -532,7 +533,7 @@ def main(argv=None) -> int:
         found = run(batch_run(args.table, args.units, args.shuttles, args.priority, args.policy, paths=args.paths,
                               period=args.period), SimClock())
     for u in found["units"]:
-        print(f"{u['unit']:8} {u['filler']:9} open {u['open']:6.1f} s  waiting filled open {u['waiting filled open']:5.1f} s"
+        print(f"{u['unit']:8} {u['stopper']:9} open {u['open']:6.1f} s  waiting filled open {u['waiting filled open']:5.1f} s"
               f"  flow {u['flow']:6.1f} s")
     print(f"{found['complete']} of {args.units} done; makespan {found.get('makespan', 0):.1f} s; open {found.get('open', 0):.1f} s "
           f"(max {found.get('open max', 0):.1f}); waiting filled open {found.get('waiting filled open', 0):.1f} s "

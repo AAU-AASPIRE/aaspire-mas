@@ -14,12 +14,12 @@ from aaspire_mas.protocols.travel import TableTravel  # noqa: E402
 from aaspire_mas.trace import MemoryTracer  # noqa: E402
 
 
-def line_run(units=3, shuttles=3, rule="state", fail_fill=0, table="lab", paths="auto", ends=True):
+def line_run(units=3, shuttles=3, rule="state", fail_stop=0, table="lab", paths="auto", ends=True):
     async def main():
         async with Runtime(tracer=MemoryTracer()) as runtime:
             planned = await start_planned(table, shuttles, rule=rule, motion_options={"paths": paths}, ends=ends)
-            if fail_fill:
-                planned.line.resources["filler-1"].skills["Fill"].fails = fail_fill
+            if fail_stop:
+                planned.line.resources["stopper-1"].skills["Stopper"].fails = fail_stop
             events = await planned.line.supervisor.events.subscribe(STEP_FAILED)
             t0 = runtime.clock.now()
             batch = await order(planned.line, units, wip=shuttles, steps=planned.steps, settings=planned.settings)
@@ -55,8 +55,8 @@ def test_the_units_negotiate_their_stations_and_the_table_carries_them_without_a
                                                                  "to:inspect", "to:unload"}
     found = measures(batch, t0, planned.transport.loaded_at)
     assert all(x["open"] > 0 and x["waiting filled open"] >= 0 for x in found["units"])
-    # the fillers side by side: both used
-    assert {x["filler"] for x in found["units"]} == {"filler-1", "filler-2"}
+    # the two stoppering stations (the slowest step): both used
+    assert {x["stopper"] for x in found["units"]} == {"stopper-1", "stopper-2"}
     # the transport agent learned its travel times from the legs between two stations, and published them
     travel = [e for e in tracer.entries if e.get("kind") == "table" and e.get("event") == "travel"]
     assert any(e["counted"] for e in travel) and planned.port.factors
@@ -95,12 +95,12 @@ def test_without_agents_at_the_ends_the_transport_agent_loads_and_unloads_on_its
         assert carried[-1] == "Outfeed" and [d.step for d in u.history] == ["fill", "stopper", "cap", "inspect"]
 
 
-def test_a_step_failing_at_a_filler_sends_the_unit_to_the_other_filler_on_the_same_shuttle():
-    planned, batch, t0, tracer, failed = line_run(units=2, shuttles=2, fail_fill=1)
+def test_a_step_failing_at_a_stoppering_station_sends_the_unit_to_the_other_on_the_same_shuttle():
+    planned, batch, t0, tracer, failed = line_run(units=2, shuttles=2, fail_stop=1)
     assert failed and all(u.complete for u in batch.units)
     unit = next(u for u in batch.units if any(d.outcome == "failed" for d in u.history))
-    assert [(d.resource, d.outcome) for d in unit.history if d.step == "fill"] == [("filler-1", "failed"),
-                                                                                 ("filler-2", "done")]
+    assert [(d.resource, d.outcome) for d in unit.history if d.step == "stopper"] == [("stopper-1", "failed"),
+                                                                                    ("stopper-2", "done")]
     assert planned.port.driver.collisions == []
 
 
@@ -121,11 +121,11 @@ def test_a_shuttle_out_of_service_puts_its_unit_in_quarantine_and_the_rest_go_on
             port = planned.port
             batch = await order(planned.line, 5, wip=3, steps=planned.steps, settings=planned.settings)
             await runtime.clock.sleep(12.0)
-            # one shuttle hits something, on a filler's dock: there is another filler. (Elsewhere on the lab's
+            # one shuttle hits something, on a stoppering station's dock: there is another. (Elsewhere on the lab's
             # table a shuttle switched off can cut the only way, by the Infeed say: the line stops, rightly.)
             while True:
                 victim = next((u for u in batch.units if u.shuttle is not None and not u.complete
-                               and port.docked.get(u.shuttle, (0, (None, None)))[1][1] in ("Filling", "Filling2")),
+                               and port.docked.get(u.shuttle, (0, (None, None)))[1][1] in ("Stoppering", "Stoppering2")),
                               None)
                 if victim is not None:
                     break
@@ -198,8 +198,8 @@ def test_by_default_the_windowed_planner_on_a_free_layout_and_the_coordinator_wh
 
 
 def test_the_travel_from_where_a_shuttle_is_counts_the_way_the_table_goes():
-    """Held up by Filling2 (corner-clear-turned): Filling2 is the nearer, though from the Infeed (the unit's
-    last station, what it would count) Filling is."""
+    """Held up by Stoppering2 (corner-clear-turned, where Filling2 was until 11 Dec): Stoppering2 is the
+    nearer, though from the Infeed (the unit's last station, what it would count) Filling is."""
     import math
     from aaspire_mas.baby.planar_port import CoordinatedTablePort
     from aaspire_mas.baby.planned_line import layout, routes
@@ -208,7 +208,7 @@ def test_the_travel_from_where_a_shuttle_is_counts_the_way_the_table_goes():
     port = CoordinatedTablePort(layout(t), routes(t), SimDriver(layout(t), {1: (0.18, 0.54, math.pi / 2)}), visits=True)
     here = port.travel_from(1)
     infeed = {leg["toStation"]: leg["seconds"] for leg in port.travel() if leg["fromStation"] == "Infeed"}
-    assert here["Filling2"] < here["Filling"] and infeed["Filling"] < infeed["Filling2"]
+    assert here["Stoppering2"] < here["Filling"] and infeed["Filling"] < infeed["Stoppering2"]
     assert set(here) == set(port.graph.stations)
 
 
@@ -301,8 +301,9 @@ def test_the_shuttle_nearest_the_infeed_goes_first_even_while_it_is_still_moving
 
 
 def test_the_unit_booked_soonest_gets_the_shuttle_nearest_the_infeed_swapped_while_they_wait_there():
-    """Seen live: the units on the three shuttles at the front of the Infeed's queue all booked Filling, the
-    first one for Filling2 on the 4th, and the queue going in its order, Filling2 stood empty until it came.
+    """Seen live (3 Dec, two fillers then): the units on the three shuttles at the front of the Infeed's queue
+    all booked Filling, the first one for Filling2 on the 4th, and the queue going in its order, Filling2 stood
+    empty until it came.
     While they wait there empty, the shuttles are swapped so that the soonest booked is nearest the dock."""
     import asyncio
     from aaspire_mas.baby.transport_agent import TransportAgent
@@ -331,7 +332,7 @@ def test_the_unit_booked_soonest_gets_the_shuttle_nearest_the_infeed_swapped_whi
 
 
 def test_before_a_live_run_the_shuttles_are_turned_to_the_first_station_and_brought_to_the_infeed():
-    """With the PMC's auto routing: those not turned as the fillers want (90) brought each to a flyway centre
+    """With the PMC's auto routing: those not turned as Filling wants (90) brought each to a flyway centre
     of its own, turned there, then all to the Infeed's dock and queue; already turned: only the last."""
     import math
     from types import SimpleNamespace
@@ -369,7 +370,7 @@ def test_before_a_live_run_the_shuttles_are_turned_to_the_first_station_and_brou
 
 
 def test_a_leg_whose_booking_its_unit_gives_back_is_stopped_where_its_shuttle_is():
-    """The user, 3 Dec: a unit whose shuttle waits for the station it booked (Filling2, taken) while another
+    """The user, 3 Dec: a unit whose shuttle waits for the station it booked (Filling2 then, taken) while another
     that can do the step is free chooses again. It gives its leg's booking back: the transport agent stops
     the leg (the shuttle stays where it is) and the leg fails, saying why, so the unit plans again."""
     import asyncio
@@ -389,11 +390,11 @@ def test_a_leg_whose_booking_its_unit_gives_back_is_stopped_where_its_shuttle_is
         async with Runtime():
             table = Table()
             agent = TransportAgent("transport", table, {})
-            booking, _ = agent.bookings.book("unit-1", "vial-1", "to fill", 0.0, 5.0, 0.0, tentative=False)
-            agent.bookings.mark("unit-1", "to fill", "started")
+            booking, _ = agent.bookings.book("unit-1", "vial-1", "to stopper", 0.0, 5.0, 0.0, tentative=False)
+            agent.bookings.mark("unit-1", "to stopper", "started")
             ended = asyncio.get_running_loop().create_future()
-            agent.legs["unit-1"], agent.units["unit-1"] = ("Filling2", ended), 3
-            agent.performing["unit-1"] = (None, "Filling2", "to fill")
+            agent.legs["unit-1"], agent.units["unit-1"] = ("Stoppering2", ended), 3
+            agent.performing["unit-1"] = (None, "Stoppering2", "to stopper")
             await agent.booking(I40Message(CANCEL, "vial-1", "transport", "c", [
                 {"modelType": "Property", "idShort": "BookingId", "valueType": "xs:string", "value": booking.id}],
                 protocol=BOOKING))
@@ -431,16 +432,16 @@ def test_a_shuttle_held_up_for_the_outfeed_is_not_said_there_is_no_other():
     async def table(f, *a):
         return f(*a)
 
-    stations = {1: "Outfeed", 2: "Filling2"}
+    stations = {1: "Outfeed", 2: "Stoppering2"}
     agent = NS(port=NS(held_up=stations.get), legs={"u1": None, "u2": None}, units={"u1": 1, "u2": 2},
                held=set(), was_held=set(), _table=table, trace=lambda *a, **k: None, events=NS(publish=publish), agents={})
     asyncio.run(TransportAgent._held_up(agent))
-    assert said == ["Filling2"]
+    assert said == ["Stoppering2"]
 
 
 def test_a_held_up_shuttle_moving_on_is_said_once():
     """Live, 3 Dec: a unit held up by the Infeed chose again 3 s after its shuttle moved on, as it reached
-    Filling2, from where it had been held. Moving on is said (held=False), once."""
+    Filling2 (a filler then), from where it had been held. Moving on is said (held=False), once."""
     import asyncio
     from types import SimpleNamespace as NS
     from aaspire_mas.baby.transport_agent import TransportAgent
@@ -453,7 +454,7 @@ def test_a_held_up_shuttle_moving_on_is_said_once():
     async def table(f, *a):
         return f(*a)
 
-    stations = {1: "Filling2"}
+    stations = {1: "Stoppering2"}
     agent = NS(port=NS(held_up=stations.get, travel_from=lambda x: {}), legs={"u1": None}, units={"u1": 1},
                held=set(), was_held=set(), _table=table, trace=lambda *a, **k: None, events=NS(publish=publish), agents={})
     asyncio.run(TransportAgent._held_up(agent))
@@ -462,7 +463,7 @@ def test_a_held_up_shuttle_moving_on_is_said_once():
     asyncio.run(TransportAgent._held_up(agent))
     asyncio.run(TransportAgent._held_up(agent))
     assert said == [("u1", True), ("u1", False)]
-    stations[1] = "Filling2"                                    # held up again, its leg then ended
+    stations[1] = "Stoppering2"                                 # held up again, its leg then ended
     asyncio.run(TransportAgent._held_up(agent))
     agent.legs.clear()
     asyncio.run(TransportAgent._held_up(agent))
@@ -479,7 +480,7 @@ def test_each_agent_speaks_as_its_aas_the_vials_as_their_products_with_the_unit(
         if e["kind"] == "sent" and "message" in e:
             said.setdefault(e["agent"], set()).add(e["message"]["frame"]["sender"]["identification"]["id"])
     assert said["transport"] == {TABLE_AAS}
-    assert said["filler-1"] == {aas_id("FillingModuleAAS")} and said["filler-2"] == {aas_id("Filling2ModuleAAS")}
+    assert said["filler"] == {aas_id("FillingModuleAAS")} and said["stopper-2"] == {aas_id("Stoppering2ModuleAAS")}
     assert said["infeed"] == {aas_id("LoadingModuleAAS")} and said["outfeed"] == {aas_id("UnloadingModuleAAS")}
     for unit in batch.units:
         assert said[unit.address] == {f"{PRODUCT_AAS}#{unit.unit.removeprefix('urn:uuid:')}"}
