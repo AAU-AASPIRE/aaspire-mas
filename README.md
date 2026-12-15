@@ -19,4 +19,22 @@ python -m pytest                                                            # wi
 ```
 
 The broker runs in the lab stack ([deploy](https://github.com/AAU-AASPIRE/deploy), `aas/`).
+
+**The planned line on the planar table** (`aaspire_mas.baby`): the same agents on the lab's 3 × 4 table, one
+filler and two stoppering stations. The product agents negotiate their stations with the resource agents
+(quotes, bookings by priority), a transport agent has the table route their shuttles (planar-controller's
+planner), and each unit is carried from station to station on its shuttle. One resource agent per module
+holds its module while it is ready and runs its skills over OPC UA (`baby/module_resource.py`). Each unit
+has its own minimal AAS, derived from its product type and referring to its batch (`units.py`); the agents
+speak as their AAS IDs in the I4.0 frame of VDI/VDE 2193-1.
+
+```powershell
+python -m aaspire_mas.baby --table lab --units 6                                   # the negotiation alone, simulated time
+python -m aaspire_mas.baby.planned_line --units 6 --shuttles 3                     # carried by the table, simulated
+python -m aaspire_mas.baby.planned_line --table sim --driver pmc --units 6 --shuttles 3 --live   # on Planar Motor's PMC or its simulator
+python -m aaspire_mas.baby.planned_bench [label]                                   # the scenarios, 5 runs each, to planned-bench.jsonl
+```
+
+A live run is stopped by a file named `stop` in its `--out` folder, never by killing it (the PMC would keep
+its connection open).
 One package, `aaspire_mas`: the runtime, `aaspire_mas.protocols` and the line's agents in `aaspire_mas.line`. Part of [AASPIRE](https://github.com/AAU-AASPIRE/aaspire).
