@@ -25,6 +25,17 @@ chose from), giving way to a unit above, the table's times for its plan, docking
 It prints each unit's times and the measures the priority rules are compared by: how long a vial is open,
 how long it waits filled and open (from the end of its filling to the start of its stoppering), its flow
 time, and the batch's makespan.
+
+A module failing during the batch, and production going on (demo D6):
+
+    python -m aaspire_mas.baby.planned_line --fault stopper-1@60            # its module aborts 60 s in
+    python -m aaspire_mas.baby.planned_line --fault stopper-1@60:90         # ... and is recovered 90 s later
+
+At the time given the station's module aborts (a simulated module; a real one fails for real and is not
+touched): its agent quotes Unavailable, a step running there fails, and the units plan around it. With a
+recovery time a person's order (``recover``, as ``python -m aaspire_mas.governance`` gives it) brings the
+module back to Execute. It prints the steps that failed there, where each was done again and how long after
+the fault, and when the station was used again.
 """
 from __future__ import annotations
 
@@ -38,6 +49,8 @@ import statistics
 import sys
 
 from aaspire_mas import Runtime, SimClock, run
+from aaspire_mas.governance import order as give_order
+from aaspire_mas.protocols.modules import ABORTED, RECOVER, SimulatedModule
 from aaspire_mas.protocols.planning import OPEN
 from aaspire_mas.protocols.travel import MANHATTAN, TravelLearning, TravelModel
 from aaspire_mas.supervisor import PERMANENT, Child
@@ -245,18 +258,100 @@ def measures(batch, t0: float, loaded_at: dict | None = None) -> dict:
             "waiting filled open max": max(x["waiting filled open"] for x in units), "flow": mean("flow")}
 
 
+@dataclass(frozen=True)
+class Fault:
+    """A station's module aborting ``at`` seconds into the batch; a person recovering it ``recover`` s later."""
+    station: str
+    at: float
+    recover: float | None = None
+
+
+def fault_of(text: str) -> Fault:
+    """``stopper-1@60`` or ``stopper-1@60:90``."""
+    station, _, when = text.partition("@")
+    at, _, recover = when.partition(":")
+    if not station or not at:
+        raise argparse.ArgumentTypeError(f"not STATION@SECONDS[:RECOVER]: {text!r}")
+    return Fault(station, float(at), float(recover) if recover else None)
+
+
+async def inject(planned, runtime, fault: Fault, t0: float, seen: dict) -> None:
+    """The fault at its time, the recovery after it (a person's order, journaled like any); ``seen``: when."""
+    clock = runtime.clock
+    resource = planned.line.resources.get(fault.station)
+    if resource is None:
+        seen["error"] = f"no station {fault.station}"
+        return
+    if not isinstance(resource.module, SimulatedModule):
+        seen["error"] = f"{fault.station} has a real module: it fails for real, not by --fault"
+        return
+    await clock.sleep(max(0.0, t0 + fault.at - clock.now()))
+    resource.module.fault(ABORTED, "the module aborted (a fault injected, D6)")
+    seen["at"] = clock.now() - t0
+    if fault.recover is not None:
+        await clock.sleep(fault.recover)
+        answer = await give_order(runtime.transport, fault.station, RECOVER, by="scenario", why="the fault cleared (D6)")
+        seen["recovered"] = clock.now() - t0
+        seen["answer"] = answer
+
+
+def fault_report(batch, fault: Fault, seen: dict, t0: float) -> dict:
+    """What the fault cost: each step that failed at the station, where and when it was done again (seconds
+    after the fault), and when the station did a step again."""
+    report = {"station": fault.station, **{k: v for k, v in seen.items() if k != "answer"}, "failed": []}
+    if "at" not in seen:
+        return report
+    at = t0 + seen["at"]
+    for u in batch.units:
+        for k, d in enumerate(u.history):
+            if d.resource == fault.station and d.outcome == "failed":
+                again = next((e for e in u.history[k + 1:] if e.step == d.step and e.outcome == "done"), None)
+                report["failed"].append({"unit": u.address, "step": d.step,
+                                         "again": again.resource if again else None,
+                                         "started after": round(again.start - at, 1) if again else None,
+                                         "done after": round(again.end - at, 1) if again else None})
+    used = [d.start - at for u in batch.units for d in u.history
+            if d.resource == fault.station and d.outcome == "done" and d.start > at]
+    report["used again after"] = round(min(used), 1) if used else None
+    return report
+
+
+def print_fault(report: dict) -> None:
+    if "error" in report:
+        print(f"fault: {report['error']}")
+        return
+    if "at" not in report:
+        print(f"fault: {report['station']} never failed (the batch ended first)")
+        return
+    back = f", recovered at {report['recovered']:.1f} s" if "recovered" in report else ", not recovered"
+    print(f"fault: {report['station']}'s module aborted at {report['at']:.1f} s{back}")
+    for f in report["failed"]:
+        where = (f"done again on {f['again']} {f['done after']:.1f} s after the fault" if f["again"]
+                 else "not done again")
+        print(f"  {f['unit']} {f['step']}: failed there, {where}")
+    used = report["used again after"]
+    print(f"  {report['station']} " + (f"did a step again {used:.1f} s after the fault" if used is not None
+                                      else "did no step after the fault"))
+
+
 async def batch_run(table: str, units: int, shuttles: int, rule: str, policy: str, driver=None,
-                    paths: str = "auto", period: float = 0.05) -> dict:
+                    paths: str = "auto", period: float = 0.05, fault: Fault | None = None) -> dict:
     async with Runtime(tracer=MemoryTracer()) as runtime:
         planned = await start_planned(table, shuttles, driver, rule, policy, motion_options={"paths": paths},
                                       period=period)
         t0 = runtime.clock.now()
         batch = await order(planned.line, units, wip=shuttles, steps=planned.steps, settings=planned.settings)
+        seen: dict = {}
+        injected = asyncio.ensure_future(inject(planned, runtime, fault, t0, seen)) if fault else None
         await batch.done.wait()
+        if injected is not None and not injected.done():
+            injected.cancel()
         found = measures(batch, t0, planned.transport.loaded_at)
         found["complete"] = sum(u.complete for u in batch.units)
         found["replans"] = planned.port.table.replans
         found["tracer"] = runtime.tracer
+        if fault:
+            found["fault"] = fault_report(batch, fault, seen, t0)
         return found
 
 
@@ -349,7 +444,8 @@ STALL_S = 120.0        # a live run with no step done and no shuttle docked for 
 
 
 async def live_run(table: str, units: int, shuttles: int, rule: str, policy: str, driver, out: Path,
-                   limit_s: float = 900.0, paths: str = "auto", period: float = 0.05, shown: dict | None = None) -> dict:
+                   limit_s: float = 900.0, paths: str = "auto", period: float = 0.05, shown: dict | None = None,
+                   fault: Fault | None = None) -> dict:
     """The line on the agents' real clock, recorded as it goes. ``shown``: what the live window draws (the
     port, the shuttles' numbers, their tracks, the re-plans, the latest readings), kept up to date here and
     drawn on another thread (``live``)."""
@@ -364,6 +460,8 @@ async def live_run(table: str, units: int, shuttles: int, rule: str, policy: str
         record = Record(port)
         t0 = clock.now()
         batch = await order(planned.line, units, wip=shuttles, steps=planned.steps, settings=planned.settings)
+        faulted: dict = {}
+        injected = asyncio.ensure_future(inject(planned, runtime, fault, t0, faulted)) if fault else None
         track_xy, replans, seen = {x: [] for x in xids}, [], 0
         home_by, saved, progress, stopped = None, 0.0, (0.0, -1), ""
         out.mkdir(parents=True, exist_ok=True)
@@ -400,7 +498,11 @@ async def live_run(table: str, units: int, shuttles: int, rule: str, policy: str
                 break
             await asyncio.sleep(0.1)
         shown.update(now=clock.now() - port.t0, readings=port.driver.read())
+        if injected is not None and not injected.done():
+            injected.cancel()
         found = measures(batch, t0, planned.transport.loaded_at)
+        if fault:
+            found["fault"] = fault_report(batch, fault, faulted, t0)
         found["complete"] = sum(u.complete for u in batch.units)
         found["replans"] = port.table.replans
         out.mkdir(parents=True, exist_ok=True)
@@ -427,7 +529,7 @@ def live(args, driver) -> dict:
         try:
             ended["found"] = asyncio.run(live_run(args.table, args.units, args.shuttles, args.priority, args.policy,
                                                   driver, args.out, paths=args.paths, period=args.period,
-                                                  shown=shown))
+                                                  shown=shown, fault=args.fault))
         except BaseException as e:  # noqa: BLE001 (raised again on the main thread)
             ended["error"] = e
     thread = threading.Thread(target=agents, name="agents", daemon=True)
@@ -476,6 +578,9 @@ def main(argv=None) -> int:
     p.add_argument("--hold", type=float, default=900.0,
                    help="with --live: s the window stays open after the run unless closed (a batch of runs: a few)")
     p.add_argument("--out", type=Path, default=Path("planned-line"))
+    p.add_argument("--fault", type=fault_of, metavar="STATION@SECONDS[:RECOVER]",
+                   help="the station's module aborts that many seconds into the batch, and is recovered RECOVER s "
+                        "later by a person's order (demo D6)")
     p.add_argument("--grid", action="store_true",
                    help="every priority rule on 6 and 9 units, 3 and 4 shuttles: one line each")
     args = p.parse_args(argv)
@@ -525,13 +630,13 @@ def main(argv=None) -> int:
                 found = live(args, driver)
             else:
                 found = run(batch_run(args.table, args.units, args.shuttles, args.priority, args.policy, driver,
-                                      paths=args.paths, period=args.period))
+                                      paths=args.paths, period=args.period, fault=args.fault))
         finally:
             driver.close()                          # every pmclib program must (planar-controller's pmc-sim.ps1)
     else:
         args.table = "lab" if args.table == "auto" else args.table
         found = run(batch_run(args.table, args.units, args.shuttles, args.priority, args.policy, paths=args.paths,
-                              period=args.period), SimClock())
+                              period=args.period, fault=args.fault), SimClock())
     for u in found["units"]:
         print(f"{u['unit']:8} {u['stopper']:9} open {u['open']:6.1f} s  waiting filled open {u['waiting filled open']:5.1f} s"
               f"  flow {u['flow']:6.1f} s")
@@ -539,6 +644,8 @@ def main(argv=None) -> int:
           f"(max {found.get('open max', 0):.1f}); waiting filled open {found.get('waiting filled open', 0):.1f} s "
           f"(max {found.get('waiting filled open max', 0):.1f}); flow {found.get('flow', 0):.1f} s; "
           f"{found['replans']} table plans")
+    if "fault" in found:
+        print_fault(found["fault"])
     if "home" in found:
         print(f"the shuttles at the end: {found['home']}", flush=True)
     if found.get("view") is not None:

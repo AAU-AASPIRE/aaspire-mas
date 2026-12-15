@@ -32,6 +32,7 @@ speak as their AAS IDs in the I4.0 frame of VDI/VDE 2193-1.
 python -m aaspire_mas.baby --table lab --units 6                                   # the negotiation alone, simulated time
 python -m aaspire_mas.baby.planned_line --units 6 --shuttles 3                     # carried by the table, simulated
 python -m aaspire_mas.baby.planned_line --table sim --driver pmc --units 6 --shuttles 3 --live   # on Planar Motor's PMC or its simulator
+python -m aaspire_mas.baby.planned_line --fault stopper-1@30:20             # D6: a module aborts 30 s in, recovered 20 s later
 python -m aaspire_mas.baby.planned_bench [label]                                   # the scenarios, 5 runs each, to planned-bench.jsonl
 ```
 

@@ -8,7 +8,7 @@ pytest.importorskip("aaspire_mas.baby.planar_port", reason="planar-controller is
 
 from aaspire_mas import Runtime, SimClock, run  # noqa: E402
 from aaspire_mas.baby import order  # noqa: E402
-from aaspire_mas.baby.planned_line import measures, start_planned  # noqa: E402
+from aaspire_mas.baby.planned_line import Fault, batch_run, fault_of, measures, start_planned  # noqa: E402
 from aaspire_mas.protocols.events import STEP_FAILED  # noqa: E402
 from aaspire_mas.protocols.travel import TableTravel  # noqa: E402
 from aaspire_mas.trace import MemoryTracer  # noqa: E402
@@ -93,6 +93,26 @@ def test_without_agents_at_the_ends_the_transport_agent_loads_and_unloads_on_its
     for u in batch.units:
         carried = [e["to"] for e in tracer.where(agent=u.address, kind="transport") if e.get("event") == "carried"]
         assert carried[-1] == "Outfeed" and [d.step for d in u.history] == ["fill", "stopper", "cap", "inspect"]
+
+
+def test_a_module_aborting_in_the_middle_of_a_step_fails_it_and_production_goes_on_until_it_is_recovered():
+    """Demo D6: stopper-1's module aborts 30 s in, while a unit is being stoppered there; that unit is
+    stoppered on stopper-2, the batch completes, and a person's recover order 20 s later puts stopper-1
+    back to work."""
+    assert fault_of("stopper-1@30:20") == Fault("stopper-1", 30.0, 20.0)
+    assert fault_of("stopper-1@30") == Fault("stopper-1", 30.0, None)
+    found = run(batch_run("lab", 6, 3, "state", "earliest-finish", fault=Fault("stopper-1", 30.0, 20.0)), SimClock())
+    assert found["complete"] == 6
+    report = found["fault"]
+    assert report["at"] == 30.0 and 50.0 <= report["recovered"] < 53.0
+    assert report["failed"] and all(f["again"] == "stopper-2" for f in report["failed"])
+    assert report["used again after"] is not None and report["used again after"] >= 20.0     # only once recovered
+
+
+def test_a_module_aborted_and_never_recovered_leaves_the_batch_to_the_other_station():
+    found = run(batch_run("lab", 6, 3, "state", "earliest-finish", fault=Fault("stopper-1", 30.0)), SimClock())
+    assert found["complete"] == 6 and found["fault"]["used again after"] is None
+    assert {u["stopper"] for u in found["units"] if u["end"] > 40.0} == {"stopper-2"}
 
 
 def test_a_step_failing_at_a_stoppering_station_sends_the_unit_to_the_other_on_the_same_shuttle():
