@@ -20,7 +20,7 @@ whoever built it, with the helpers of the plan check (``modreg.plancheck``) and 
 - A module's **station** is its one point, where it works on the product (the coordinate meaning
   ProcessingPoint, or PlacePoint or PickPoint for a robot's; TransferPoint in AASs from before 15 Dec
   2026), in the planar table's frame, through the coordinates the AASs of the module, the line and the
-  table give. The points have the table's axes; how a shuttle is turned there is the planner's.
+  table give. A point turns with its module; how a shuttle is turned there is the planner's (Rz 0).
 - A **transport** is asked for as a product asks for a step: a required Transporting with the
   target pose (TargetX, TargetY, TargetRz); a shuttle offers it (modreg.planar).
 - **Custody** (vocabulary 0.7): a resource that carries or holds a container has it from Receiving
@@ -308,7 +308,8 @@ def station(envs: list[dict], module: str) -> tuple[float, float, float] | None:
     except (KeyError, ValueError, StopIteration):
         return None                                   # not placed on the table
     x, y, _ = pose.position
-    rz = (pose.heading + 180.0) % 360.0 - 180.0
+    # an old TransferPoint gave the shuttle's turn; a module's point turns with the module, not the shuttle
+    rz = (pose.heading + 180.0) % 360.0 - 180.0 if f"{MEANS}/TransferPoint" in meanings(found[point]) else 0.0
     return tuple(round(v, 3) + 0.0 for v in (x, y, rz))
 
 
