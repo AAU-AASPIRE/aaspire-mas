@@ -18,7 +18,7 @@ whoever built it, with the helpers of the plan check (``modreg.plancheck``) and 
   reconfiguration creates. A module's offer also says where a shuttle hands it the product (its
   station).
 - A module's **station** is its one point, where it works on the product (the coordinate meaning
-  ProcessingPoint, or PlacePoint or PickPoint for a robot's; TransferPoint in AASs from before 16 Dec
+  ProcessingPoint, or PlacePoint or PickPoint for a robot's; TransferPoint in AASs from before 15 Dec
   2026), in the planar table's frame, through the coordinates the AASs of the module, the line and the
   table give. The points have the table's axes; how a shuttle is turned there is the planner's.
 - A **transport** is asked for as a product asks for a step: a required Transporting with the
