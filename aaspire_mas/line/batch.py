@@ -3,7 +3,8 @@ admits units and reports; it does not schedule them (that would be the central s
 avoids).
 
 It admits a unit when fewer than ``wip`` of its units are on the line (by default the shuttles, each
-unit's carrier for its whole cycle: the WIP limit); each admission is a decision (journaled). Each unit
+unit's carrier for its whole cycle: the WIP limit) and no order holds it paused (the line held or stopped,
+aaspire_mas.gateway); each admission is a decision (journaled). Each unit
 is a product agent spawned through the supervisor (restarted if it crashes, ended when its unit is
 released), named ``<product>-<n>``, its number ``n`` the unit's in the batch (for conditions on every
 n-th product). It reports each unit's end to whoever ordered (the product agents do, in the order's
@@ -75,6 +76,9 @@ class Admit(OneShot):
         for n, name in enumerate(batch.names, 1):
             while len(running) >= batch.wip:                         # a shuttle frees: the next unit
                 finished, running = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
+            if batch.paused:                                         # the line held or stopped: no new unit
+                batch.trace("plan", event="paused", unit=name)
+                await batch.unpaused()
             batch.decide("admission", name, alternatives=[name, "wait"],
                          criteria=f"fewer than {batch.wip} of the batch's units on the line", number=n,
                          on_line=len(running))

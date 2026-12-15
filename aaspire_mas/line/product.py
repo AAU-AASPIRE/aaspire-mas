@@ -244,6 +244,9 @@ class Order(OneShot):
             ready = walk.ready()
             if not ready:
                 return
+            if agent.paused:                                    # an order (the line held): the next step waits
+                agent.trace("plan", event="paused", step=ready[0].id)
+                await agent.unpaused()
             node = ready[0]
             agent.decide("next step", node.id, alternatives=[n.id for n in ready],
                          criteria="the first ready by its Order", frontier=[n.id for n in walk.frontier(agent.horizon)],
