@@ -173,6 +173,13 @@ class HeldModule:
         finally:
             self._queues.remove(queue)
 
+    async def abort(self, why: str = "") -> str | None:
+        """The module aborted at once (it is held: no occupation needed); None, or why not."""
+        if self.link is None or not self.link.connected:
+            return f"{self.resource.endpoint} is not connected"
+        answer = await self._module().command("Abort", check=False)
+        return None if answer.accepted else f"Abort refused (ErrorID {answer.error_id})"
+
     # Occupation ----------------------------------------------------------------------------------------
 
     async def let_go(self) -> None:

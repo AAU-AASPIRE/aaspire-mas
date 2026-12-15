@@ -121,6 +121,9 @@ class SimulatedExecutor(Executor):
     async def bring_up(self, session: str, timeout: float) -> int:
         return await self.module.bring_up(session, timeout)
 
+    async def abort(self, why: str = "") -> str | None:
+        return await self.module.abort(why)
+
     def watch(self):
         return self.module.watch()
 
@@ -149,6 +152,21 @@ class OpcUaExecutor(Executor):
     @property
     def host(self) -> str:
         return urllib.parse.urlsplit(self.resource.endpoint).hostname
+
+    async def abort(self, why: str = "", session: str = "abort") -> str | None:
+        """The module aborted at once (occupied for the call, released after); None, or why not."""
+        from modlink import Module
+        async with self.resource.connect() as link:
+            if not await link.wait_connected(10):
+                return f"{self.resource.endpoint} does not answer"
+            module = Module(link, self.resource.root, session=session, resource=self.resource)
+            if not (await module.occupy(check=False)).accepted:
+                return "occupied by another session"
+            try:
+                answer = await module.command("Abort", check=False)
+            finally:
+                await module.release(check=False)
+            return None if answer.accepted else f"Abort refused (ErrorID {answer.error_id})"
 
     async def bring_up(self, session: str, timeout: float) -> int:
         """Occupy the module, bring it to Execute (Clear, Reset, Start as it needs), release it."""

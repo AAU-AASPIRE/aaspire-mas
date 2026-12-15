@@ -37,6 +37,7 @@ NAMES = {TAKEN: "Taken", UNREACHABLE: "Unreachable", CLEARING: "Clearing", STOPP
 FAULTS = frozenset({TAKEN, UNREACHABLE, STOPPING, STOPPED, ABORTING, ABORTED})
 MODULE_STATE, MODULE_FAULT = "ModuleState", "ModuleFault"
 RECOVER = "recover"                                          # a person's order: bring it to Execute again
+ABORT = "abort"                                              # a person's order (the line aborted): abort it now
 
 
 def name(state: int | None) -> str:
@@ -80,6 +81,11 @@ class SimulatedModule:
         """The module leaves Execute by itself: Aborted, Stopped, or Unreachable (its server gone)."""
         self.reachable = state != UNREACHABLE
         self._set(state, why)
+
+    async def abort(self, why: str = "") -> str | None:
+        """Aborted at once (a person's order); None, or why not."""
+        self.fault(ABORTED, why or "aborted by an order")
+        return None
 
     def back(self) -> None:
         """Reachable again (as it was before it went away)."""
@@ -143,6 +149,17 @@ class Moduled:
     def module_ok(self) -> bool:
         """The module can run skills now (in Execute; no module: yes)."""
         return self.module_port() is None or self.module_state == EXECUTE
+
+    async def abort_module(self, why: str = "") -> str | None:
+        """A person's order (the line aborted): the module aborted at once, its skill with it; None, or why
+        not. Its watch then sees the fault (ModuleFault) as for any; ``recover`` brings it back."""
+        port = self.module_port()
+        if port is None:
+            return "it has no module"
+        if not hasattr(port, "abort"):
+            return f"its module ({type(port).__name__}) cannot be aborted from here"
+        self.trace("module", event="abort ordered", why=why or None)
+        return await port.abort(why)
 
     async def start_module(self) -> None:
         """The start-up procedure's step: the module brought to Execute, or ModuleFault and NotReady."""
