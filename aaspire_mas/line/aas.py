@@ -17,8 +17,10 @@ whoever built it, with the helpers of the plan check (``modreg.plancheck``) and 
   Of several, one of the same meaning before a narrower one, and a built skill before one a
   reconfiguration creates. A module's offer also says where a shuttle hands it the product (its
   station).
-- A module's **station** is its transfer point (the coordinate meaning TransferPoint) in the planar
-  table's frame, through the coordinates the AASs of the module, the line and the table give.
+- A module's **station** is its one point, where it works on the product (the coordinate meaning
+  ProcessingPoint, or PlacePoint or PickPoint for a robot's; TransferPoint in AASs from before 16 Dec
+  2026), in the planar table's frame, through the coordinates the AASs of the module, the line and the
+  table give. The points have the table's axes; how a shuttle is turned there is the planner's.
 - A **transport** is asked for as a product asks for a step: a required Transporting with the
   target pose (TargetX, TargetY, TargetRz); a shuttle offers it (modreg.planar).
 - **Custody** (vocabulary 0.7): a resource that carries or holds a container has it from Receiving
@@ -285,13 +287,18 @@ def _arguments(skill: dict, requirement: Capability) -> dict[str, float]:
 
 # Where a product goes on the table -----------------------------------------------------------------
 
+# The meanings of a module's point a shuttle stands under, in the order looked for.
+STATION_POINTS = ("ProcessingPoint", "PlacePoint", "PickPoint", "TransferPoint")
+
+
 def station(envs: list[dict], module: str) -> tuple[float, float, float] | None:
-    """Where a shuttle stands to hand the product to ``module`` (its AAS's idShort): its transfer
-    point in the planar table's frame, (x, y, rz) in mm and degrees; None if the AASs do not place
-    it on the table."""
+    """Where a shuttle stands to hand the product to ``module`` (its AAS's idShort): under its point
+    (STATION_POINTS, the first it has) in the planar table's frame, (x, y, rz) in mm and degrees; None
+    if the AASs do not place it on the table."""
     from modreg.frames import coordinates, relative
     env = next((e for e in envs if shell_of(e)["idShort"] == module), None)
-    point = next((name for name, c in coordinates(env).items() if f"{MEANS}/TransferPoint" in meanings(c)), None) if env else None
+    found = coordinates(env) if env else {}
+    point = next((name for kind in STATION_POINTS for name, c in found.items() if f"{MEANS}/{kind}" in meanings(c)), None)
     root = next(((shell_of(e)["idShort"], name) for e in envs for name, c in coordinates(e).items()
                  if f"{MEANS}/TableBase" in meanings(c)), None)
     if point is None or root is None:

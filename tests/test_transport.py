@@ -85,7 +85,7 @@ def test_custody_lapses_when_the_product_agent_is_not_heard_from(line):
 
 def test_the_vial_is_carried_to_each_module_by_one_shuttle(line):
     _, _, stations, _ = line
-    assert stations["FillingModuleAAS"] == (240.0, 660.0, 0.0) and stations["StopperingModuleAAS"] == (600.0, 660.0, 90.0)
+    assert stations["FillingModuleAAS"] == (240.0, 660.0, 0.0) and stations["StopperingModuleAAS"] == (600.0, 660.0, 0.0)
     made, executors, holding = run(produce(line, "Vial2mLAAS", 1), SimClock())
     history = made[0].history
     assert made[0].done, [(d.step, d.outcome, d.detail) for d in history]
