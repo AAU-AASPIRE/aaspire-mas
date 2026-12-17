@@ -53,6 +53,7 @@ from aaspire_mas.protocols.bookings import (BOOKING, DONE as BOOKING_DONE, FAILE
 from aaspire_mas.protocols.cnp import Awards, Calls, serve_calls
 from aaspire_mas.protocols.events import RECONFIGURED, RELOCATED, STEP_FAILED, Events
 from aaspire_mas.governance import PUT_BACK, TAKE_OUT
+from aaspire_mas.protocols.planning import timing_of
 from aaspire_mas.protocols.modules import (ABORT, MODULE_FAULT, MODULE_STATE, RECOVER, SET_MODE, STOP_MODULE, ModuleWatch,
                                            Moduled, SimulatedModule, name as state_name)
 from aaspire_mas.protocols.stock import REFILL, RESTOCKED, SET_STOCK, Stocked
@@ -363,16 +364,22 @@ class ResourceAgent(Stocked, Moduled, Stationed, Agent):
     async def quote(self, request: i40.I40Message) -> Quote:
         """What it could do for the requested step and when: nothing reserved."""
         given = state_of(request.elements[1:])
-        after = float(given.pop("EarliestArrival", 0.0) or 0.0)
-        duration = float(given.pop("Duration", 0.0) or 0.0)
+        if any(e.get("idShort") == "Timing" for e in request.elements[1:]):   # the planner's (both lines)
+            after, duration, priority = timing_of(request.elements[1:])
+        else:                                                                  # the unit's state carrying it
+            after, duration, priority = float(given.get("EarliestArrival", 0.0) or 0.0), float(given.get("Duration", 0.0) or 0.0), None
+        for timing in ("EarliestArrival", "Duration"):
+            given.pop(timing, None)
         found = await self.assess(request.elements[0], request.sender, given)
         now = self.clock.now()
         quote = Quote(found.kind, self.name, self.address, valid_until=now + QUOTE_SECONDS, reasons=found.reasons)
         if found.offer is not None:
+            unit = request.context.get("unit") or request.sender      # bookings are the unit's, not its agent's
             quote.skill, quote.arguments, quote.station = found.offer.skill, dict(found.offer.arguments), found.offer.station
             quote.duration, quote.setup = duration, found.setup
-            quote.busy = [(b.start, b.end) for b in self.bookings.blocking(now, request.sender)]
-            quote.earliest = self.bookings.earliest(found.setup + duration, after, now, unit=request.sender)
+            # each window with the changeover on either side, so the unit's own fits between them with it
+            quote.busy = [self.bookings.window(b) for b in self.bookings.blocking(now, unit, priority)]
+            quote.earliest = self.bookings.earliest(found.setup + duration, after, now, unit, priority)
             if self.busy or quote.earliest > max(after, now):
                 quote.kind = BUSY if found.kind == READY else found.kind
         return quote

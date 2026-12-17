@@ -103,6 +103,38 @@ def test_quotes_bind_nothing_and_say_ready_after_reconfiguration_or_why_not(line
     assert proposed == {} and bookings == []                           # a quote reserves nothing
 
 
+def test_a_line_resource_quotes_the_planners_timing_around_the_other_units_bookings(line):
+    """The planner's request carries a Timing element (both lines read it); the bookings it plans around
+    are the other units', by unit, not by the asking agent's address."""
+    from aaspire_mas.protocols.planning import timing_element
+    modules, products, _ = line
+    from aaspire_mas.line.aas import steps
+    required = steps(products["Vial2mLAAS"])[0].required
+
+    async def main():
+        async with Runtime():
+            filling = start_resources({"FillingModuleAAS": modules["FillingModuleAAS"]})[0]
+            await filling.start()
+            now = filling.clock.now()
+            filling.bookings.book("vial-2", "product/vial-2", "Filling", now + 100, 20, now, tentative=False)
+            filling.bookings.book("vial-1", "product/vial-1", "Filling", now + 50, 10, now, tentative=False)
+            asker = Agent("vial-1-product")                              # its address is not the unit
+            asker.context["unit"] = "vial-1"
+            await asker.start()
+            request = I40Message(REQUEST, asker.address, "*", "q", [required, timing_element(now + 95, 10.0, "")],
+                                 protocol=QUOTING)
+            answers = quotes_of([a async for a in asker.ask("cap/**/Filling/**", request, 2.0)])
+            return answers[0], now
+    quote, now = run(main(), SimClock())
+    assert quote.skill == "Dispensing" and quote.duration == 10.0
+    assert quote.earliest - now == pytest.approx(120.0 + filling_changeover(modules))   # after vial-2's, not its own
+    assert quote.kind == "Busy"
+
+
+def filling_changeover(modules) -> float:
+    return ResourceAgent("x", modules["FillingModuleAAS"], lambda env: SimulatedExecutor(1.0)).bookings.changeover
+
+
 def test_bookings_and_their_conflict_sets():
     bookings = BookingList(ttl=10)
     first, none = bookings.book("unit-1", "p1", "Filling", 100, 20, now=0)
