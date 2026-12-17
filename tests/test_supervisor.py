@@ -157,6 +157,25 @@ def test_a_batch_admits_its_units_up_to_the_wip_limit():
     assert [e.kind for e in events] == [ADMITTED, ADMITTED, ADMITTED, BATCH_DONE]
 
 
+def test_a_batch_reads_its_wip_limit_at_each_admission_and_waits_while_no_shuttle_can_carry():
+    from aaspire_mas.line.batch import BatchAgent
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            supervisor = Supervisor()
+            await supervisor.start()
+            carriers = {"n": 0}                                    # no shuttle in Execute yet
+            batch = BatchAgent("batch-1", VIAL, 2, supervisor, ["vial-1", "vial-2"], wip=lambda: carriers["n"])
+            await batch.start()
+            await runtime.clock.sleep(30)
+            waited = len(batch.units)
+            carriers["n"] = 2                                      # two shuttles up
+            await asyncio.wait_for(batch.done.wait(), 600)
+            return waited, batch
+    waited, batch = run(main(), SimClock())
+    assert waited == 0 and [u.address for u in batch.units] == ["vial-1", "vial-2"]
+
+
 def test_the_back_off_doubles_while_a_child_is_not_ready():
     class Never(Agent):
         async def prepare(self):

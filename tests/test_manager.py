@@ -79,3 +79,15 @@ def test_without_a_process_aas_the_units_walk_the_bill_of_processes_and_only_a_p
     other = renamed(PROCESS, "SomeProcessAAS")
     refused = placed([PRODUCT, other], product="SomeProcessAAS")           # a Process AAS is no product
     assert isinstance(refused, KeyError)
+
+
+def test_the_wip_limit_is_the_shuttles_that_can_carry_now():
+    from types import SimpleNamespace as Agent
+    manager = Manager("http://aas.invalid", executor="simulated", reconfigure=False)
+    shuttle = lambda **kw: Agent(**{"keys": ["cap/Transporting/shuttle"], "available": True, "paused": False,   # noqa: E731
+                                    "module_ok": True, **kw})
+    count = manager.carriers(5)
+    assert count() == 5                                                    # no shuttle on the line: the order
+    manager.agents = {"filler": Agent(keys=["cap/Filling/filler"], available=True, paused=False, module_ok=True),
+                      "s1": shuttle(), "s2": shuttle(module_ok=False), "s3": shuttle(available=False), "s4": shuttle()}
+    assert count() == 2                                                    # read anew: the two that can carry

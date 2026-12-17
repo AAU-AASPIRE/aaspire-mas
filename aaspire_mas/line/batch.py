@@ -30,20 +30,26 @@ class BatchAgent(Agent):
     kind = "batch"
 
     def __init__(self, address: str, product: dict | str, quantity: int, supervisor: Supervisor, names: list[str],
-                 wip: int = 1, report_to: tuple[str, str] | None = None,
+                 wip: int | Callable[[], int] = 1, report_to: tuple[str, str] | None = None,
                  product_options: dict | None = None,
                  make_unit: Callable[[int, str, Agent | None], Agent] | None = None, batch_id: str = "",
                  runtime=None):
         super().__init__(address, runtime)
         self.batch_id = batch_id                                 # the batch's AAS ID (its units' AAS refer to it)
         self.product, self.quantity, self.supervisor, self.names = product, quantity, supervisor, names
-        self.wip, self.report_to, self.product_options = max(1, wip), report_to, product_options or {}
+        self._wip, self.report_to, self.product_options = wip, report_to, product_options or {}
         self.make_unit = make_unit
         self.units: list[ProductAgent] = []
         self.done = asyncio.Event()
         self.events = Events(self)
         self.context.update(batch=address, product=product["assetAdministrationShells"][0]["idShort"]
                             if isinstance(product, dict) else str(product))
+
+    @property
+    def wip(self) -> int:
+        """How many of its units may be on the line now: a number, or read anew at each admission (the
+        shuttles that can carry now: 0 while none can, and the batch waits)."""
+        return max(0, int(self._wip())) if callable(self._wip) else max(1, int(self._wip))
 
     def describe(self) -> dict:
         return {"quantity": self.quantity, "wip": self.wip, "admitted": len(self.units),
@@ -75,7 +81,10 @@ class Admit(OneShot):
         running: set[asyncio.Task] = set()
         for n, name in enumerate(batch.names, 1):
             while len(running) >= batch.wip:                         # a shuttle frees: the next unit
-                finished, running = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
+                if running:                                          # (the limit read again every second)
+                    finished, running = await asyncio.wait(running, timeout=1.0, return_when=asyncio.FIRST_COMPLETED)
+                else:
+                    await batch.clock.sleep(1.0)
             if batch.paused:                                         # the line held or stopped: no new unit
                 batch.trace("plan", event="paused", unit=name)
                 await batch.unpaused()

@@ -249,6 +249,17 @@ class Manager:
             return agent
         return make
 
+    def carriers(self, otherwise: int):
+        """The line's WIP limit, read at each admission: the shuttles that can carry now (offering
+        Transporting, available, not paused, their module in Execute and Production); ``otherwise`` on a
+        line with no shuttle at all."""
+        def count() -> int:
+            found = [a for a in self.agents.values() if any("/Transporting/" in k for k in a.keys)]
+            if not found:
+                return otherwise
+            return sum(bool(a.available and not a.paused and a.module_ok) for a in found)
+        return count
+
     def shuttles(self) -> int:
         """The resource agents that carry units (they offer Transporting): the line's WIP limit."""
         return sum(any("/Transporting/" in k for k in a.keys) for a in self.agents.values())
@@ -270,7 +281,7 @@ class Manager:
         names = [self.address(f"{shell['idShort']}-{n}") for n in range(first, first + quantity)]
         name = self.address(f"batch-{shell['idShort']}-{first}")
         batch = await self.supervisor.supervise(Child(name, lambda previous: BatchAgent(
-            name, env, quantity, self.supervisor, names, wip=self.shuttles() or quantity, report_to=report_to,
+            name, env, quantity, self.supervisor, names, wip=self.carriers(quantity), report_to=report_to,
             product_options={"process": process} if process is not None else None,
             runtime=self.runtime), restart=TEMPORARY))
         self.batches.append(batch)
