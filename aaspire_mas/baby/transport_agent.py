@@ -24,6 +24,13 @@ unloading there like any step, and its first leg goes to the Infeed's dock, its 
 unit released there, its shuttle goes home). Where none stands, the transport agent loads (``load_s``) on
 a unit's first leg and unloads (``unload_s``) on a leg to ``Outfeed`` itself, as before 7 Dec. The table itself is behind a ``TablePort`` (``planar_port.py``): planar's
 library in this process, on its simulated driver or Planar Motor's PMC.
+
+**The line's orders** (``aaspire_mas.gateway``), as a resource agent takes them for its module: the table has
+a PackML state of the agent's (Execute, Stopped, Aborted) and the line's unit mode, published with them on
+``resource/<name>/state``. ``stop module`` (the line stopped, no unit left): Stopped once no leg is under way;
+``abort``: Aborted; ``recover`` (the line's reset): Execute again, in Production only; ``set mode``: the mode,
+while Stopped. Out of Execute or outside Production it quotes Unavailable and refuses every leg. The shuttles
+are not halted by abort yet: legs under way go on (a stop of the PMC's motions to try on the table first).
 """
 from __future__ import annotations
 
@@ -41,6 +48,7 @@ from aaspire_mas.protocols.bookings import (BOOKING, CANCEL, BookingList, Bookin
                                             values_of as booking_values)
 from aaspire_mas.protocols.cnp import Awards, Calls, serve_calls
 from aaspire_mas.protocols.events import RELEASED, Events
+from aaspire_mas.protocols.modules import ABORT, PRODUCTION, RECOVER, SET_MODE, STOP_MODULE, UNIT_MODES
 from aaspire_mas.protocols.planning import timing_of
 from aaspire_mas.protocols.quotes import CANNOT_DO, QUOTE, QUOTING, READY, REQUEST, UNAVAILABLE, Quote
 from aaspire_mas.protocols.travel import TravelLearning
@@ -108,6 +116,8 @@ def _prop(name: str, value) -> dict:
 class TransportAgent(Agent):
     kind = "transport"
     protocols = ((b.BIDDING, b.PROVIDER), (QUOTING, quotes.PROVIDER), (BOOKING, bookings.PROVIDER))
+    controls = Agent.controls + (ABORT, RECOVER, STOP_MODULE, SET_MODE)
+    stop_seconds = 120.0                             # how long a stop waits for the legs under way
 
     def __init__(self, address: str, port: TablePort, stations: dict[str, str], load_s: float = 2.0,
                  unload_s: float = 2.0, period: float = 0.05, threaded: bool = False, previous=None, runtime=None,
@@ -145,6 +155,7 @@ class TransportAgent(Agent):
         self.events = Events(self)
         self.context.update(resource=address)
         self.learning, self.learned = learning, learned
+        self.table_state, self.unit_mode = "Execute", PRODUCTION     # the line's orders (see the description)
         self.last_station: dict[str, str | None] = {}     # unit -> the station its shuttle left (its leg's start)
         self.was_held: set[str] = set()                    # units held up on their leg under way
         if learning is not None and hasattr(port, "factors"):
@@ -174,6 +185,7 @@ class TransportAgent(Agent):
                        f"events/{STATION_BLOCKED}/{self.address}", f"events/{LEG_HELD_UP}/{self.address}")
         await self.runtime.transport.publish(f"transport/{self.address}/travel", json.dumps(self.port.travel()).encode(),
                                              keep=True, history=1)
+        await self.publish_state()
         for unit, (accept, station, step) in self._resume.items():   # the table carries them on meanwhile
             self.spawn(self._answer_when_there(unit, accept, station, step), f"leg of {unit}")
         self._resume = {}
@@ -207,9 +219,9 @@ class TransportAgent(Agent):
         if required_of(message.elements) != TRANSPORTING:          # asked of every resource: not for it
             quote = Quote(CANNOT_DO, self.address, self.address, valid_until=now + QUOTE_SECONDS,
                           reasons=[f"{self.address} offers {TRANSPORTING} only"])
-        elif not in_service:
+        elif (why := self.out_of_production()) or not in_service:
             quote = Quote(UNAVAILABLE, self.address, self.address, valid_until=now + QUOTE_SECONDS,
-                          reasons=["no shuttle in service"])
+                          reasons=[why or "no shuttle in service"])
         else:
             after, _, _ = timing_of(message.elements)
             times = {(t["fromStation"], t["toStation"]): t["seconds"] for t in self.port.travel()}
@@ -246,6 +258,8 @@ class TransportAgent(Agent):
             return None
         if required_of(call.elements) != TRANSPORTING:              # asked of every resource: not for it
             return call.answer(b.REFUSE, _reason(f"{self.address} offers {TRANSPORTING} only"), b.PROVIDER)
+        if why := self.out_of_production():
+            return call.answer(b.REFUSE, _reason(why), b.PROVIDER)
         values = _values(call.elements)
         unit = str(call.context.get("unit") or call.sender)
         to = str(values.get("To") or "")
@@ -271,6 +285,52 @@ class TransportAgent(Agent):
         return call.answer(b.PROPOSAL, [{"modelType": "SubmodelElementCollection", "idShort": "Offer", "value": [
             _prop("Resource", self.address), _prop("Skill", TRANSPORTING), _prop("Shuttle", int(shuttle)),
             _prop("To", to)]}], b.PROVIDER)
+
+    # The line's orders -------------------------------------------------------------------------------
+
+    def out_of_production(self) -> str | None:
+        """Why it takes no leg now (the table not in Execute, the line not in Production); None: it does."""
+        if self.table_state != "Execute":
+            return f"the table is {self.table_state}"
+        if self.unit_mode != PRODUCTION:
+            return f"the line is in {self.unit_mode}"
+        return None
+
+    async def publish_state(self) -> None:
+        state = {"resource": self.address, "kind": self.kind, "available": self.out_of_production() is None,
+                 "module": self.table_state, "mode": self.unit_mode, "shuttles": len(self.port.shuttles),
+                 "out": sorted(self.out), "units": dict(self.units), "time": self.clock.now()}
+        await self.runtime.transport.publish(f"resource/{self.address}/state", json.dumps(state).encode(),
+                                             keep=True, history=1)
+
+    async def control(self, action: str, arguments: dict) -> str | None:
+        if action == STOP_MODULE:
+            for _ in range(int(self.stop_seconds)):
+                if not self.legs:
+                    break
+                await self.clock.sleep(1.0)
+            if self.legs:
+                return f"legs under way after {self.stop_seconds:.0f} s: {', '.join(sorted(self.legs))}"
+            self.table_state = "Stopped"
+        elif action == ABORT:
+            self.table_state = "Aborted"
+        elif action == RECOVER:
+            if self.unit_mode != PRODUCTION:
+                return f"the line is in {self.unit_mode}: the table takes legs again only in Production"
+            self.table_state = "Execute"
+        elif action == SET_MODE:
+            mode = str(arguments.get("mode", ""))
+            if mode not in UNIT_MODES:
+                return f"no unit mode {mode!r}: {', '.join(UNIT_MODES)}"
+            if self.table_state not in ("Stopped", "Aborted"):
+                return f"the table changes mode only while Stopped, not {self.table_state}"
+            self.unit_mode = mode
+        else:
+            return await super().control(action, arguments)
+        self.trace("module", event=action, state=self.table_state, mode=self.unit_mode)
+        await self.publish_state()
+        await self._announce(self.lifecycle)
+        return None
 
     async def _pickup(self) -> float | None:
         """For a unit on no shuttle yet: in how many seconds a shuttle can be on the Infeed's dock for it, the

@@ -144,6 +144,7 @@ class SkillResource(Moduled, Stationed, Agent):
         now = self.clock.now()
         state = {"resource": self.address, "available": self.available, "paused": self.paused,
                  "module": state_name(self.module_state),
+                 "mode": self.unit_mode,
                  "station": list(self.station) if self.station else None,
                  "doing": list(self.doing) if self.doing else None, "time": now,
                  "bookings": [b.__dict__ for b in self.bookings.live(now)]}

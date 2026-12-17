@@ -221,6 +221,7 @@ class ResourceAgent(Moduled, Stationed, Agent):
         now = self.clock.now()
         state = {"resource": self.name, "available": self.available, "busy": self.busy, "time": now,
                  "module": state_name(self.module_state) if self.module_port() else None,
+                 "mode": self.unit_mode,
                  "station": list(self.station) if self.station else None,
                  "holds": sorted(self.holds()), "bookings": [b.__dict__ for b in self.bookings.live(now)]}
         await self.runtime.transport.publish(f"resource/{self.address}/state", json.dumps(state).encode(),

@@ -141,6 +141,9 @@ def test_the_line_stops_its_modules_and_changes_mode_only_while_stopped_and_runs
             assert gateway.state == STOPPED and gateway.commands[-1]["command"] == "stopped"
             assert moduled and all(r.module.state == MODULE_STOPPED for r in moduled.values())
             assert {o["action"] for o in gateway.commands[-1]["orders"]} == {"stop module"}
+            machines = await gateway.machines()
+            assert {m["kind"] for m in machines} == {"resource", "transport"}
+            assert all(m["state"] == "Stopped" and not m["available"] for m in machines), machines
             assert "not_followed" not in gateway.commands[-1]
             assert not [e for e in runtime.tracer.entries if e.get("event") == "ModuleFault"]     # stopped by order
             assert not (await gateway.command("mode", "test", "lunch", mode="Lunch"))["accepted"]
@@ -148,11 +151,14 @@ def test_the_line_stops_its_modules_and_changes_mode_only_while_stopped_and_runs
             assert manual["accepted"] and manual["command"] == "mode Manual" and "not_followed" not in manual
             assert gateway.mode == "Manual" and gateway.view()["commands"]["reset"] is False
             assert all(r.module.mode == 3 and r.unit_mode == "Manual" and not r.module_ok for r in moduled.values())
+            assert all(m["mode"] == "Manual" for m in await gateway.machines())
             assert "only in Production" in (await gateway.command("reset", "test", "BCO done"))["refused"]
             back = await gateway.command("mode", "test", "BCO done", mode="Production")
             assert back["accepted"] and all(r.module.mode == 1 and r.module.state == MODULE_STOPPED for r in moduled.values())
             assert (await gateway.command("reset", "test", "BCO done"))["accepted"] and gateway.state == IDLE
             assert all(r.module.state == MODULE_EXECUTE and r.module_ok for r in moduled.values())
+            assert all(m["state"] == "Execute" and m["mode"] == "Production" and m["available"]
+                       for m in await gateway.machines())
             assert (await gateway.command("start", "test", "production"))["accepted"]
             batch = await order(planned.line, 2, wip=2, steps=planned.steps, settings=planned.settings)
             await asyncio.wait_for(batch.done.wait(), 600)

@@ -28,7 +28,8 @@ and says so. Shuttles are not stopped by abort yet: the transport agent takes no
 
 The line's state is published (kept) on ``line/state`` for the web UI (zenoh-ts), and served over HTTP:
 
-    GET  /line                       the state, the orchestrator, the agents by kind, the last commands
+    GET  /line                       the state, the mode, the orchestrator, the agents by kind, each machine's
+                                     state and mode (a module's agent, the table), the last commands
     POST /line/command               {"command": "hold", "by": "operator", "why": "..."}
                                      {"command": "mode", "mode": "Manual", "by": "operator", "why": "BCO"}
     POST /line/orchestrator          {"orchestrator": "bt", "by": "...", "why": "..."}
@@ -58,7 +59,8 @@ COMMANDS = {  # command: (the states it is taken in, the state it leads to)
 }
 PRODUCTION_ONLY = ("start", "reset")             # refused outside Production
 ORCHESTRATORS = ("mas", "bt")
-PRODUCT, BATCH, RESOURCE = "product", "batch", "resource"
+PRODUCT, BATCH, RESOURCE, TRANSPORT = "product", "batch", "resource", "transport"
+MACHINES = (RESOURCE, TRANSPORT)                  # the agents with a machine of their own: a module, the table
 
 
 class Gateway:
@@ -141,15 +143,15 @@ class Gateway:
                       + await self._orders((PRODUCT,), RESUME, by, why, found))
         elif command == "abort":
             orders = (await self._orders((PRODUCT, BATCH), PAUSE, by, why, found)
-                      + await self._orders((RESOURCE,), ABORT, by, why, found, arguments={"reason": why}))
+                      + await self._orders(MACHINES, ABORT, by, why, found, only_taking=True, arguments={"reason": why}))
         elif command == "reset" and self.state == ABORTED:
-            orders = (await self._orders((RESOURCE,), RECOVER, by, why, found, seconds=self.module_seconds)
+            orders = (await self._orders(MACHINES, RECOVER, by, why, found, only_taking=True, seconds=self.module_seconds)
                       + await self._orders((PRODUCT,), QUARANTINE, by, why, found, only_taking=True)
                       + await self._orders((PRODUCT,), RESUME, by, why, found))
         elif command == "reset":
-            orders = await self._orders((RESOURCE,), RECOVER, by, why, found, seconds=self.module_seconds)
+            orders = await self._orders(MACHINES, RECOVER, by, why, found, only_taking=True, seconds=self.module_seconds)
         elif command == "mode":
-            orders = await self._orders((RESOURCE,), SET_MODE, by, why, found, only_taking=True,
+            orders = await self._orders(MACHINES, SET_MODE, by, why, found, only_taking=True,
                                         arguments={"mode": mode}, seconds=self.module_seconds)
             self.mode = mode                         # the modules that followed are in it; the others said why not
             command = f"mode {mode}"
@@ -177,7 +179,7 @@ class Gateway:
             found = await self.interfaces()
             if not (await self.agents(found)).get(PRODUCT):
                 why = "the line stopped: no unit left on it"
-                orders = await self._orders((RESOURCE,), STOP_MODULE, by, why, found, only_taking=True,
+                orders = await self._orders(MACHINES, STOP_MODULE, by, why, found, only_taking=True,
                                             seconds=self.module_seconds)
                 if self.state != STOPPING:                # aborted meanwhile
                     return
@@ -206,6 +208,23 @@ class Gateway:
 
     # Views ------------------------------------------------------------------------------------------------
 
+    async def machines(self) -> list[dict]:
+        """What the line's machines show (``resource/*/state``: a module's agent, the table's): each agent's
+        machine state and unit mode, whether it takes work, by agent; the states coming up as the commands
+        go down."""
+        found = []
+        for sample in await self.transport.latest("resource/*/state"):
+            try:
+                state = json.loads(sample.payload)
+            except ValueError:
+                continue
+            machine, mode = state.get("module"), state.get("mode")
+            # It takes work: not taken out, its machine in Execute (none: always), the line's mode Production.
+            working = state.get("available") is not False and machine in (None, "Execute") and mode in (None, PRODUCTION)
+            found.append({"agent": str(sample.key).rsplit("/", 2)[-2], "kind": state.get("kind", RESOURCE),
+                          "state": machine, "mode": mode, "available": working})
+        return sorted(found, key=lambda m: m["agent"])
+
     def view(self) -> dict:
         return {"state": self.state, "mode": self.mode, "since": self.since, "orchestrator": self.orchestrator,
                 "commands": {c: self.state in taken and (c not in PRODUCTION_ONLY or self.mode == PRODUCTION)
@@ -220,7 +239,7 @@ class Gateway:
         from aiohttp import web
 
         async def line(request):
-            return web.json_response({**self.view(), "agents": await self.agents()})
+            return web.json_response({**self.view(), "agents": await self.agents(), "machines": await self.machines()})
 
         async def body(request) -> dict:
             try:
