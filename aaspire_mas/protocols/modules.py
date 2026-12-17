@@ -31,6 +31,7 @@ through the AAS server and the DMP, or simulated (``SimulatedModule``).
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import AsyncIterator, Protocol
 
 from ..agent import Cyclic, NotReady
@@ -50,6 +51,22 @@ SET_MODE = "set mode"                                        # the line's unit m
 # PackML unit modes, as the modules number them (modlink.codes.UnitMode).
 PRODUCTION, MAINTENANCE, MANUAL = "Production", "Maintenance", "Manual"
 UNIT_MODES = {PRODUCTION: 1, MAINTENANCE: 2, MANUAL: 3}
+
+
+LINE_HALTED = ("Stopped", "Aborted")                         # the line's states in which no module is brought up
+
+
+async def kept_line(agent) -> dict:
+    """The line's state and unit mode as the gateway keeps them (``line/state``): what an agent started
+    (again) while the line is stopped or outside Production follows; empty without a gateway."""
+    transport = getattr(getattr(agent, "runtime", None), "transport", None)
+    if transport is None or not hasattr(transport, "latest"):
+        return {}
+    try:
+        kept = await transport.latest("line/state")
+        return json.loads(kept[0].payload) if kept else {}
+    except (ValueError, OSError, RuntimeError):
+        return {}
 
 
 def name(state: int | None) -> str:
@@ -123,14 +140,17 @@ class SimulatedModule:
                 await clock.sleep(self.seconds)
                 self._set(ABORTED, "did not start (simulated)")
                 raise ModuleError("Start ended in Aborted (simulated)", ABORTED)
-            for _ in range(4):
+            for turn in range(4):
                 if self.state == EXECUTE:
                     return EXECUTE
                 step = {ABORTED: (CLEARING, STOPPED), STOPPED: (RESETTING, IDLE), IDLE: (STARTING, EXECUTE)}.get(self.state)
-                if step is None:
+                if step is None or (turn > 0 and self.state == ABORTED):     # an abort meanwhile: not cleared
                     raise ModuleError(f"the module is {name(self.state)}", self.state)
                 for state in step:
+                    before = self.state
                     await clock.sleep(self.seconds)
+                    if self.state != before:                                   # aborted meanwhile
+                        raise ModuleError(f"the module is {name(self.state)}", self.state)
                     self._set(state)
             raise ModuleError("the module did not reach Execute", self.state)
         finally:
@@ -145,7 +165,10 @@ class SimulatedModule:
             raise ModuleError(f"occupied by {self.occupied_by}", self.state)
         step = {EXECUTE: (STOPPING, STOPPED), IDLE: (STOPPING, STOPPED), ABORTED: (CLEARING, STOPPED)}.get(self.state, ())
         for state in step:
+            before = self.state
             await current().sleep(self.seconds)
+            if self.state != before:                                           # aborted meanwhile: not cleared
+                raise ModuleError(f"the module is {name(self.state)}", self.state)
             self._set(state)
         if self.state != STOPPED:
             raise ModuleError(f"the module is {name(self.state)}", self.state)
@@ -178,6 +201,7 @@ class Moduled:
     unit_mode: str = PRODUCTION                       # the line's unit mode, as the last ``set mode`` gave it
     _bringing_up = False
     _stopped_by_order = False                          # Stopping, Stopped: the agent's order, not a fault
+    _aborts = 0                                        # aborts ordered so far: one wins over what runs meanwhile
 
     def module_port(self) -> ModulePort | None:                     # pragma: no cover (overridden)
         return None
@@ -199,13 +223,49 @@ class Moduled:
             return "it has no module"
         if not hasattr(port, "abort"):
             return f"its module ({type(port).__name__}) cannot be aborted from here"
+        self._aborts += 1
         self.trace("module", event="abort ordered", why=why or None)
         return await port.abort(why)
 
+    async def _abort_wins(self, port, aborts: int, what: str) -> str | None:
+        """An abort ordered while ``what`` ran (``aborts``: the count before it) wins: the module aborted
+        again, as a bring-up or a stop under way may have cleared or moved it meanwhile; why, or None."""
+        if self._aborts == aborts:
+            return None
+        if hasattr(port, "abort"):
+            await port.abort(f"aborted while {what}")
+        self.trace("module", event="aborted meanwhile", what=what)
+        return f"the line aborted while {what}: the module aborted again"
+
+    @property
+    def taken_out(self) -> bool:
+        """Taken out of the line by a person's order (``take out``): the operator's, not the line's."""
+        return getattr(self, "available", True) is False and self.module_port() is not None
+
     async def start_module(self) -> None:
-        """The start-up procedure's step: the module brought to Execute, or ModuleFault and NotReady."""
+        """The start-up procedure's step: the module brought to Execute, or ModuleFault and NotReady. Not while
+        the line is Stopped or Aborted (its reset brings it up), nor outside Production: then it is put in
+        the line's mode and released, as the line's ``set mode`` does (an agent restarted meanwhile)."""
         port = self.module_port()
         if port is None:
+            return
+        line = await kept_line(self)
+        mode = line.get("mode")
+        if mode in UNIT_MODES and mode != PRODUCTION:
+            self.unit_mode, self._stopped_by_order = mode, True
+            if hasattr(port, "set_mode"):
+                try:
+                    self.module_state = await asyncio.wait_for(
+                        port.set_mode(self.module_session("mode"), UNIT_MODES[mode], self.start_seconds), self.start_seconds)
+                except (ModuleError, asyncio.TimeoutError, OSError) as e:
+                    self.trace("module", event="not put in the line's mode", mode=mode, why=str(e) or "in time")
+            if hasattr(port, "let_go"):
+                await port.let_go()
+            self.trace("module", event="the line's mode at start", mode=mode)
+            return
+        if line.get("state") in LINE_HALTED:
+            self._stopped_by_order = True                 # the line's, not a fault: its reset brings it up
+            self.trace("module", event="not brought up: the line is " + line["state"])
             return
         try:
             await self._bring_up(port, "starting")
@@ -214,9 +274,12 @@ class Moduled:
 
     async def _bring_up(self, port: ModulePort, when: str) -> None:
         self._bringing_up = True
-        before = self.module_state
+        before, aborts = self.module_state, self._aborts
         try:
             state = await asyncio.wait_for(port.bring_up(self.module_session(when), self.start_seconds), self.start_seconds)
+            aborted = await self._abort_wins(port, aborts, f"{when} its module")
+            if aborted:
+                raise ModuleError(aborted, ABORTED)
         except (ModuleError, asyncio.TimeoutError, OSError) as e:
             state = getattr(e, "state", None)
             why = str(e) or f"it did not reach Execute in {self.start_seconds:.0f} s"
@@ -267,17 +330,24 @@ class Moduled:
     async def stop_module(self) -> str | None:
         """The line's order: the module to Stopped (its Stopping procedure runs); None, or why not."""
         port = self.module_port()
-        if port is None:
-            return None                                   # nothing to stop
+        if port is None or self.taken_out:
+            return None                                   # nothing to stop; taken out: the operator's
         if not hasattr(port, "stop"):
             return f"its module ({type(port).__name__}) cannot be stopped from here"
-        self._stopped_by_order = True
+        if self.module_state in (ABORTING, ABORTED):
+            # A fault (or an abort) is cleared by a person's reset, not by the line's stop.
+            return f"its module is {name(self.module_state)}: a fault, cleared only by a person's reset"
+        self._stopped_by_order, aborts = True, self._aborts
         try:
             state = await asyncio.wait_for(port.stop(self.module_session("stopping"), self.start_seconds),
                                            self.start_seconds)
         except (ModuleError, asyncio.TimeoutError, OSError) as e:
             self._stopped_by_order = False
             return f"its module did not reach Stopped: {e or 'in time'}"
+        aborted = await self._abort_wins(port, aborts, "stopping its module")
+        if aborted:
+            self._stopped_by_order = False
+            return aborted
         self.trace("module", event="stopped by order")
         await self.module_changed(state, "stopped by the line")
         return None
@@ -292,12 +362,17 @@ class Moduled:
             return f"its module ({type(port).__name__}) takes no unit mode from here"
         before = self.unit_mode
         if port is not None:
-            self._stopped_by_order = True
+            self._stopped_by_order, aborts = True, self._aborts
             try:
                 state = await asyncio.wait_for(port.set_mode(self.module_session("mode"), UNIT_MODES[mode],
                                                              self.start_seconds), self.start_seconds)
             except (ModuleError, asyncio.TimeoutError, OSError) as e:
+                self._stopped_by_order = False
                 return f"its module was not put in {mode}: {e or 'in time'}"
+            aborted = await self._abort_wins(port, aborts, f"putting its module in {mode}")
+            if aborted:
+                self._stopped_by_order = False
+                return aborted
             self.module_state = state
         self.unit_mode = mode
         self.trace("module", event="unit mode", mode=mode, before=before)

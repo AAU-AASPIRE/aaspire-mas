@@ -48,7 +48,8 @@ from aaspire_mas.protocols.bookings import (BOOKING, CANCEL, BookingList, Bookin
                                             values_of as booking_values)
 from aaspire_mas.protocols.cnp import Awards, Calls, serve_calls
 from aaspire_mas.protocols.events import RELEASED, Events
-from aaspire_mas.protocols.modules import ABORT, PRODUCTION, RECOVER, SET_MODE, STOP_MODULE, UNIT_MODES
+from aaspire_mas.protocols.modules import (ABORT, LINE_HALTED, PRODUCTION, RECOVER, SET_MODE, STOP_MODULE, UNIT_MODES,
+                                           kept_line)
 from aaspire_mas.protocols.planning import timing_of
 from aaspire_mas.protocols.quotes import CANNOT_DO, QUOTE, QUOTING, READY, REQUEST, UNAVAILABLE, Quote
 from aaspire_mas.protocols.travel import TravelLearning
@@ -156,6 +157,9 @@ class TransportAgent(Agent):
         self.context.update(resource=address)
         self.learning, self.learned = learning, learned
         self.table_state, self.unit_mode = "Execute", PRODUCTION     # the line's orders (see the description)
+        if previous is not None:                                      # restarted: as the line had left it
+            self.table_state = getattr(previous, "table_state", self.table_state)
+            self.unit_mode = getattr(previous, "unit_mode", self.unit_mode)
         self.last_station: dict[str, str | None] = {}     # unit -> the station its shuttle left (its leg's start)
         self.was_held: set[str] = set()                    # units held up on their leg under way
         if learning is not None and hasattr(port, "factors"):
@@ -185,6 +189,11 @@ class TransportAgent(Agent):
                        f"events/{STATION_BLOCKED}/{self.address}", f"events/{LEG_HELD_UP}/{self.address}")
         await self.runtime.transport.publish(f"transport/{self.address}/travel", json.dumps(self.port.travel()).encode(),
                                              keep=True, history=1)
+        line = await kept_line(self)                      # started while the line is stopped or not in Production
+        if line.get("mode") in UNIT_MODES:
+            self.unit_mode = line["mode"]
+        if line.get("state") in LINE_HALTED:
+            self.table_state = line["state"]
         await self.publish_state()
         for unit, (accept, station, step) in self._resume.items():   # the table carries them on meanwhile
             self.spawn(self._answer_when_there(unit, accept, station, step), f"leg of {unit}")
@@ -311,6 +320,8 @@ class TransportAgent(Agent):
                 await self.clock.sleep(1.0)
             if self.legs:
                 return f"legs under way after {self.stop_seconds:.0f} s: {', '.join(sorted(self.legs))}"
+            if self.table_state == "Aborted":                 # aborted while the legs ended: Aborted it stays
+                return "the line aborted while the table was stopped"
             self.table_state = "Stopped"
         elif action == ABORT:
             self.table_state = "Aborted"

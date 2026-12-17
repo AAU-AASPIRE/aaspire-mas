@@ -207,3 +207,118 @@ def test_a_machine_that_does_not_stop_aborts_the_line_and_the_mode_is_changed_fr
             assert all(r.module.state == MODULE_EXECUTE for r in moduled.values())
             assert all(m["state"] == "Execute" for m in await gateway.machines())
     run(main(), SimClock())
+
+
+# Commands that meet (the review of 17 Dec): an abort always wins; a machine is not stopped, cleared or
+# brought up behind it; an agent started meanwhile follows the line.
+
+async def one_station(seconds: float = 2.0, state=None):
+    from aaspire_mas.baby import Skill, SkillResource
+    from aaspire_mas.protocols.modules import EXECUTE as MODULE_EXECUTE, SimulatedModule
+    module = SimulatedModule(state=MODULE_EXECUTE if state is None else state, seconds=seconds)
+    station = SkillResource("filler", [Skill("Fill", 4.0)], module=module)
+    await station.start()
+    return module, station
+
+
+async def until(clock, test, seconds: int = 120):
+    for _ in range(seconds):
+        if test():
+            return True
+        await clock.sleep(1)
+    return test()
+
+
+def test_an_abort_during_a_reset_or_a_stop_wins():
+    from aaspire_mas.protocols.modules import ABORTED as MODULE_ABORTED
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            clock = runtime.clock
+            module, station = await one_station()
+            gateway = Gateway(runtime.transport, state=IDLE)
+            # During a reset (its recover under way): Aborted, the module not brought up behind it.
+            assert (await gateway.command("stop", "t", "x"))["accepted"]
+            assert await until(clock, lambda: gateway.state == STOPPED)
+            reset = asyncio.ensure_future(gateway.command("reset", "t", "cleared"))
+            await clock.sleep(1)
+            assert gateway.state == "Resetting"
+            assert (await gateway.command("abort", "t", "a person in the cell"))["accepted"]
+            answer = await reset
+            assert not answer["accepted"] and "aborted" in answer["refused"]
+            await clock.sleep(10)
+            assert gateway.state == ABORTED and module.state == MODULE_ABORTED and not station.module_ok
+            # During the stop (the module's Stopping under way): Aborted, never Stopped after it.
+            assert (await gateway.command("reset", "t", "clear"))["accepted"] and gateway.state == IDLE
+            assert (await gateway.command("stop", "t", "x"))["accepted"]
+            since = len(gateway.commands)
+            await clock.sleep(2.5)
+            assert (await gateway.command("abort", "t", "a person in the cell"))["accepted"]
+            await clock.sleep(20)
+            assert gateway.state == ABORTED and module.state == MODULE_ABORTED
+            assert "stopped" not in [c["command"] for c in gateway.commands[since:]]
+            # Abort is taken in Aborted too (a machine aborted once more).
+            assert gateway.view()["commands"]["abort"] and (await gateway.command("abort", "t", "again"))["accepted"]
+    run(main(), SimClock())
+
+
+def test_a_command_waits_for_the_one_under_way_and_a_fault_is_not_cleared_by_the_stop():
+    from aaspire_mas.protocols.modules import ABORTED as MODULE_ABORTED
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            clock = runtime.clock
+            module, station = await one_station()
+            gateway = Gateway(runtime.transport, state=IDLE)
+            assert (await gateway.command("stop", "t", "x"))["accepted"]
+            assert await until(clock, lambda: gateway.state == STOPPED)
+            mode = asyncio.ensure_future(gateway.command("mode", "t", "BCO", mode="Manual"))
+            await clock.sleep(0.5)
+            reset = await gateway.command("reset", "t", "too early")      # waits for the mode, then refused
+            assert (await mode)["accepted"] and not reset["accepted"] and "only in Production" in reset["refused"]
+            assert gateway.state == STOPPED and station.unit_mode == "Manual"
+            assert (await gateway.command("mode", "t", "done", mode="Production"))["accepted"]
+            assert (await gateway.command("reset", "t", "done"))["accepted"] and gateway.state == IDLE
+            # A module that faulted before the line stops: the stop does not clear it, the line aborts.
+            module.fault(MODULE_ABORTED, "a vial broke")
+            await clock.sleep(1)
+            assert (await gateway.command("stop", "t", "end of the shift"))["accepted"]
+            assert await until(clock, lambda: gateway.state != STOPPING)
+            assert gateway.state == ABORTED and module.state == MODULE_ABORTED
+            assert "filler" in gateway.commands[-1]["why"] and "a fault" in gateway.commands[-1]["why"]
+    run(main(), SimClock())
+
+
+def test_a_module_taken_out_is_left_to_its_operator_by_the_stop():
+    from aaspire_mas.governance import order
+    from aaspire_mas.protocols.modules import EXECUTE as MODULE_EXECUTE
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            clock = runtime.clock
+            module, station = await one_station()
+            assert (await order(runtime.transport, "filler", "take out", "t", "the operator's", 3.0))["accepted"]
+            gateway = Gateway(runtime.transport, state=IDLE)
+            assert (await gateway.command("stop", "t", "x"))["accepted"]
+            assert await until(clock, lambda: gateway.state != STOPPING)
+            assert gateway.state == STOPPED and module.state == MODULE_EXECUTE
+            assert [m["taken_out"] for m in await gateway.machines()] == [True]
+    run(main(), SimClock())
+
+
+def test_an_agent_and_the_gateway_started_again_follow_the_line_as_it_was_left():
+    from aaspire_mas.protocols.modules import STOPPED as MODULE_STOPPED
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            clock = runtime.clock
+            gateway = Gateway(runtime.transport, state=IDLE)
+            assert (await gateway.command("stop", "t", "x"))["accepted"]
+            assert await until(clock, lambda: gateway.state == STOPPED)
+            assert (await gateway.command("mode", "t", "refilling", mode="Maintenance"))["accepted"]
+            module, station = await one_station(seconds=0.2)               # started now: Maintenance
+            assert station.unit_mode == "Maintenance" and module.mode == 2 and module.state == MODULE_STOPPED
+            again = Gateway(runtime.transport)                              # Execute by default ...
+            await again.resume()                                            # ... but the line was left Stopped
+            assert (again.state, again.mode) == (STOPPED, "Maintenance")
+    run(main(), SimClock())
