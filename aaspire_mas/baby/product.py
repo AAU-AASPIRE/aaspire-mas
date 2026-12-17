@@ -272,7 +272,7 @@ class RecipeProduct(Agent):
 
     async def go(self) -> None:
         clock, settings = self.clock, self.settings
-        plans, since = 0, clock.monotonic()
+        plans, again, since = 0, 0, clock.monotonic()     # again: plans that got nowhere (not the waits)
         while not self.graph.finished and not self.quarantined:
             await self.unpaused()
             self._replan.clear()
@@ -297,12 +297,14 @@ class RecipeProduct(Agent):
                 if why := (await self.planner.due(head.task.id, self.priority)
                            or await self.planner.due(leg_of(head.task.id), self.priority)):
                     self.trace("plan", event="again", why=why)
-                    if self._given_up(plans, head, why):
+                    again += 1
+                    if self._given_up(again, head, why):
                         return
                     continue
                 if not await self.carry(head.agent, head) or self.paused or self.quarantined:
                     self.trace("plan", event="again", why=self.replan_why or ("paused" if self.paused else "quarantine"))
-                    if not (self.paused or self.quarantined) and self._given_up(plans, head, self.replan_why):
+                    again += 0 if self.paused or self.quarantined else 1
+                    if not (self.paused or self.quarantined) and self._given_up(again, head, self.replan_why):
                         return
                     continue
             else:
@@ -311,17 +313,19 @@ class RecipeProduct(Agent):
                     continue
                 if why := await self.planner.due(head.task.id, self.priority):
                     self.trace("plan", event="again", why=why)
-                    if self._given_up(plans, head, why):
+                    again += 1
+                    if self._given_up(again, head, why):
                         return
                     continue
                 await self.move(head.agent, head.station)
             done = await self.step(head)
             if done is None:                               # refused: planned again
-                if self._given_up(plans, head, "refused"):
+                again += 1
+                if self._given_up(again, head, "refused"):
                     return
                 continue
             self.history.append(done)
-            plans, since = 0, clock.monotonic()
+            plans, again, since = 0, 0, clock.monotonic()
             if done.outcome == "done":
                 self.graph.complete(head.task.id)
                 self.planner.done(head.task.id)
@@ -339,12 +343,12 @@ class RecipeProduct(Agent):
                 if len(left_out) > settings.retries:
                     return
 
-    def _given_up(self, plans: int, head: Slot, why: str) -> bool:
-        """Planned more than ``replans`` times for one step (refused, given way, not carried): given up, as
-        it would otherwise plan for ever."""
-        if plans <= self.settings.replans:
+    def _given_up(self, again: int, head: Slot, why: str) -> bool:
+        """Planned again more than ``replans`` times for one step (refused, given way, not carried; not the
+        rounds it waited for a station): given up, as it would otherwise plan for ever."""
+        if again <= self.settings.replans:
             return False
-        self.history.append(Done(head.task.id, "nobody", head.agent, detail=f"planned {plans} times (last: {why})"))
+        self.history.append(Done(head.task.id, "nobody", head.agent, detail=f"planned again {again} times (last: {why})"))
         return True
 
     async def _wait(self, until: float) -> bool:

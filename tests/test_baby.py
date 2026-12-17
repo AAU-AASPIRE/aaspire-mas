@@ -170,7 +170,7 @@ def test_a_unit_that_always_has_to_give_way_gives_up_after_its_replans():
     unit = run(main(), SimClock())
     assert not unit.complete
     assert [(d.step, d.outcome, d.resource, d.detail) for d in unit.history] == [
-        ("fill", "nobody", "filler", "planned 4 times (last: above (above) booked filler over fill)")]
+        ("fill", "nobody", "filler", "planned again 4 times (last: above (above) booked filler over fill)")]
 
 
 def test_orders_are_journaled_and_a_station_taken_out_is_not_used():

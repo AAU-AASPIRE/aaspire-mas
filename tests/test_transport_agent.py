@@ -216,14 +216,16 @@ def test_a_unit_carried_to_a_waiting_place_plans_on_from_where_its_shuttle_waits
             capper = planned.line.resources["capper"]
             assert await capper.control(SET_STOCK, {"stock": "Caps", "capacity": 1, "low": 0}) is None
             batch = await order(planned.line, 3, wip=3, steps=planned.steps, settings=planned.settings)
-            await runtime.clock.sleep(150.0)
-            assert await capper.control(REFILL, {"stock": "Caps"}) is None
+            for _ in range(2):                                   # one cap at a time, for the two after the first
+                await runtime.clock.sleep(60.0)
+                assert await capper.control(REFILL, {"stock": "Caps"}) is None
             await asyncio.wait_for(batch.done.wait(), 1200.0)
             stations = {tuple(map(float, r.station)) for r in planned.line.resources.values() if r.station}
-            return runtime.tracer, stations
-    tracer, stations = run(main(), SimClock())
+            return runtime.tracer, stations, batch
+    tracer, stations, batch = run(main(), SimClock())
     waited = [e for e in tracer.where(kind="transport", event="carried") if e.get("to") == "wait"]
     assert waited and all(e["at"] is not None and tuple(e["at"]) not in stations for e in waited)
+    assert all(u.complete for u in batch.units)          # (the rounds waiting for caps are no re-plans)
 
 
 def test_the_transport_agent_restarted_after_a_crash_carries_on_with_what_it_carried():
