@@ -86,6 +86,14 @@ def test_a_quote_tells_the_start_for_a_later_arrival_from_its_busy_windows():
     assert Quote("Ready", earliest=100.0, duration=8.0).start(105.0) == 105.0       # no windows: the arrival
 
 
+def test_a_busy_quote_without_a_skill_is_not_one_to_plan_with():
+    """A resource still planning the skill answers Busy with no skill and no timing: planned with, it would
+    finish at t = 0 and beat every real quote."""
+    from aaspire_mas.protocols.quotes import Quote
+    assert not Quote("Busy", "filler", "filler", reasons=["planning a skill"]).doable
+    assert Quote("Busy", "filler", "filler", "Dispensing", earliest=100.0, duration=8.0).doable
+
+
 def test_a_changeover_keeps_bookings_apart_and_two_closer_than_it_overlap():
     """A station needs time between two units (live, 7 Dec: one shuttle off its dock, the next on it, 1.8 to
     4.6 s): its bookings block that long on either side, so a quote's start leaves it, and two bookings

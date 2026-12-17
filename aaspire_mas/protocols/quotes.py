@@ -53,7 +53,9 @@ class Quote:
 
     @property
     def doable(self) -> bool:
-        return self.kind in DOABLE
+        """It can be planned with: a doable kind and a skill to do it with. A resource busy planning a skill
+        quotes Busy with no skill and no timing yet: not a quote to plan with (it would finish at t = 0)."""
+        return self.kind in DOABLE and bool(self.skill)
 
     @property
     def finish(self) -> float:
