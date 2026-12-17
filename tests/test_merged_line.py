@@ -189,3 +189,52 @@ def test_the_aas_lines_vials_ride_the_table_s_shuttles_from_station_to_station(l
         assert vial.shuttle in transport.port.shuttles
     assert transport.port.driver.collisions == []
     assert len({v.shuttle for v in vials}) == 3                                           # each on a shuttle
+
+
+class Server:
+    """The AAS server, in memory: shells and their environments."""
+
+    def __init__(self, envs: list[dict]):
+        self.envs = {e["assetAdministrationShells"][0]["id"]: e for e in envs}
+        self.url = "http://aas.invalid"
+
+    def shells(self) -> list[dict]:
+        return [e["assetAdministrationShells"][0] for e in self.envs.values()]
+
+    def environment(self, shell) -> dict:
+        return self.envs[shell["id"] if isinstance(shell, dict) else shell]
+
+
+def test_the_manager_puts_the_modules_on_the_table_without_an_agent_per_shuttle_and_the_units_plan(line):
+    pytest.importorskip("aaspire_mas.baby.planar_port", reason="planar-controller is not beside aaspire-mas",
+                        exc_type=ImportError)
+    from aaspire_mas.line.manager import Manager
+    from aaspire_mas.line.planned import PlannedProduct
+    from aaspire_mas.supervisor import Supervisor
+    modules, _ = line
+    shuttles = example_line.shuttles()
+    envs = [*modules.values(), *shuttles.values(), example_line.table(), VIAL, PROCESS]
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            supervisor = Supervisor()
+            await supervisor.start()
+            manager = Manager("http://aas.invalid", executor="simulated", reconfigure=False, supervisor=supervisor,
+                              table="lab", at={name.lower(): station for name, station in AT.items()})
+            manager.server = Server(envs)
+            manager.executor_for = lambda env: SimulatedExecutor(1.0, results=GOOD)
+            await manager.start()
+            try:
+                await manager.place("Vial2mLAAS", 3)
+                await asyncio.wait_for(manager.batches[0].done.wait(), 3600)
+                await asyncio.sleep(0.5)
+                return manager, sorted(manager.resources()), list(manager.orders), manager.transport
+            finally:
+                await manager.stop()
+    manager, resources, units, transport = run(main(), SimClock())
+    assert resources == sorted(name.lower() for name in modules)                 # no agent for a shuttle, nor the table
+    assert transport.stations == {name.lower(): station for name, station in AT.items()}
+    assert transport.aas_id == example_line.table()["assetAdministrationShells"][0]["id"]    # it speaks as the table
+    assert len(units) == 3 and all(isinstance(u, PlannedProduct) for u in units)
+    assert all(u.complete and [d.step for d in u.history] == STEPS for u in units), \
+        [[(d.step, d.outcome, d.detail) for d in u.history] for u in units]

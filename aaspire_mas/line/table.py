@@ -19,6 +19,7 @@ import math
 from aaspire_mas.protocols.planning import CLOSED, FILLED_OPEN, OPEN
 from aaspire_mas.protocols.travel import MANHATTAN, TravelModel
 
+TRANSPORT = "transport"           # the transport agent's name
 TOLERANCE = 60.0                  # mm between a module's point and its station's dock
 # A unit's product state after a step, by the step's capability (the priority ranks a filled open vial first)
 STATES = {"Filling": FILLED_OPEN, "Dispensing": FILLED_OPEN, "Stoppering": CLOSED, "Capping": CLOSED}

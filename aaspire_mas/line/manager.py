@@ -66,9 +66,17 @@ def digest(env: dict) -> str:
 class Manager:
     def __init__(self, server: str, executor: str = "opcua", every: float = 5.0, reconfigure: bool = True,
                  mqtt: str | None = None, http: int | None = None, runtime: Runtime | None = None,
-                 supervisor: Supervisor | None = None, stocks: dict[str, dict[str, Stock]] | None = None):
-        """``stocks``: what each module's skills use up or fill, by its AAS's idShort (``--stock``)."""
+                 supervisor: Supervisor | None = None, stocks: dict[str, dict[str, Stock]] | None = None,
+                 table: str | None = None, shuttles: int = 3, driver=None, at: dict[str, str] | None = None,
+                 threaded: bool = False):
+        """``stocks``: what each module's skills use up or fill, by its AAS's idShort (``--stock``). ``table``: the
+        planar table's route layout (planar-controller's): one transport agent carries the units on its shuttles
+        (``driver``: the PMC, connected; else planar's simulated table with ``shuttles``), the modules at the
+        stations their points are nearest (``at``: by agent, given), and the units plan (``PlannedProduct``)."""
         self.server, self.runtime, self.supervisor = AasServer(server), runtime, supervisor
+        self.table, self.shuttle_count, self.driver, self.at, self.threaded = table, shuttles, driver, dict(at or {}), threaded
+        self.transport = None                             # the table's transport agent
+        self.table_id = ""                                # the table's AAS ID, which it speaks as
         self.stocks = stocks or {}
         self.executor_for = executor_kind(executor, server)
         self.simulated = executor == "simulated"          # then a reconfiguration is simulated too
@@ -102,6 +110,8 @@ class Manager:
             await self.supervisor.start()
         self._poke = asyncio.Event()
         await self.sync()
+        if self.table:
+            await self._start_table()
         self.taker = await self.supervisor.supervise(Child(self.address(ORDERS), lambda previous: OrderAgent(
             self.address(ORDERS), self.place, runtime=self.runtime)))
         if self.mqtt:
@@ -130,7 +140,8 @@ class Manager:
         async def get(request):
             return web.json_response([{"agent": a.address, "unit": a.unit, "product": a.name, "finished": a.finished.is_set(),
                                        "done": a.done, "steps": [{"step": d.step, "outcome": d.outcome, "resource": d.resource,
-                                                                  "skill": d.skill, "seconds": round(d.seconds, 2),
+                                                                  "skill": getattr(d, "skill", None),
+                                                                  "seconds": round(seconds(d), 2),
                                                                   "detail": d.detail, "results": d.results}
                                                                  for d in a.history]} for a in self.orders])
 
@@ -198,7 +209,9 @@ class Manager:
             present.add(shell["id"])
             env = await asyncio.to_thread(self.server.environment, shell)
             placed.append(env)
-            if not is_module(env):
+            if self.table and is_table(env):
+                self.table_id = shell["id"]               # the transport agent speaks as the table
+            if not is_module(env) or (self.table and (carries(env) or is_table(env))):   # the transport agent's
                 continue
             found = digest(env)
             if self.seen.get(shell["id"]) == found:
@@ -229,9 +242,54 @@ class Manager:
                 self.agents[shell_id] = agent = child.agent
             if await agent.relocate(station(placed, agent.name)):   # where a shuttle hands it the product
                 changed.append(f"{agent.address} at {agent.station}")
+        if self.transport is not None:
+            self._place_on_table()
         for line in changed:
             print(f"agent manager: {line}", flush=True)
         return changed
+
+    # The planar table ---------------------------------------------------------------------------------------
+
+    async def _start_table(self) -> None:
+        """The table's transport agent, the modules at their stations."""
+        from .table import TRANSPORT, transport_agent
+        stations = self._stations()
+        def make(previous):
+            agent = transport_agent(TRANSPORT, self.table, stations, driver=self.driver, shuttles=self.shuttle_count,
+                                    previous=previous, threaded=self.threaded)
+            agent.aas_id = self.table_id
+            return agent
+        self.transport = await self.supervisor.supervise(Child(TRANSPORT, make, restart=PERMANENT))
+        print(f"agent manager: the table {self.table}: {TRANSPORT} carries for "
+              f"{', '.join(f'{a} at {s}' for a, s in sorted(stations.items())) or 'no module'}", flush=True)
+
+    def _stations(self) -> dict[str, str]:
+        from .table import route, stations_by_pose
+        return stations_by_pose(route(self.table), {a.address: a.station for a in self.agents.values()}, self.at)
+
+    def _place_on_table(self) -> None:
+        """Modules come and move: the transport agent told where each stands now (a station once taken stays the
+        agent's while the agent runs)."""
+        child = self.supervisor.children.get(self.transport.address)
+        if child is not None and child.agent is not None:
+            self.transport = child.agent
+        found = self._stations()
+        if found != self.transport.stations:
+            self.transport.stations = found
+            self.transport.agents = {s: a for a, s in found.items()}
+            print(f"agent manager: on the table: {', '.join(f'{a} at {s}' for a, s in sorted(found.items()))}", flush=True)
+
+    def _planned(self, env: dict, process: dict | None, report_to: tuple[str, str] | None):
+        """How the batch makes its units on the table (``PlannedProduct``)."""
+        from .planned import PlannedProduct
+        from .table import TRANSPORT, settings
+        shell = env["assetAdministrationShells"][0]
+        given = settings(self.table, TRANSPORT, product_id=shell["id"])
+
+        def make(n: int, name: str, previous):
+            return PlannedProduct(name, env, given, process=process, count=n, report_to=report_to, previous=previous,
+                                  runtime=self.runtime)
+        return make
 
     def _resource(self, name: str, env: dict):
         """How the supervisor makes (and remakes) the resource agent of a module."""
@@ -251,9 +309,15 @@ class Manager:
 
     def carriers(self, otherwise: int):
         """The line's WIP limit, read at each admission: the shuttles that can carry now (offering
-        Transporting, available, not paused, their module in Execute and Production); ``otherwise`` on a
-        line with no shuttle at all."""
+        Transporting, available, not paused, their module in Execute and Production; on the table, its
+        shuttles in service while it is in Execute); ``otherwise`` on a line with no shuttle at all."""
         def count() -> int:
+            if self.transport is not None:
+                child = self.supervisor.children.get(self.transport.address)
+                table = child.agent if child is not None and child.agent is not None else self.transport
+                if table.table_state != "Execute":
+                    return 0
+                return sum(s not in table.out for s in table.port.shuttles)
             found = [a for a in self.agents.values() if any("/Transporting/" in k for k in a.keys)]
             if not found:
                 return otherwise
@@ -271,7 +335,7 @@ class Manager:
             raise ValueError("an order is of at least one product")
         shells = await asyncio.to_thread(self.server.shells)
         shell = next((s for s in shells if product in (s["idShort"], s["id"])
-                      and _type(s).endswith(PRODUCT_TYPE)), None)
+                      and is_product(s)), None)
         if shell is None:
             raise KeyError(f"the AAS server holds no product {product}")
         env = await asyncio.to_thread(self.server.environment, shell)
@@ -283,6 +347,7 @@ class Manager:
         batch = await self.supervisor.supervise(Child(name, lambda previous: BatchAgent(
             name, env, quantity, self.supervisor, names, wip=self.carriers(quantity), report_to=report_to,
             product_options={"process": process} if process is not None else None,
+            make_unit=self._planned(env, process, report_to) if self.table else None,
             runtime=self.runtime), restart=TEMPORARY))
         self.batches.append(batch)
         asyncio.get_running_loop().create_task(self._follow(batch))
@@ -328,6 +393,29 @@ class Manager:
                     if base and base.get("value"):
                         return urlsplit(base["value"]).hostname
         return None
+
+
+def seconds(done) -> float:
+    """How long a step took: the line's product agent's record says so, the planned one's from its start and end."""
+    return float(getattr(done, "seconds", None) or max(getattr(done, "end", 0.0) - getattr(done, "start", 0.0), 0.0))
+
+
+def is_product(shell: dict) -> bool:
+    """A product's AAS: its asset type a product's (``.../Product``, or a kind of one: ``.../Product/VialProduct``)."""
+    return _type(shell).endswith(PRODUCT_TYPE) or f"{PRODUCT_TYPE}/" in _type(shell)
+
+
+def is_table(env: dict) -> bool:
+    """The planar table's AAS: the one with the table's base, the frame the modules are placed in."""
+    from modreg.frames import coordinates
+    from .aas import MEANS, meanings
+    return any(f"{MEANS}/TableBase" in meanings(c) for c in coordinates(env).values())
+
+
+def carries(env: dict) -> bool:
+    """A module that carries units (a shuttle: it offers Transporting)."""
+    from .resource import capability_keys
+    return any("/Transporting/" in k for k in capability_keys(env, "x"))
 
 
 def _type(shell: dict) -> str:

@@ -21,6 +21,12 @@ The start-up sequence of a process (docs: aaspire-internal docs/mas-startup.md):
 5. Ready: what runs, from the agents' interfaces. Orders come as messages to ``orders``, over HTTP
    (``--http``), or from ``--order``; each is a **batch agent** that admits **product agents**.
 
+**On the planar table** (``--table``; mas-review.md 8, step 1): one transport agent for the table (the PMC with
+``--driver pmc``, else planar's simulated table) carries the units on its shuttles, which get no resource agent of
+their own, nor does the table (the transport agent speaks as its AAS); each module stands at the station of the
+route layout its point is nearest (``--at`` to say it); the units are planned product agents (quotes, bookings by
+priority, travel: ``aaspire_mas.line.planned``).
+
 Skills run over the module's OPC UA (``--executor opcua``), through the AAS server and the DMP
 (``dmp``), or simulated (``simulated``). ``--no-reconfigure``: no resource agent creates a skill online. ``--stock``: what
 each module's skills use up or fill (stoppers, a robot's nest), counted by its resource agent.
@@ -41,7 +47,7 @@ from aaspire_mas.protocols.stock import load as load_stock
 from aaspire_mas.supervisor import Child, Supervisor
 from aaspire_mas.trace import JsonLinesTracer
 
-from .manager import Manager
+from .manager import Manager, seconds
 
 LISTEN = "tcp/0.0.0.0:7447"
 
@@ -76,8 +82,40 @@ def stop_on_terminate() -> None:
         pass
 
 
+def table_driver(args):
+    """With ``--driver pmc``: Planar Motor's PMC, connected (the route layout checked against its table, or chosen by
+    it with ``--table auto``), its first ``--shuttles`` turned to face the first station and brought to the Infeed's
+    dock and queue, as a live planned run starts; else None (planar's simulated table)."""
+    if not args.table or args.driver != "pmc":
+        if args.table == "auto":
+            args.table = "lab"
+        return None
+    from aaspire_mas.baby.planar_port import RouteGraph  # noqa: F401  (finds planar-controller)
+    from aaspire_mas.baby.planned_line import arrange, routes, routes_for
+    from planar.planned import table_of
+    from planar.pmc_driver import PmcDriver
+    driver = PmcDriver(args.pmc_ip)
+    found = driver.connect()
+    if args.table == "auto":
+        args.table = routes_for(found)
+    elif table_of(routes(args.table)) != (found.cols, found.rows, frozenset(found.holes)):
+        driver.close()
+        raise SystemExit(f"the route layout {args.table} is not for the table the PMC has; the one for it: {routes_for(found)}")
+    arrange(driver, routes(args.table), sorted(driver.read())[:args.shuttles])
+    return driver
+
+
 async def main_async(args) -> int:
     stop_on_terminate()
+    driver = table_driver(args)
+    try:
+        return await _main(args, driver)
+    finally:
+        if driver is not None:
+            driver.close()                    # every pmclib program must (planar-controller's pmc-sim.ps1)
+
+
+async def _main(args, driver) -> int:
     file = JsonLinesTracer(args.trace) if args.trace else None
     tracer = JournalTracer(also=file) if (args.mongo or args.journal) else file
     async with Runtime(transport(args), tracer=tracer, policy=policy(args.policy)) as runtime:
@@ -87,7 +125,9 @@ async def main_async(args) -> int:
         if args.mongo:                                                # 3. the recorder, its child
             await supervisor.supervise(Child("recorder", lambda previous: Recorder(MongoJournal(args.mongo))))
         manager = Manager(args.aas, args.executor, args.every, not args.no_reconfigure, args.mqtt, args.http,
-                          supervisor=supervisor, stocks=load_stock(args.stock) if args.stock else None)
+                          supervisor=supervisor, stocks=load_stock(args.stock) if args.stock else None,
+                          table=args.table, shuttles=args.shuttles, driver=driver,
+                          at=dict(a.split("=", 1) for a in args.at), threaded=driver is not None)
         await manager.start()                                         # 4. resource agents, the order agent
         print(f"agents: {', '.join(sorted(runtime.agents))}; orders to {manager.taker.address if manager.taker else '-'}"
               f"{f' and http://localhost:{args.http}/orders' if args.http else ''}; watching {args.aas}", flush=True)
@@ -101,9 +141,8 @@ async def main_async(args) -> int:
             for order in manager.orders:
                 print(f"{order.address} ({order.unit}):", flush=True)
                 for done in order.history:
-                    print(f"  {done.step}: {done.outcome} by {done.resource or '-'} ({done.skill or '-'}), "
-                          f"{done.proposals} proposals, {done.refusals} refusals, {done.seconds:.1f} s"
-                          f"{'; ' + done.detail if done.detail else ''}", flush=True)
+                    print(f"  {done.step}: {done.outcome} by {done.resource or '-'} ({getattr(done, 'skill', None) or '-'}), "
+                          f"{seconds(done):.1f} s{'; ' + done.detail if done.detail else ''}", flush=True)
             if args.order and not args.stay:
                 return 0 if all(o.complete for o in manager.orders) else 1
             while True:
@@ -139,6 +178,16 @@ def main(argv=None) -> int:
     parser.add_argument("--policy", help="the line's policy, a JSON file (mode, qualified, validated, approved, ranges)")
     parser.add_argument("--no-line-watch", action="store_true", help="another process's supervisor watches the line")
     parser.add_argument("--stay", action="store_true", help="keep running after the orders")
+    parser.add_argument("--table", help="the planar table's route layout (planar-controller's config/routes; auto: the one "
+                                        "for the PMC's table): one transport agent carries the units on its shuttles, "
+                                        "no agent per shuttle, and the units plan (quotes, bookings, travel)")
+    parser.add_argument("--driver", choices=("sim", "pmc"), default="sim",
+                        help="with --table: planar's simulated table, or Planar Motor's PMC (--pmc-ip)")
+    parser.add_argument("--pmc-ip", default="127.0.0.1", help="the PMC's address (--driver pmc)")
+    parser.add_argument("--shuttles", type=int, default=3, help="with --table: the shuttles (simulated; on the PMC, "
+                                                                 "its first ones, brought to the Infeed at the start)")
+    parser.add_argument("--at", action="append", default=[], metavar="AGENT=STATION",
+                        help="with --table: a module's agent at a station of the route layout (else by its point)")
     args = parser.parse_args(argv)
     try:
         return run(main_async(args))
