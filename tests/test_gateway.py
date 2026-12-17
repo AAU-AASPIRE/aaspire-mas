@@ -1,4 +1,5 @@
-"""The gateway: the line's state and its six commands, carried out as people's orders to the agents."""
+"""The gateway: the line's state, its unit mode and its seven commands, carried out as people's orders to
+the agents."""
 import asyncio
 
 import pytest
@@ -115,3 +116,48 @@ def test_abort_aborts_every_module_and_reset_recovers_them_with_the_units_in_qua
             return batch
     batch = run(main(), SimClock())
     assert sum(u.complete for u in batch.units) == 1           # the fourth, admitted after start
+
+
+def test_the_line_stops_its_modules_and_changes_mode_only_while_stopped_and_runs_only_in_production():
+    """Stop: once no unit is left, every module stopped (its Stopping procedure). Mode: only while Stopped,
+    every module stopped and put in it, released outside Production (the operators'); start and reset
+    refused until it is back in Production; reset brings the modules to Execute again."""
+    from aaspire_mas.baby import order
+    from aaspire_mas.protocols.modules import EXECUTE as MODULE_EXECUTE, STOPPED as MODULE_STOPPED
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            clock = runtime.clock
+            planned = await planned_line.start_planned("lab", 2)
+            moduled = {n: r for n, r in planned.line.resources.items() if r.module is not None}
+            gateway = Gateway(runtime.transport)
+            refused = await gateway.command("mode", "test", "BCO", mode="Manual")
+            assert not refused["accepted"] and "not taken in Execute" in refused["refused"]
+            assert (await gateway.command("stop", "test", "BCO"))["accepted"]
+            for _ in range(120):
+                if gateway.state == STOPPED:
+                    break
+                await clock.sleep(1)
+            assert gateway.state == STOPPED and gateway.commands[-1]["command"] == "stopped"
+            assert moduled and all(r.module.state == MODULE_STOPPED for r in moduled.values())
+            assert {o["action"] for o in gateway.commands[-1]["orders"]} == {"stop module"}
+            assert "not_followed" not in gateway.commands[-1]
+            assert not [e for e in runtime.tracer.entries if e.get("event") == "ModuleFault"]     # stopped by order
+            assert not (await gateway.command("mode", "test", "lunch", mode="Lunch"))["accepted"]
+            manual = await gateway.command("mode", "test", "BCO", mode="Manual")
+            assert manual["accepted"] and manual["command"] == "mode Manual" and "not_followed" not in manual
+            assert gateway.mode == "Manual" and gateway.view()["commands"]["reset"] is False
+            assert all(r.module.mode == 3 and r.unit_mode == "Manual" and not r.module_ok for r in moduled.values())
+            assert "only in Production" in (await gateway.command("reset", "test", "BCO done"))["refused"]
+            back = await gateway.command("mode", "test", "BCO done", mode="Production")
+            assert back["accepted"] and all(r.module.mode == 1 and r.module.state == MODULE_STOPPED for r in moduled.values())
+            assert (await gateway.command("reset", "test", "BCO done"))["accepted"] and gateway.state == IDLE
+            assert all(r.module.state == MODULE_EXECUTE and r.module_ok for r in moduled.values())
+            assert (await gateway.command("start", "test", "production"))["accepted"]
+            batch = await order(planned.line, 2, wip=2, steps=planned.steps, settings=planned.settings)
+            await asyncio.wait_for(batch.done.wait(), 600)
+            kept = await runtime.transport.latest("line/state")
+            return batch, kept
+    batch, kept = run(main(), SimClock())
+    assert sum(u.complete for u in batch.units) == 2
+    assert b'"mode": "Production"' in kept[0].payload
