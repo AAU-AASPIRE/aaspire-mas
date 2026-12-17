@@ -74,6 +74,7 @@ class Done:
     end: float = 0.0
     reconfigured: bool = False
     detail: str = ""
+    results: dict = field(default_factory=dict)   # what the skill reported (its outputs: they decide branches)
 
 
 @dataclass
@@ -117,12 +118,15 @@ class RecipeProduct(Agent):
     controls = Agent.controls + (QUARANTINE,)
 
     def __init__(self, address: str, recipe: list[Step], settings: Settings | None = None,
-                 previous: "RecipeProduct | None" = None, runtime=None):
+                 previous: "RecipeProduct | None" = None, runtime=None, graph=None):
+        """``graph``: its steps as its product's AAS gives them (``aaspire_mas.line.tasks.WalkGraph``), in place of
+        a recipe."""
         super().__init__(address, runtime)
         self.recipe, self.settings = recipe, settings or Settings()
         self.batch_id = self.settings.batch_id            # its batch's AAS ID (its unit's AAS refers to it)
         # Each step asked of every resource agent: each decides itself whether it can do it.
-        self.graph = Graph(Task(s.id, [b.EVERY_RESOURCE], [required(s.skill)], s.duration, s.after, s.skill) for s in recipe)
+        self.graph = graph if graph is not None else Graph(
+            Task(s.id, [b.EVERY_RESOURCE], [required(s.skill)], s.duration, s.after, s.skill) for s in recipe)
         self.unit = f"urn:uuid:{uuid.uuid4()}"
         self.released_at: float | None = None             # admitted: the release order of the priority key
         self.history: list[Done] = []
@@ -173,7 +177,7 @@ class RecipeProduct(Agent):
         return self.graph.finished
 
     def describe(self) -> dict:
-        return {"unit": self.unit, "steps": [s.id for s in self.recipe], "done": list(self.graph.done),
+        return {"unit": self.unit, "steps": list(self.graph.tasks), "done": list(self.graph.done),
                 "next": self.planner.plan.head.task.id if self.planner.plan.head else None,
                 "quarantined": self.quarantined or None}
 
@@ -207,7 +211,7 @@ class RecipeProduct(Agent):
     @property
     def state(self) -> str | None:
         """The unit's product state: as it started, changed by each step done (``Settings.states``)."""
-        state, skills = self.settings.start_state, {s.id: s.skill for s in self.recipe}
+        state, skills = self.settings.start_state, {t.id: t.skill for t in self.graph.tasks.values()}
         for done in self.history:
             if done.outcome == "done":
                 state = self.settings.states.get(skills.get(done.step, ""), state)
@@ -216,16 +220,9 @@ class RecipeProduct(Agent):
     def state_at(self, step: str) -> str | None:
         """The product state the unit will be in when ``step`` starts: as now, changed by the steps not done
         yet that come before it."""
-        state, by_id = self.state, {s.id: s for s in self.recipe}
-        before, todo = set(), list(by_id[step].after) if step in by_id else []
-        while todo:
-            s = todo.pop()
-            if s not in before:
-                before.add(s)
-                todo += list(by_id[s].after)
-        for s in self.recipe:                              # in the recipe's order
-            if s.id in before and s.id not in self.graph.done:
-                state = self.settings.states.get(s.skill, state)
+        state = self.state
+        for s in self.graph.before(step):                  # in their order
+            state = self.settings.states.get(self.graph.tasks[s].skill, state)
         return state
 
     def priority(self, step: str | None = None) -> str:
@@ -275,6 +272,10 @@ class RecipeProduct(Agent):
         plans, again, since = 0, 0, clock.monotonic()     # again: plans that got nowhere (not the waits)
         while not self.graph.finished and not self.quarantined:
             await self.unpaused()
+            self._advance()
+            if not self.graph.ready():                     # its graph ended without every step carried out
+                self._unfinished()
+                return
             self._replan.clear()
             await self._fresh_travel()
             plan = await self.planner.make(self.graph, self.priority)
@@ -327,7 +328,9 @@ class RecipeProduct(Agent):
             self.history.append(done)
             plans, again, since = 0, 0, clock.monotonic()
             if done.outcome == "done":
-                self.graph.complete(head.task.id)
+                for taken in self.graph.complete(head.task.id, done.results) or ():
+                    with self.correlated(step=head.task.id):
+                        self.decide(**taken)
                 self.planner.done(head.task.id)
                 for step in self.graph.covered(head.quote.covers):     # done there too (built in)
                     self.graph.complete(step, {"covered_by": head.agent, "with": head.task.id})
@@ -341,7 +344,23 @@ class RecipeProduct(Agent):
                 left_out.add(head.agent)
                 self.planner.done(head.task.id)
                 if len(left_out) > settings.retries:
+                    if hasattr(self.graph, "fail"):
+                        self.graph.fail(head.task.id)
                     return
+
+    def _advance(self) -> None:
+        """Its graph taken on as far as it goes by itself (a process graph's handling, a bill of processes'
+        decisions whose inputs are known), each journaled."""
+        for taken in getattr(self.graph, "advance", lambda: [])():
+            if taken["what"] == "handling":
+                self.trace("plan", event="handling", processes=taken["chosen"], detail=taken["criteria"])
+            else:
+                self.decide(**taken)
+
+    def _unfinished(self) -> None:
+        detail = f"its steps ended without every one carried out (done: {', '.join(self.graph.done) or 'none'})"
+        units.record(self, units.DEVIATION, what="not finished", detail=detail)
+        self.trace("plan", event="not finished", detail=detail)
 
     def _given_up(self, again: int, head: Slot, why: str) -> bool:
         """Planned again more than ``replans`` times for one step (refused, given way, not carried; not the
@@ -392,6 +411,7 @@ class RecipeProduct(Agent):
                 await self.events.publish(SUSPECTED, resource=slot.agent, step=task.id)
             elif result.type == b.DONE:
                 done.outcome = "done"
+                done.results = units.results_of(result.elements)
                 done.reconfigured = any(c.get("idShort") == "Reconfigured" and c.get("value") == "true"
                                         for r in result.elements for c in r.get("value", []))
             else:
@@ -401,8 +421,8 @@ class RecipeProduct(Agent):
                        **({"detail": done.detail} if done.detail else {}))
             units.record(self, units.STEP, node=task.id, outcome=done.outcome, resource=slot.agent,
                          resource_id=self.runtime.directory.id_of(slot.agent), skill=task.skill, shuttle=self.shuttle,
-                         start=done.start, end=done.end, reconfigured=done.reconfigured or None, detail=done.detail,
-                         results=units.results_of(result.elements) if result is not None and done.outcome == "done" else None)
+                         refines=task.refines or None, start=done.start, end=done.end,
+                         reconfigured=done.reconfigured or None, detail=done.detail, results=done.results or None)
             self.current = None
             return done
 
@@ -431,7 +451,7 @@ class RecipeProduct(Agent):
     @property
     def unloaded(self) -> bool:
         """Taken off the line by a step of its recipe (``Settings.unloads``, the Outfeed's robot)."""
-        skills = {s.id: s.skill for s in self.recipe}
+        skills = {t.id: t.skill for t in self.graph.tasks.values()}
         return any(d.outcome == "done" and skills.get(d.step) == self.settings.unloads for d in self.history)
 
     async def finish(self) -> None:

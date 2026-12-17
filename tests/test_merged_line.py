@@ -1,0 +1,101 @@
+"""The two lines merged (mas-review.md, section 8, step 1): the planned line's product agent (quotes, bookings by
+priority, travel; ``RecipeProduct``) on the AAS line's resource agents (each deciding from its module's AAS what it
+can do), the unit's steps from its Process AAS's process graph (``aaspire_mas.line.tasks``). The example line's
+modules, in this process and in simulated time, their skills simulated; as in test_graph_agent, two stand-ins
+offer loading and unloading."""
+import asyncio
+import json
+from pathlib import Path
+import sys
+
+import pytest
+
+pytest.importorskip("aas_model")
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(ROOT / "aseptic-line" / "cell" / "examples")]
+
+import example_line                                                         # noqa: E402
+from aaspire_mas import Runtime, SimClock, run                               # noqa: E402
+from aaspire_mas.baby.product import RecipeProduct, Settings                 # noqa: E402
+from aaspire_mas.line.aas import is_module, station                          # noqa: E402
+from aaspire_mas.line.execute import SimulatedExecutor                       # noqa: E402
+from aaspire_mas.line.graph import GraphWalk, read                           # noqa: E402
+from aaspire_mas.line.resource import ResourceAgent                          # noqa: E402
+from aaspire_mas.line.tasks import WalkGraph                                 # noqa: E402
+from aaspire_mas.trace import MemoryTracer, verify                           # noqa: E402
+
+HERE = Path(__file__).resolve().parent / "fixtures" / "graph"
+VIAL = json.loads((HERE / "Vial2mLAAS.json").read_text(encoding="utf-8"))
+PROCESS = json.loads((HERE / "Vial2mLProcessAAS.json").read_text(encoding="utf-8"))
+LAB = "https://smartproductionlab.aau.dk/semantics/"
+GOOD = {"Dispensing": {"FillResult": LAB + "InTolerance"}, "Inspection": {"InspectionResult": "Passed"}}
+STEPS = ["Loading", "Filling", "Stoppering", "Capping", "Capture", "Unloading"]
+
+
+def stand_in(env: dict, name: str, capability: str) -> dict:
+    text = json.dumps(env).replace("InspectionModuleAAS", name).replace('/semantics/Inspection"', f'/semantics/{capability}"')
+    old = env["assetAdministrationShells"][0]["id"]
+    return json.loads(text.replace(old, old + name))
+
+
+@pytest.fixture(scope="module")
+def line():
+    resources, _ = example_line.build()
+    modules = {k: v for k, v in resources.items() if is_module(v)}
+    placed = [*modules.values(), example_line.table(), example_line.line(resources)]
+    stations = {name: station(placed, name) for name in modules}
+    modules["LoadingModuleAAS"] = stand_in(modules["InspectionModuleAAS"], "LoadingModuleAAS", "Loading")
+    modules["UnloadingModuleAAS"] = stand_in(modules["InspectionModuleAAS"], "UnloadingModuleAAS", "Unloading")
+    return modules, stations
+
+
+def produce(line, results: dict, units: int = 1, seconds: float = 1.0):
+    modules, stations = line
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            agents = []
+            for name, env in modules.items():
+                agent = ResourceAgent(name.lower(), env, lambda env: SimulatedExecutor(seconds, results=results))
+                agent.station = stations.get(name)
+                agents.append(agent)
+            for agent in agents:
+                await agent.start()
+            vials = [RecipeProduct(f"vial-{n}", [], Settings(answer_seconds=1.0, again_seconds=0.5),
+                                   graph=WalkGraph(GraphWalk(read(PROCESS, VIAL)))) for n in range(1, units + 1)]
+            for vial in vials:
+                await vial.start()
+            await asyncio.wait_for(asyncio.gather(*(v.finished.wait() for v in vials)), 3600)
+            await asyncio.sleep(0.5)
+            return vials, runtime.tracer
+    return run(main(), SimClock())
+
+
+def test_a_planned_vial_walks_its_process_graph_on_the_aas_lines_resource_agents(line):
+    (vial,), tracer = produce(line, GOOD)
+    assert [(d.step, d.outcome) for d in vial.history] == [(s, "done") for s in STEPS], vial.history
+    assert vial.complete
+    assert [d.resource for d in vial.history][1:5] == ["fillingmoduleaas", "stopperingmoduleaas", "cappingmoduleaas",
+                                                       "inspectionmoduleaas"]
+    steps = {e["node"]: e.get("refines") for e in tracer.where(kind="unit") if e.get("event") == "step"}
+    assert steps["Filling"] == "Steps/Step_0000" and steps["Capture"] == "Steps/Step_0003"
+    chosen = [d for d in tracer.where(kind="decision") if d["what"] == "next step"]
+    assert [d["step"] for d in chosen][:2] == ["Loading", "Filling"]       # planned, from the stations' quotes
+    branch = next(d for d in tracer.where(kind="decision") if d["what"] == "branch at Filling")
+    assert sorted(branch["chosen"]) == sorted(branch["alternatives"])     # InTolerance: every guarded edge on
+    assert verify(tracer.entries)
+
+
+def test_a_planned_vial_whose_fill_is_out_of_tolerance_ends_after_filling_unfinished(line):
+    (vial,), tracer = produce(line, {})
+    assert [d.step for d in vial.history] == ["Loading", "Filling"] and not vial.complete
+    branch = next(d for d in tracer.where(kind="decision") if d["what"] == "branch at Filling")
+    assert branch["chosen"] == [] and branch["why"] == ["Filling did not report InTolerance"]
+    assert any(e.get("what") == "not finished" for e in tracer.where(kind="unit"))
+
+
+def test_planned_vials_book_the_aas_lines_stations_around_each_other(line):
+    vials, tracer = produce(line, GOOD, units=3)
+    assert all(v.complete for v in vials), [[(d.step, d.outcome, d.detail) for d in v.history] for v in vials]
+    fills = sorted((d.start, d.end) for v in vials for d in v.history if d.step == "Filling")
+    assert all(a[1] <= b[0] + 1e-6 for a, b in zip(fills, fills[1:]))     # one at a time at the filler
