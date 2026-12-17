@@ -297,9 +297,13 @@ class RecipeProduct(Agent):
                 if why := (await self.planner.due(head.task.id, self.priority)
                            or await self.planner.due(leg_of(head.task.id), self.priority)):
                     self.trace("plan", event="again", why=why)
+                    if self._given_up(plans, head, why):
+                        return
                     continue
                 if not await self.carry(head.agent, head) or self.paused or self.quarantined:
                     self.trace("plan", event="again", why=self.replan_why or ("paused" if self.paused else "quarantine"))
+                    if not (self.paused or self.quarantined) and self._given_up(plans, head, self.replan_why):
+                        return
                     continue
             else:
                 if await self._wait(head.start - head.travel) or self.paused or self.quarantined:
@@ -307,12 +311,13 @@ class RecipeProduct(Agent):
                     continue
                 if why := await self.planner.due(head.task.id, self.priority):
                     self.trace("plan", event="again", why=why)
+                    if self._given_up(plans, head, why):
+                        return
                     continue
                 await self.move(head.agent, head.station)
             done = await self.step(head)
             if done is None:                               # refused: planned again
-                if plans > settings.replans:
-                    self.history.append(Done(head.task.id, "nobody", head.agent, detail=f"planned {plans} times"))
+                if self._given_up(plans, head, "refused"):
                     return
                 continue
             self.history.append(done)
@@ -333,6 +338,14 @@ class RecipeProduct(Agent):
                 self.planner.done(head.task.id)
                 if len(left_out) > settings.retries:
                     return
+
+    def _given_up(self, plans: int, head: Slot, why: str) -> bool:
+        """Planned more than ``replans`` times for one step (refused, given way, not carried): given up, as
+        it would otherwise plan for ever."""
+        if plans <= self.settings.replans:
+            return False
+        self.history.append(Done(head.task.id, "nobody", head.agent, detail=f"planned {plans} times (last: {why})"))
+        return True
 
     async def _wait(self, until: float) -> bool:
         """Until ``until``; whether the plan is to be made again first."""

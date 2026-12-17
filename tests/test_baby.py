@@ -153,6 +153,26 @@ def test_a_unit_gives_way_to_one_above_it_when_it_books_and_when_it_renews():
     assert again and "high" in again[0]["why"]
 
 
+def test_a_unit_that_always_has_to_give_way_gives_up_after_its_replans():
+    """Every plan counts against ``replans``, given way included: a unit that is always booked over plans
+    a bounded number of times and says so (it planned for ever before)."""
+    async def main():
+        async with Runtime(tracer=MemoryTracer()):
+            await baby.start(resources={"filler": [Skill("Fill", 10.0)]})
+            unit = RecipeProduct("unit", [Step("fill", "Fill", 10.0)], Settings(replans=3))
+
+            async def booked_over(step, priority_key):
+                return f"above (above) booked filler over {step}"
+            unit.planner.due = booked_over
+            await unit.start()
+            await asyncio.wait_for(unit.finished.wait(), 600)
+            return unit
+    unit = run(main(), SimClock())
+    assert not unit.complete
+    assert [(d.step, d.outcome, d.resource, d.detail) for d in unit.history] == [
+        ("fill", "nobody", "filler", "planned 4 times (last: above (above) booked filler over fill)")]
+
+
 def test_orders_are_journaled_and_a_station_taken_out_is_not_used():
     async def main():
         async with Runtime(tracer=MemoryTracer()) as runtime:
