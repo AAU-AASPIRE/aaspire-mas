@@ -5,6 +5,7 @@ broadcast, the station unavailable and the units elsewhere; a person's recover o
 back."""
 import asyncio
 import json
+from datetime import datetime, timezone
 
 from aaspire_mas import Runtime, SimClock, run
 from aaspire_mas import baby
@@ -168,3 +169,24 @@ def test_through_the_dmp_the_line_stops_the_module_and_sets_its_mode_occupied_fo
     assert running == [("Occupy", None), ("Stop", None), ("SetMode", 3), ("Release", None)]
     assert aborted == [("Occupy", None), ("Clear", None), ("Release", None)]
     assert refusing == [("Occupy", None), ("SetMode", 2), ("Release", None)]
+
+
+def test_through_the_dmp_the_module_state_is_read_by_name_or_by_number():
+    """The module's state and mode are written by name (modreg, as the stations' are), rows from before by
+    number: the executor reads both as the module's number."""
+    from aaspire_mas.line.execute import DmpExecutor
+
+    class Stand(DmpExecutor):
+        def __init__(self):
+            self.asset, self.bucket, self.org, self.influx, self.token = "FillingModuleAAS", "b", "o", "http://influx", "t"
+
+        def _post(self, url, body, headers=None):
+            return ("\r\n,result,table,_time,_field,_value\r\n"
+                    ",_result,0,2026-12-17T10:00:00Z,PackMLState,2\r\n"
+                    ",_result,0,2026-12-17T10:00:01Z,PackMLState,IDLE\r\n"
+                    ",_result,0,2026-12-17T10:00:02Z,PackMLMode,MANUAL\r\n"
+                    ",_result,0,2026-12-17T10:00:03Z,PackMLState,EXECUTE\r\n").encode()
+
+    stand = Stand()
+    assert [r["value"] for r in stand.rows("state_module", datetime.now(timezone.utc))] == [2.0, 4, 3, 6]
+    assert stand.state() == EXECUTE

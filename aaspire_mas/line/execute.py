@@ -260,6 +260,14 @@ class OpcUaExecutor(Executor):
 
 # The PackML module states and the skill states the module rules number (modgen.library).
 STOPPED, IDLE, EXECUTE, ABORTED_MODULE = 2, 4, 6, 9
+# The module's state and unit mode as its series hold them: by name, in capitals (modreg since 17 Dec, as the
+# stations of aas-model write theirs); read back as the module's number (PackTags' numbering). Rows written
+# before hold the number itself.
+PACKML_NUMBERS = {name: number for number, name in enumerate(
+    ("UNDEFINED", "CLEARING", "STOPPED", "STARTING", "IDLE", "SUSPENDED", "EXECUTE", "STOPPING", "ABORTING", "ABORTED",
+     "HOLDING", "HELD", "UNHOLDING", "SUSPENDING", "UNSUSPENDING", "RESETTING", "COMPLETING", "COMPLETE"))}
+UNIT_MODE_NUMBERS = {"INVALID": 0, "PRODUCTION": 1, "MAINTENANCE": 2, "MANUAL": 3}
+NAMED_FIELDS = {"PackMLState": PACKML_NUMBERS, "PackMLMode": UNIT_MODE_NUMBERS}
 SUCCEEDED, FAILED, ABORTED = 3, 4, 5
 SECRETS = Path(__file__).resolve().parents[3] / "deploy" / "aas" / ".env"
 
@@ -268,7 +276,8 @@ class DmpExecutor(Executor):
     """Runs a skill through the AAS server: each command an Operation of the module's Skills submodel
     (``<Skill>.Start.Start``, ``Occupy.Start.Start``, ...), invoked there and carried by the DMP to the
     module's OPC UA method; the state read from the series the DMP writes to InfluxDB. The series are
-    named as the DMP names them today: ``state_module`` (``PackMLState``), ``state_<skill>``
+    named as the DMP names them today: ``state_module`` (``PackMLState``, by name: read as its number),
+    ``state_<skill>``
     (``<Skill>_State``, ``<Skill>_Result_<name>``); the Variables submodel says which (to be read from
     there). InfluxDB is ``influx``, else ``INFLUX_URL`` (the lab stack's container sets it), else this
     computer's."""
@@ -328,6 +337,7 @@ class DmpExecutor(Executor):
                 value = float(row[at["_value"]])
             except ValueError:
                 value = row[at["_value"]]
+                value = NAMED_FIELDS.get(row[at["_field"]], {}).get(value.upper(), value)
             found.append({"time": row[at["_time"]], "field": row[at["_field"]], "value": value})
         return sorted(found, key=lambda r: r["time"])
 
