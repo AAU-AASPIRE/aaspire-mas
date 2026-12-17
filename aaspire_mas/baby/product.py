@@ -495,8 +495,9 @@ class RecipeProduct(Agent):
         with self.correlated(step=f"to {to}"):
             asked = clock.monotonic()
             while True:
-                # Asked of every resource agent; only the transport agent it booked with is taken.
-                round_ = await initiator.call(elements, key=b.EVERY_RESOURCE, seconds=settings.answer_seconds)
+                # Asked of the transport agent it booked the leg with (found among every resource agent at its start)
+                round_ = await (initiator.call(elements, to=[self.carrier], seconds=settings.answer_seconds) if self.carrier
+                                else initiator.call(elements, key=b.EVERY_RESOURCE, seconds=settings.answer_seconds))
                 mine = [p for p in round_.proposals if p.sender == self.carrier]
                 await round_.reject(only=[p for p in round_.proposals if p.sender != self.carrier])
                 if mine:
