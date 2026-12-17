@@ -48,6 +48,8 @@ async def take_orders(orders: list[tuple[str, int]]):
         started: list[ProductAgent] = []
 
         async def place(product, quantity, report_to):
+            if product == "Unreachable":
+                raise OSError("the AAS server does not answer")
             if product not in products:
                 raise KeyError(f"no product {product}")
             found = []
@@ -107,3 +109,9 @@ def test_an_order_of_a_product_nobody_knows_is_refused():
     received, started, _ = run(take_orders([("Unknown", 1)]), SimClock())
     assert [m.type for m in received] == [REFUSE] and not started
     assert "Unknown" in received[0].elements[0]["value"]
+
+
+def test_an_order_that_cannot_be_placed_for_another_reason_is_refused_with_why():
+    received, started, _ = run(take_orders([("Unreachable", 1)]), SimClock())
+    assert [m.type for m in received] == [REFUSE] and not started
+    assert "OSError: the AAS server does not answer" in received[0].elements[0]["value"]

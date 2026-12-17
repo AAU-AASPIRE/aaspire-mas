@@ -81,5 +81,7 @@ class TakeOrders(OnMessage):
                                                  "value": [prop(f"Agent{i:02d}", name) for i, name in enumerate(agents, 1)]}], TAKER)
             except KeyError as e:
                 answer = order.answer(REFUSE, [prop("Reason", str(e).strip("'\""))], TAKER)
+            except Exception as e:                       # noqa: BLE001 (the AAS server away, ...: the orderer is told)
+                answer = order.answer(REFUSE, [prop("Reason", f"{type(e).__name__}: {e}"[:300])], TAKER)
         answer.protocol = ORDERING
         await self.send(answer)
