@@ -122,6 +122,8 @@ CONCEPTS = {c.name: c for c in [
     Concept("Tentative", "Whether a booking is tentative (it expires unless renewed) rather than firm.", BOOLEAN),
     Concept("BookingState", "tentative, firm, started, done, failed, expired or cancelled.", STRING),
     Concept("Expires", "When a tentative booking expires unless renewed.", TIMESTAMP, EPOCH),
+    Concept("RenewPeriod", "How often the unit renews its tentative bookings: such a booking lives two periods without a renewal.", REAL, "s"),
+    Concept("BookingLifetime", "How long a tentative booking lives without a renewal (0: as long as its resource says).", REAL, "s"),
     # ordering and a product's record
     Concept("Product", "The product, by its AAS idShort or ID.", STRING),
     Concept("ProductRecord", "What was done to one unit: its product, agent, unit and the attempts at its steps.", COLLECTION),
@@ -161,11 +163,12 @@ NAMES = {
     ("State", "SubmodelElementCollection"): "UnitState", "Shuttle": "Shuttle",
     ("Busy", "Property"): "BusyNow", "Result": "Result", "Results": "Results", "Reconfigured": "Reconfigured",
     "Seconds": "StepSeconds", ("Station", "Property"): "StationName", "Booking": "Booking", "Conflicts": "Conflicts",
-    "BookingId": "BookingId", "Tentative": "Tentative", "Product": "Product", ("Product", "SubmodelElementCollection"): "ProductRecord", "Quantity": "Quantity",
+    "BookingId": "BookingId", "Tentative": "Tentative", "Renew": "RenewPeriod", "Product": "Product", ("Product", "SubmodelElementCollection"): "ProductRecord", "Quantity": "Quantity",
     "Agents": "Agents", "Steps": "Steps", "Name": "Name", "Outcome": "Outcome", "Detail": "Detail",
 }
 BOOKING_FIELDS = {"id": "BookingId", "unit": "Unit", "agent": "Agent", "step": "Step", "start": "Start",
-                  "end": "End", "state": "BookingState", "expires": "Expires", "priority": "PriorityKey"}
+                  "end": "End", "state": "BookingState", "expires": "Expires", "priority": "PriorityKey",
+                  "ttl": "BookingLifetime"}
 PARENTS = {"Booking": BOOKING_FIELDS, "Steps": {"Step": "StepAttempt"}}
 
 
