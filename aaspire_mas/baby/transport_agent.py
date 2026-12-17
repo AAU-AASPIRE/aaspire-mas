@@ -15,7 +15,8 @@ It publishes the travel times between the stations (``transport/<name>/travel``,
 the quickest way in time from one dock to the other, routed alone on the route graph with its turns (a
 shortest path, as Dijkstra's), with slack; a unit costs its plans with them without asking for every pair. A unit released
 (``Released``) gives its shuttle back. Events: ``ShuttleFault`` (``unit``, ``shuttle``) when a shuttle goes
-out of service, ``StationBlocked`` when one stands on a station's dock for good.
+out of service, ``StationBlocked`` when one stands on a station's dock for good (``blocked=False`` when it
+is back in service: the station is free again).
 
 A shuttle holds its unit at a station from docking until its unit's next leg is accepted: the unit's
 step there happens in between. The Infeed and the Outfeed are such stations where a resource agent stands
@@ -29,7 +30,8 @@ library in this process, on its simulated driver or Planar Motor's PMC.
 a PackML state of the agent's (Execute, Stopped, Aborted) and the line's unit mode, published with them on
 ``resource/<name>/state``. ``stop module`` (the line stopped, no unit left): Stopped once no leg is under way;
 ``abort``: Aborted; ``recover`` (the line's reset): Execute again, in Production only; ``set mode``: the mode,
-while Stopped. Out of Execute or outside Production it quotes Unavailable and refuses every leg. The shuttles
+while Stopped; ``back in service`` (``shuttle``: a person cleared it): the PMC asked to recover it, and read
+fine it takes legs again. Out of Execute or outside Production it quotes Unavailable and refuses every leg. The shuttles
 are not halted by abort yet: legs under way go on (a stop of the PMC's motions to try on the table first).
 """
 from __future__ import annotations
@@ -59,7 +61,9 @@ from .resource import required_of
 TRANSPORTING = "Transporting"
 DOCKED = "Docked"                     # (no longer published: the leg's informConfirm says it)
 SHUTTLE_FAULT = "ShuttleFault"        # a unit's shuttle is out of service: its unit cannot go on
-STATION_BLOCKED = "StationBlocked"    # a shuttle out of service stands on a station's dock: no one can dock there
+STATION_BLOCKED = "StationBlocked"    # a shuttle out of service stands on a station's dock: no one can dock there;
+                                      # blocked=False: free again (the shuttle back in service)
+BACK_IN_SERVICE = "back in service"   # a person's order: {"shuttle": 2} cleared, to take legs again
 LEG_HELD_UP = "LegHeldUp"             # a unit's shuttle waits to get into the station of its leg (its dock taken);
                                       # held=False: it moves on again
 INFEED, OUTFEED, WAIT = "Infeed", "Outfeed", "wait"
@@ -117,7 +121,7 @@ def _prop(name: str, value) -> dict:
 class TransportAgent(Agent):
     kind = "transport"
     protocols = ((b.BIDDING, b.PROVIDER), (QUOTING, quotes.PROVIDER), (BOOKING, bookings.PROVIDER))
-    controls = Agent.controls + (ABORT, RECOVER, STOP_MODULE, SET_MODE)
+    controls = Agent.controls + (ABORT, RECOVER, STOP_MODULE, SET_MODE, BACK_IN_SERVICE)
     stop_seconds = 120.0                             # how long a stop waits for the legs under way
 
     def __init__(self, address: str, port: TablePort, stations: dict[str, str], load_s: float = 2.0,
@@ -336,11 +340,38 @@ class TransportAgent(Agent):
             if self.table_state not in ("Stopped", "Aborted"):
                 return f"the table changes mode only while Stopped, not {self.table_state}"
             self.unit_mode = mode
+        elif action == BACK_IN_SERVICE:
+            return await self._back(arguments)
         else:
             return await super().control(action, arguments)
         self.trace("module", event=action, state=self.table_state, mode=self.unit_mode)
         await self.publish_state()
         await self._announce(self.lifecycle)
+        return None
+
+    async def _back(self, arguments: dict) -> str | None:
+        """A shuttle out of service back in service (``back in service``): why not, or None."""
+        try:
+            shuttle = int(arguments.get("shuttle"))
+        except (TypeError, ValueError):
+            return f"which shuttle? {arguments.get('shuttle')!r}"
+        if shuttle not in self.out:
+            return f"shuttle {shuttle} is not out of service"
+        back = getattr(self.port, "back", None)
+        if back is None:
+            return "this table cannot take a shuttle back in service"
+        why, freed = await self._table(back, shuttle, self.clock.now())
+        if why:
+            return why
+        self.out.discard(shuttle)
+        self.trace("table", event="back", shuttle=shuttle)
+        for station in freed:
+            self.blocked.discard(station)
+            self.trace("table", event="unblocked", shuttle=shuttle, station=station)
+            if station in self.agents:
+                await self.events.publish(STATION_BLOCKED, agent=self.agents[station], station=station,
+                                          shuttle=shuttle, blocked=False)
+        await self.publish_state()
         return None
 
     def _taken(self) -> set[int]:

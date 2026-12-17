@@ -250,6 +250,7 @@ class CoordinatedTablePort:
         self._last_t = 0.0
         self.out: set[int] = set()             # shuttles out of service (switched off, a fault not cleared)
         self._faulted: dict[int, float] = {}   # since when a shuttle reads in a fault
+        self.blocks: dict[int, list[str]] = {}  # the stations a shuttle out of service blocks (on their dock)
         g = self.graph
         lay = getattr(g, "routing", g.layout)       # the xbot-sized slots (the graph's cells may be finer)
         fine_of = getattr(g, "_fine_of", lambda c: frozenset([c]))
@@ -484,6 +485,25 @@ class CoordinatedTablePort:
                 for name, st in self.graph.stations.items():
                     if self.at[x] == st.dock:              # on a station's dock: that station blocked
                         self.events.append((t, x, "blocked", name))
+                        self.blocks.setdefault(x, []).append(name)
+
+    def back(self, shuttle: int, now: float) -> tuple[str | None, list[str]]:
+        """A shuttle out of service back in service (a person cleared it: switched on again, or put back on
+        the table): the PMC asked to recover it; read fine, it takes legs again and the stations it blocked
+        are free. (Why not, the stations freed.)"""
+        if shuttle not in self.out:
+            return f"shuttle {shuttle} is not out of service", []
+        recover = getattr(self.driver, "recover", None)
+        if recover is not None:
+            recover([shuttle])
+        r = self.driver.read()[shuttle]
+        if r.state == "off" or (r.state == "fault" and "OBSTACLE" not in r.detail):
+            return f"shuttle {shuttle} still reads {r.state} ({r.detail or 'no detail'})", []
+        self.out.discard(shuttle)
+        self._faulted.pop(shuttle, None)
+        self.coord.pin(shuttle, False)             # (held at the dock it went out on: free to move again)
+        self.at[shuttle] = self._where(r.x, r.y) or f"lost:{shuttle}"
+        return None, self.blocks.pop(shuttle, [])
 
     def _chain(self, station: str) -> list[str]:
         st = self.graph.stations.get(station)

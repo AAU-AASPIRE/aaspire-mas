@@ -161,6 +161,49 @@ def test_a_shuttle_out_of_service_puts_its_unit_in_quarantine_and_the_rest_go_on
     assert victim.shuttle in planned.port.out and planned.port.driver.collisions == []
 
 
+def test_a_shuttle_back_in_service_carries_again_and_the_station_it_blocked_is_planned_with_again():
+    import asyncio
+    from aaspire_mas.baby.transport_agent import BACK_IN_SERVICE
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            planned = await start_planned("lab", 3)
+            port, transport = planned.port, planned.transport
+            batch = await order(planned.line, 9, wip=3, steps=planned.steps, settings=planned.settings)
+            await runtime.clock.sleep(12.0)
+            while True:
+                victim = next((u for u in batch.units if u.shuttle is not None and not u.complete
+                               and port.docked.get(u.shuttle, (0, (None, None)))[1][1] in ("Stoppering", "Stoppering2")),
+                              None)
+                if victim is not None:
+                    break
+                await runtime.clock.sleep(0.1)
+            station = port.docked[victim.shuttle][1][1]
+            assert await transport.control(BACK_IN_SERVICE, {"shuttle": victim.shuttle}) == \
+                f"shuttle {victim.shuttle} is not out of service"
+            port.driver.accident(victim.shuttle)
+            while victim.shuttle not in transport.out or not transport.blocked:
+                await runtime.clock.sleep(0.1)
+            blocked = set(transport.blocked)
+            await runtime.clock.sleep(20.0)                      # a person clears it
+            left_out = [u for u in batch.units if not u.complete and u.blocked and u is not victim]
+            refused = await transport.control(BACK_IN_SERVICE, {"shuttle": victim.shuttle})
+            back_at = runtime.clock.now()
+            await runtime.clock.sleep(1.0)
+            left_out = [dict(u.blocked) for u in left_out]
+            await asyncio.wait_for(batch.done.wait(), 1800.0)
+            return planned, batch, victim, station, blocked, left_out, refused, back_at
+    planned, batch, victim, station, blocked, left_out, refused, back_at = run(main(), SimClock())
+    assert refused is None and blocked == {station}
+    assert victim.shuttle not in planned.port.out and not planned.transport.out and not planned.transport.blocked
+    assert left_out and not any(left_out)                                 # taken back when it was free
+    others = [u for u in batch.units if u is not victim]
+    assert all(u.complete for u in others)
+    later = [u for u in others if u.released_at > back_at]
+    assert any(u.shuttle == victim.shuttle for u in later)                # it carries again
+    assert planned.port.driver.collisions == []
+
+
 def test_the_transport_agent_restarted_after_a_crash_carries_on_with_what_it_carried():
     from aaspire_mas import OneShot
 

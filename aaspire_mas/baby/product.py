@@ -139,6 +139,7 @@ class RecipeProduct(Agent):
         self.held_up = False                              # and its shuttle waits to get into the station
         self.held_times: dict[str, float] = {}            # then, the table's travel from there to each station
         self.switched: set[str] = set()                   # the steps it switched station for (once per step)
+        self.blocked: dict[str, set[str]] = {}            # station blocked: the steps it was left out of for it
         self._choosing = asyncio.Lock()
         self.carrier = self.settings.transport            # the transport agent that carries it (found at start)
         self.planner = Planner(self, self.settings.horizon, self.settings.answer_seconds, policy=self.settings.policy,
@@ -154,6 +155,7 @@ class RecipeProduct(Agent):
             self.at, self.moves = previous.at, previous.moves
             self.released_at, self.in_question = previous.released_at, previous.current
             self.planner.booked, self.planner.left_out = previous.planner.booked, previous.planner.left_out
+            self.blocked = previous.blocked
         self.context.update(unit=self.unit, product=address.rsplit("-", 1)[0])
 
     @property
@@ -236,6 +238,25 @@ class RecipeProduct(Agent):
         """The plan is to be made again (woken if it waits)."""
         self.replan_why = why
         self._replan.set()
+
+    def leave_out_blocked(self, station: str) -> None:
+        """A station blocked: planned without it for every step still to do (and taken back when it is free:
+        not the steps that left it out for failing them)."""
+        steps = self.blocked.setdefault(station, set())
+        for step in self.graph.tasks:
+            left_out = self.planner.left_out.setdefault(step, set())
+            if step not in self.graph.done and station not in left_out:
+                left_out.add(station)
+                steps.add(step)
+
+    def station_free(self, station: str) -> None:
+        """A blocked station free again (its shuttle back in service): planned with again."""
+        steps = self.blocked.pop(station, None)
+        if steps is None:
+            return
+        for step in steps:
+            self.planner.left_out.get(step, set()).discard(station)
+        self.replan(f"{station} is free again")
 
     async def control(self, action: str, arguments: dict) -> str | None:
         if action == QUARANTINE:
@@ -533,9 +554,7 @@ class RecipeProduct(Agent):
     def _not_carried(self, to: str, why: str) -> bool:
         self.trace("transport", event="not carried", to=to, why=why)
         if "is blocked" in why and to not in (WAIT, OUTFEED):     # the station: planned without it
-            for step in self.graph.tasks:
-                if step not in self.graph.done:
-                    self.planner.left_out.setdefault(step, set()).add(to)
+            self.leave_out_blocked(to)
         elif "its shuttle" in why and "out of service" in why and not self.quarantined:
             self.shuttle_out = True
             self.quarantined = why
@@ -574,7 +593,7 @@ class FaultWatch(Cyclic):
 
 class BlockWatch(Cyclic):
     """A station blocked (a shuttle out of service on its dock: the transport agent's ``StationBlocked``):
-    planned without it from now on."""
+    planned without it until it is free again (``blocked=False``: the shuttle back in service)."""
     matches = NOTHING
     critical = False
 
@@ -584,9 +603,10 @@ class BlockWatch(Cyclic):
         if event is None:
             return
         blocked = str(event.data.get("agent"))
-        for step in agent.graph.tasks:
-            if step not in agent.graph.done:
-                agent.planner.left_out.setdefault(step, set()).add(blocked)
+        if event.data.get("blocked") is False:
+            agent.station_free(blocked)
+            return
+        agent.leave_out_blocked(blocked)
         if blocked in {resource for _, resource, _ in agent.planner.bookings}:
             agent.replan(f"{blocked} is blocked (a shuttle out of service on its dock)")
 
