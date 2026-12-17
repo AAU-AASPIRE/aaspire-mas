@@ -268,6 +268,9 @@ PACKML_NUMBERS = {name: number for number, name in enumerate(
      "HOLDING", "HELD", "UNHOLDING", "SUSPENDING", "UNSUSPENDING", "RESETTING", "COMPLETING", "COMPLETE"))}
 UNIT_MODE_NUMBERS = {"INVALID": 0, "PRODUCTION": 1, "MAINTENANCE": 2, "MANUAL": 3}
 NAMED_FIELDS = {"PackMLState": PACKML_NUMBERS, "PackMLMode": UNIT_MODE_NUMBERS}
+# The module's own series: ``module_state`` since its state is written by name (modreg, 17 Dec: a measurement of
+# its own, InfluxDB keeping a field's type per measurement), ``state_module`` for a module registered before.
+MODULE_SERIES = ("module_state", "state_module")
 SUCCEEDED, FAILED, ABORTED = 3, 4, 5
 SECRETS = Path(__file__).resolve().parents[3] / "deploy" / "aas" / ".env"
 
@@ -276,7 +279,8 @@ class DmpExecutor(Executor):
     """Runs a skill through the AAS server: each command an Operation of the module's Skills submodel
     (``<Skill>.Start.Start``, ``Occupy.Start.Start``, ...), invoked there and carried by the DMP to the
     module's OPC UA method; the state read from the series the DMP writes to InfluxDB. The series are
-    named as the DMP names them today: ``state_module`` (``PackMLState``, by name: read as its number),
+    named as the DMP names them today: ``module_state`` (``PackMLState``, by name: read as its number; or
+    ``state_module``, by number, for a module registered before 17 Dec),
     ``state_<skill>``
     (``<Skill>_State``, ``<Skill>_Result_<name>``); the Variables submodel says which (to be read from
     there). InfluxDB is ``influx``, else ``INFLUX_URL`` (the lab stack's container sets it), else this
@@ -319,11 +323,14 @@ class DmpExecutor(Executor):
         found = json.loads(self._post(f"{self.server}/submodels/{sm}/submodel-elements/{path}/invoke", body))
         return {v["value"]["idShort"]: v["value"].get("value") for v in found.get("outputArguments") or []}
 
-    def rows(self, measurement: str, since: datetime, field_: str | None = None) -> list[dict]:
-        """The rows of a series of this module since ``since``, oldest first: time, field, value."""
+    def rows(self, measurement: str | tuple[str, ...], since: datetime, field_: str | None = None) -> list[dict]:
+        """The rows of a series of this module since ``since`` (``measurement``: one, or any of several), oldest
+        first: time, field, value."""
         only = f' and r["_field"] == "{field_}"' if field_ else ""
+        names = (measurement,) if isinstance(measurement, str) else measurement
+        which = " or ".join(f'r["_measurement"] == "{m}"' for m in names)
         flux = (f'from(bucket: "{self.bucket}") |> range(start: {since.strftime("%Y-%m-%dT%H:%M:%S.%fZ")}) '
-                f'|> filter(fn: (r) => r["_measurement"] == "{measurement}" and r["asset"] == "{self.asset}"{only})')
+                f'|> filter(fn: (r) => ({which}) and r["asset"] == "{self.asset}"{only})')
         text = self._post(f"{self.influx}/api/v2/query?org={self.org}", {"query": flux},
                           {"Authorization": f"Token {self.token}", "Accept": "application/csv"}).decode()
         table = [row for row in csv.reader(text.splitlines()) if row]
@@ -353,7 +360,7 @@ class DmpExecutor(Executor):
 
     def state(self) -> int | None:
         """The module's state as the DMP last wrote it."""
-        module = self.rows("state_module", datetime.now(timezone.utc) - timedelta(hours=1), "PackMLState")
+        module = self.rows(MODULE_SERIES, datetime.now(timezone.utc) - timedelta(hours=1), "PackMLState")
         return int(module[-1]["value"]) if module else None
 
     def _to_execute(self, session: str) -> None:
@@ -362,13 +369,27 @@ class DmpExecutor(Executor):
         if state != EXECUTE:
             if state == ABORTED_MODULE:
                 self.invoke("Clear.Start.Start", Session=session)
-                self.wait("state_module", "PackMLState", lambda v: v == STOPPED, since)
+                self.wait(MODULE_SERIES, "PackMLState", lambda v: v == STOPPED, since)
                 state = STOPPED
             if state != IDLE:
                 self.invoke("Reset.Start.Start", Session=session)
-                self.wait("state_module", "PackMLState", lambda v: v == IDLE, since)
+                self._reach(IDLE, STOPPED, since)
             self.invoke("Start.Start.Start", Session=session)
-            self.wait("state_module", "PackMLState", lambda v: v == EXECUTE, since)
+            self._reach(EXECUTE, IDLE, since)
+
+    def _reach(self, wanted: int, came_from: int, since: datetime) -> None:
+        """Until the module shows ``wanted`` after ``came_from`` (the newest row first: one older than the
+        state it was commanded from does not count); an abort meanwhile is not cleared: it ends here."""
+        end = time.monotonic() + self.timeout
+        while True:
+            seen = self.wait(MODULE_SERIES, "PackMLState", lambda v: v in (wanted, ABORTED_MODULE, came_from), since)
+            if seen == wanted:
+                return
+            if seen == ABORTED_MODULE:
+                raise Failed(f"{self.asset} was aborted on its way to state {wanted}")
+            if time.monotonic() > end:
+                raise Failed(f"{self.asset}: PackMLState did not reach {wanted} in {self.timeout:.0f} s")
+            time.sleep(self.poll)
 
     @staticmethod
     def _accepted(answer: dict) -> bool:
@@ -397,7 +418,10 @@ class DmpExecutor(Executor):
         state = self.state()
         if state != STOPPED:
             self.invoke("Clear.Start.Start" if state == ABORTED_MODULE else "Stop.Start.Start", Session=session)
-            self.wait("state_module", "PackMLState", lambda v: v == STOPPED, since)
+            if state == ABORTED_MODULE:
+                self.wait(MODULE_SERIES, "PackMLState", lambda v: v == STOPPED, since)
+            else:
+                self._reach(STOPPED, state, since)
 
     def _occupied(self, session: str, act) -> int:
         try:

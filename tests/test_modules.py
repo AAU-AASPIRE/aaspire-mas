@@ -143,6 +143,7 @@ def test_through_the_dmp_the_line_stops_the_module_and_sets_its_mode_occupied_fo
     class Stand(DmpExecutor):
         def __init__(self, state, accept_mode=True):
             self.now, self.accept_mode, self.calls = state, accept_mode, []
+            self.timeout, self.poll = 10.0, 0.0
 
         def invoke(self, path, **inputs):
             self.calls.append((path.split(".")[0], inputs.get("Mode")))
@@ -181,6 +182,7 @@ def test_through_the_dmp_the_module_state_is_read_by_name_or_by_number():
             self.asset, self.bucket, self.org, self.influx, self.token = "FillingModuleAAS", "b", "o", "http://influx", "t"
 
         def _post(self, url, body, headers=None):
+            self.query = body["query"]
             return ("\r\n,result,table,_time,_field,_value\r\n"
                     ",_result,0,2026-12-17T10:00:00Z,PackMLState,2\r\n"
                     ",_result,0,2026-12-17T10:00:01Z,PackMLState,IDLE\r\n"
@@ -190,3 +192,5 @@ def test_through_the_dmp_the_module_state_is_read_by_name_or_by_number():
     stand = Stand()
     assert [r["value"] for r in stand.rows("state_module", datetime.now(timezone.utc))] == [2.0, 4, 3, 6]
     assert stand.state() == EXECUTE
+    # Both of the module's series: by name (module_state, since 17 Dec), by number (state_module, before).
+    assert 'r["_measurement"] == "module_state" or r["_measurement"] == "state_module"' in stand.query
