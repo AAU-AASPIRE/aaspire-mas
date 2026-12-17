@@ -350,3 +350,25 @@ def test_a_stock_is_refilled_through_the_gateway_in_any_state_of_the_line():
     assert "holds 0 to 7, not 8" in refused[2]["refused"] and "did not answer" in refused[3]["refused"]
     assert [c["command"] for c in commands] == ["refill filler", "refill filler", "explode filler", "refill filler",
                                                 "refill nobody"]                  # each journaled, by whom and why
+
+
+def test_a_shuttle_is_taken_back_in_service_through_the_gateway_once_cleared():
+    """A shuttle out of service on the Stoppering's dock (it blocks the station): a person clears it and says so
+    through the gateway; the transport agent takes it back and the station is free again."""
+    from aaspire_mas.baby.planned_line import start_planned
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            planned = await start_planned("lab", 3)
+            transport, port = planned.transport, planned.port
+            gateway = Gateway(runtime.transport, state=EXECUTE)
+            refused = [await gateway.shuttle(2, "operator", ""), await gateway.shuttle(2, "operator", "it is fine")]
+            port.out.add(2)
+            transport.out.add(2)
+            back = await gateway.shuttle(2, "operator", "cleared the isolator, the vial taken off")
+            return refused, back, sorted(transport.out), gateway.commands
+    refused, back, out, commands = run(main(), SimClock())
+    assert [r["accepted"] for r in refused] == [False, False]
+    assert "who gives it" in refused[0]["refused"] and "not out of service" in refused[1]["refused"]
+    assert back["accepted"] and back["orders"][0]["agent"] == "transport" and out == []
+    assert [c["command"] for c in commands] == ["back in service shuttle 2"] * 3
