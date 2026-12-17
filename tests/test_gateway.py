@@ -167,3 +167,43 @@ def test_the_line_stops_its_modules_and_changes_mode_only_while_stopped_and_runs
     batch, kept = run(main(), SimClock())
     assert sum(u.complete for u in batch.units) == 2
     assert b'"mode": "Production"' in kept[0].payload
+
+
+def test_a_machine_that_does_not_stop_aborts_the_line_and_the_mode_is_changed_from_aborted():
+    """Strict stop: a module that does not reach Stopped aborts the line (every machine aborted, the entry
+    saying which did not stop). From Aborted the mode is changed (the modules cleared to Stopped), and the
+    line, back in Production, is reset."""
+    from aaspire_mas.protocols.modules import (ABORTED as MODULE_ABORTED, EXECUTE as MODULE_EXECUTE, STOPPED as MODULE_STOPPED,
+                                               ModuleError)
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            clock = runtime.clock
+            planned = await planned_line.start_planned("lab", 2)
+            moduled = {n: r for n, r in planned.line.resources.items() if r.module is not None}
+            stuck = sorted(moduled)[0]
+
+            async def cannot_stop(session, timeout):
+                raise ModuleError("a vial stuck in the gripper", MODULE_EXECUTE)
+            moduled[stuck].module.stop = cannot_stop
+            gateway = Gateway(runtime.transport)
+            assert (await gateway.command("stop", "test", "end of the shift"))["accepted"]
+            for _ in range(120):
+                if gateway.state != STOPPING:
+                    break
+                await clock.sleep(1)
+            assert gateway.state == ABORTED, gateway.commands[-1]
+            entry = gateway.commands[-1]
+            assert entry["command"] == "aborted" and stuck in entry["why"] and "vial stuck" in entry["why"]
+            assert all(r.module.state == MODULE_ABORTED for r in moduled.values())
+            assert all(m["state"] == "Aborted" for m in await gateway.machines())
+            del moduled[stuck].module.stop                  # the vial taken out
+            manual = await gateway.command("mode", "test", "take the vial out", mode="Manual")
+            assert manual["accepted"] and "not_followed" not in manual and gateway.state == ABORTED
+            assert all(r.module.state == MODULE_STOPPED and r.module.mode == 3 for r in moduled.values())
+            assert all(m["mode"] == "Manual" for m in await gateway.machines())
+            assert (await gateway.command("mode", "test", "done", mode="Production"))["accepted"]
+            assert (await gateway.command("reset", "test", "done"))["accepted"] and gateway.state == IDLE
+            assert all(r.module.state == MODULE_EXECUTE for r in moduled.values())
+            assert all(m["state"] == "Execute" for m in await gateway.machines())
+    run(main(), SimClock())

@@ -10,16 +10,21 @@ the agents' kinds as their interfaces say (``agent/<name>/interface``):
 | start | Idle | Execute | batches resumed: units admitted |
 | hold | Execute | Held | units and batches paused: a unit finishes the step it runs, then waits; no unit admitted |
 | unhold | Held | Execute | units and batches resumed |
-| stop | Idle, Execute, Held | Stopping, then Stopped | batches paused (no unit admitted), units resumed: the ones on the line finish; once no unit is left, every resource's module stopped (its Stopping procedure), then Stopped |
+| stop | Idle, Execute, Held | Stopping, then Stopped | batches paused (no unit admitted), units resumed: the ones on the line finish; once no unit is left, every machine stopped (a module's Stopping procedure, the table's legs ended); Stopped once every machine shows Stopped, else Aborted |
 | abort | any but Aborted | Aborted | units and batches paused, every resource's module aborted at once (its skill with it) |
 | reset | Stopped, Aborted | Idle | every resource's module recovered (Reset, Start: to Execute); from Aborted also the units on the line to quarantine (a step aborted under them: never on with a guess) |
-| mode | Stopped | Stopped | every resource's module put in the unit mode (``{"command": "mode", "mode": "Manual"}``): stopped, the mode set, left Stopped; in Maintenance and Manual released by its agent for an operator |
+| mode | Stopped, Aborted | the same | every machine put in the unit mode (``{"command": "mode", "mode": "Manual"}``): stopped, the mode set, left Stopped; in Maintenance and Manual released by its agent for an operator |
 
 Outside Production the line is the operators' (BCO, refilling, reconfiguring, a product change): start and
 reset are refused until it is put back in Production, so no agent admits, bids for or runs a step; abort is
-taken in every mode. A mode is changed only while the line is Stopped, as a module's only while it is.
-A command the line takes is accepted even where an agent did not follow its order: those are listed with
-why (``not_followed``), e.g. a module an operator still holds.
+taken in every mode. A mode is changed only while the line is Stopped or Aborted (a module's: brought
+to Stopped first). A command the line takes is accepted even where an agent did not follow its order:
+those are listed with why (``not_followed``), e.g. a module an operator still holds.
+
+The stop is strict (the user, 17 Dec): the line is Stopped only when every machine shows it is
+(``resource/*/state``: Stopped, or no machine of its own). A machine that refuses the order, faults (Aborted)
+or is not Stopped ``stop_seconds`` after its answer aborts the line (every machine aborted, as by the
+abort command, the entry ``aborted`` saying which did not stop); the operators then find why and reset.
 
 (Confirmed by the user on 14 Dec: hold, stop and abort as above; the orchestrator switched only while the
 line is stopped.) The orchestrator is switched (``mas`` or ``bt``) only in Idle or Stopped. Under ``bt`` the
@@ -55,7 +60,7 @@ COMMANDS = {  # command: (the states it is taken in, the state it leads to)
     "stop": ({IDLE, EXECUTE, HELD}, STOPPING),
     "abort": ({IDLE, EXECUTE, HELD, STOPPING, STOPPED}, ABORTED),
     "reset": ({STOPPED, ABORTED}, IDLE),
-    "mode": ({STOPPED}, STOPPED),
+    "mode": ({STOPPED, ABORTED}, None),               # the line stays where it is
 }
 PRODUCTION_ONLY = ("start", "reset")             # refused outside Production
 ORCHESTRATORS = ("mas", "bt")
@@ -66,12 +71,13 @@ MACHINES = (RESOURCE, TRANSPORT)                  # the agents with a machine of
 class Gateway:
     """The line's state machine and its commands. ``state``: where it begins (Execute: the agents of a line
     already started admit their orders, as before there was a gateway). ``seconds``: how long an agent has to
-    answer an order; ``module_seconds``: one that moves its module (stop, reset, a mode)."""
+    answer an order; ``module_seconds``: one that moves its module (stop, reset, a mode); ``stop_seconds``:
+    how long after its answer a machine has to show Stopped before the line is aborted."""
 
     def __init__(self, transport, orchestrator: str = "mas", state: str = EXECUTE, seconds: float = 3.0,
-                 module_seconds: float = 120.0):
+                 module_seconds: float = 120.0, stop_seconds: float = 10.0):
         self.transport, self.orchestrator, self.state, self.seconds = transport, orchestrator, state, seconds
-        self.module_seconds = module_seconds
+        self.module_seconds, self.stop_seconds = module_seconds, stop_seconds
         self.mode = PRODUCTION
         self.commands: list[dict] = []
         self.since = time.time()
@@ -142,8 +148,7 @@ class Gateway:
             orders = (await self._orders((BATCH,), PAUSE, by, why, found)
                       + await self._orders((PRODUCT,), RESUME, by, why, found))
         elif command == "abort":
-            orders = (await self._orders((PRODUCT, BATCH), PAUSE, by, why, found)
-                      + await self._orders(MACHINES, ABORT, by, why, found, only_taking=True, arguments={"reason": why}))
+            orders = await self._abort_orders(by, why, found)
         elif command == "reset" and self.state == ABORTED:
             orders = (await self._orders(MACHINES, RECOVER, by, why, found, only_taking=True, seconds=self.module_seconds)
                       + await self._orders((PRODUCT,), QUARANTINE, by, why, found, only_taking=True)
@@ -155,7 +160,7 @@ class Gateway:
                                         arguments={"mode": mode}, seconds=self.module_seconds)
             self.mode = mode                         # the modules that followed are in it; the others said why not
             command = f"mode {mode}"
-        await self._enter(target)
+        await self._enter(target or self.state)
         if target == STOPPING:
             self._watch = asyncio.ensure_future(self._until_stopped(by))
         return self._answer(command, by, why, True, "", orders)
@@ -173,8 +178,14 @@ class Gateway:
         await self.publish()
         return self._answer(f"orchestrator {orchestrator}", by, why, True, "")
 
+    async def _abort_orders(self, by: str, why: str, found: dict) -> list[dict]:
+        """Units and batches paused, every machine aborted at once."""
+        return (await self._orders((PRODUCT, BATCH), PAUSE, by, why, found)
+                + await self._orders(MACHINES, ABORT, by, why, found, only_taking=True, arguments={"reason": why}))
+
     async def _until_stopped(self, by: str) -> None:
-        """Stopping until no unit is left on the line; then every resource's module stopped, and Stopped."""
+        """Stopping until no unit is left on the line; then every machine stopped, and Stopped once every
+        one shows it; if one does not, Aborted."""
         while self.state == STOPPING:
             found = await self.interfaces()
             if not (await self.agents(found)).get(PRODUCT):
@@ -183,11 +194,38 @@ class Gateway:
                                             seconds=self.module_seconds)
                 if self.state != STOPPING:                # aborted meanwhile
                     return
+                missing = await self._not_stopped(orders)
+                if self.state != STOPPING:
+                    return
+                if missing:
+                    why = f"the line did not reach Stopped: {'; '.join(missing)}"
+                    orders += await self._abort_orders(by, why, await self.interfaces())
+                    await self._enter(ABORTED)
+                    self._answer("aborted", by, why, True, "", orders)
+                    await self.publish()
+                    return
                 await self._enter(STOPPED)
                 self._answer("stopped", by, why, True, "", orders)
                 await self.publish()
                 return
             await asyncio.sleep(1.0)
+
+    async def _not_stopped(self, orders: list[dict]) -> list[str]:
+        """The machines that did not stop, and why: refused the order at once; Aborted at once; any other
+        state still shown ``stop_seconds`` after the answers."""
+        refused = [f"{o['agent']} refused: {o.get('why', '')}" for o in orders if not o["accepted"]]
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.stop_seconds
+        while True:
+            ordered = {o["agent"] for o in orders}           # a machine's agent gone keeps its last state
+            shown = {m["agent"]: m["state"] for m in await self.machines() if m["agent"] in ordered}
+            aborted = [f"{a} is Aborted" for a, s in shown.items() if s == "Aborted"]
+            other = [f"{a} is {s}" for a, s in shown.items() if s not in (None, "Stopped", "Aborted")]
+            if refused or aborted or not other:
+                return refused + aborted
+            if loop.time() >= deadline or self.state != STOPPING:
+                return other
+            await asyncio.sleep(0.5)
 
     async def _enter(self, state: str) -> None:
         if state != self.state:
