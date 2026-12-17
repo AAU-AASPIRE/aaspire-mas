@@ -284,6 +284,29 @@ def test_by_default_the_windowed_planner_on_a_free_layout_and_the_coordinator_wh
     assert isinstance(port.coord, Coordinator)
 
 
+def test_a_shuttle_with_no_place_free_in_its_station_s_queue_is_held_up():
+    """Three shuttles to Capping (a dock and one queue place): the third is not even sent (no place free to
+    go to), and is held up after ``HELD_S``, so its unit can choose another station; the one in the queue
+    waits its turn there."""
+    from aaspire_mas.baby.planar_port import HELD_S, CoordinatedTablePort
+    from aaspire_mas.baby.planned_line import layout, routes
+    from planar.sim_driver import SimDriver
+    graph = CoordinatedTablePort(layout("lab"), routes("lab"), SimDriver(layout("lab"), {1: (0.06, 0.18, 0.0)})).graph
+    places = [graph.places[f"Q:Infeed:{k}"] for k in (1, 2, 3)]
+    port = CoordinatedTablePort(layout("lab"), routes("lab"),
+                                SimDriver(layout("lab"), {k + 1: (p.x, p.y, 0.0) for k, p in enumerate(places)}))
+    port.start(0.0)
+    for x in (1, 2, 3):
+        port.submit(x, (x,), [(f"u{x}:cap", "Capping", 0.0, 100.0, True)], None, 0.0)
+    t, held = 0.0, {}
+    while t < 60.0:
+        t += 0.05
+        port.tick(t)
+        held.update({x: t for x in (1, 2, 3) if x not in held and port.held_up(x)})
+    assert port.at == {1: "D:Capping", 2: "Q:Capping:1", 3: "Q:Infeed:3"}
+    assert list(held) == [3] and held[3] < HELD_S + 0.2 and port.held_up(3) == "Capping"
+
+
 def test_the_travel_from_where_a_shuttle_is_counts_the_way_the_table_goes():
     """Held up by Stoppering2 (corner-clear-turned, where Filling2 was until 11 Dec): Stoppering2 is the
     nearer, though from the Infeed (the unit's last station, what it would count) Filling is."""

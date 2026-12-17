@@ -440,7 +440,11 @@ class CoordinatedTablePort:
         way = getattr(self.coord, "way", None)
         for x in self.shuttles:
             station = self.legs[x][0][1] if self.legs[x] else None
-            if way is not None and x in self.moving and station not in (None, self.end, WAIT) and not list(way(x)):
+            to_station = station not in (None, self.end, WAIT) and x not in self.docked and x not in self.out
+            # sent there with no route (its dock taken), or not sent at all: no place free in its queue
+            unrouted = way is not None and x in self.moving and not list(way(x))
+            unsent = x not in self.moving and self.at.get(x) not in self._chain(station or "")
+            if to_station and (unrouted or unsent):
                 self._held_since.setdefault(x, t)
             else:
                 self._held_since.pop(x, None)
