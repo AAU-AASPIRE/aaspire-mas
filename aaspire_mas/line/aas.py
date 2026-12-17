@@ -178,6 +178,29 @@ def start_inputs(module: dict, name: str) -> set[str]:
     return {v["value"]["idShort"] for v in start.get("inputVariables") or [] if isinstance(v.get("value"), dict)}
 
 
+def expected_duration(module: dict, name: str, arguments: dict[str, float] | None = None) -> float | None:
+    """How long the skill is expected to take for ``arguments`` (seconds): its ``ExpectedDuration``, an expression
+    over its parameters that modreg writes from the module's spec (modgen.timing), the parameters not given at
+    their values in its Start. None where its AAS says nothing, or a name has no value."""
+    element = skill_element(module, name)
+    found = at(element, "ExpectedDuration") if element is not None else None
+    if not found or found.get("value") in (None, ""):
+        return None
+    values = {}
+    for variable in (at(element, "Start", "Start") or {}).get("inputVariables") or []:
+        given = variable.get("value") if isinstance(variable.get("value"), dict) else {}
+        try:
+            values[given["idShort"]] = float(given["value"])
+        except (KeyError, TypeError, ValueError):
+            pass
+    values.update({k: float(v) for k, v in (arguments or {}).items()})
+    from modgen.timing import evaluate
+    try:
+        return max(0.0, evaluate(found["value"], values))
+    except (KeyError, ValueError, ZeroDivisionError, SyntaxError):
+        return None
+
+
 class Refusal(list):
     """Why a resource offers nothing; ``busy``: only because of its own state now, which changes."""
     busy = False

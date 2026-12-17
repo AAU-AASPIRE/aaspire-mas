@@ -61,8 +61,8 @@ from aaspire_mas.protocols.travel import Stationed
 from aaspire_mas.protocols.quotes import (AFTER_RECONFIGURATION, BUSY, CANNOT_DO, QUOTE, QUOTING, READY,
                                           REQUEST as REQUEST_QUOTE, UNAVAILABLE, Quote)
 
-from .aas import (HELD_BY, HOLDING, OCCUPANCY, AasServer, Offer, is_module, meanings, offer, start_inputs, state_element,
-                  state_of, submodel)
+from .aas import (HELD_BY, HOLDING, OCCUPANCY, AasServer, Offer, expected_duration, is_module, meanings, offer,
+                  start_inputs, state_element, state_of, submodel)
 from .execute import Executor, Failed, rebuild, reconfigure
 
 ROLE = i40.PROVIDER
@@ -362,7 +362,8 @@ class ResourceAgent(Stocked, Moduled, Stationed, Agent):
         return message.answer(QUOTE, [(await self.quote(message)).element()], quotes.PROVIDER)
 
     async def quote(self, request: i40.I40Message) -> Quote:
-        """What it could do for the requested step and when: nothing reserved."""
+        """What it could do for the requested step and when: nothing reserved. How long the step takes is its
+        skill's for the step's arguments (``ExpectedDuration`` in its AAS), else what the requester expects."""
         given = state_of(request.elements[1:])
         if any(e.get("idShort") == "Timing" for e in request.elements[1:]):   # the planner's (both lines)
             after, duration, priority = timing_of(request.elements[1:])
@@ -376,7 +377,8 @@ class ResourceAgent(Stocked, Moduled, Stationed, Agent):
         if found.offer is not None:
             unit = request.context.get("unit") or request.sender      # bookings are the unit's, not its agent's
             quote.skill, quote.arguments, quote.station = found.offer.skill, dict(found.offer.arguments), found.offer.station
-            quote.duration, quote.setup = duration, found.setup
+            own = expected_duration(self.module, found.offer.skill, found.offer.arguments)
+            quote.duration, quote.setup = own if own is not None else duration, found.setup
             # each window with the changeover on either side, so the unit's own fits between them with it
             quote.busy = [self.bookings.window(b) for b in self.bookings.blocking(now, unit, priority)]
             quote.earliest = self.bookings.earliest(found.setup + duration, after, now, unit, priority)
