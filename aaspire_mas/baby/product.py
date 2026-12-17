@@ -48,6 +48,7 @@ from aaspire_mas.protocols.cnp import Initiator, LateProposals
 from aaspire_mas.protocols.events import (DOWN, LATE, PLAN_CHANGED, RECONFIGURED, RELEASED, RELOCATED, STEP_FAILED,
                                           SUSPECTED, Events)
 from aaspire_mas.protocols.modules import MODULE_FAULT, MODULE_STATE
+from aaspire_mas.protocols.stock import RESTOCKED, STOCK_LOW
 from aaspire_mas.protocols.planning import Graph, Planner, Slot, Task, leg_of, priority
 from aaspire_mas.protocols.travel import Pose, TableTravel, TravelModel
 from aaspire_mas.protocols.quotes import QUOTING, REQUESTER as QUOTE_REQUESTER
@@ -187,7 +188,7 @@ class RecipeProduct(Agent):
 
     async def setup(self) -> None:
         self._events = await self.events.subscribe(RECONFIGURED, RELOCATED, STEP_FAILED, DOWN, MODULE_FAULT, MODULE_STATE,
-                                                   history=False)
+                                                   STOCK_LOW, RESTOCKED, history=False)
         self.publishes(*(f"events/{k}/{self.address}" for k in (PLAN_CHANGED, LATE, SUSPECTED, RELEASED)))
         for behaviour in (Work(), Renewals(self.settings.renew_seconds), Watch(), LateProposals()):
             self.add_behaviour(behaviour)
@@ -648,7 +649,7 @@ class HeldWatch(Cyclic):
 
 class Watch(Cyclic):
     """Line events that touch the plan: a resource booked that was reconfigured (quotes change), failed
-    a step or went down."""
+    a step, went down or ran low on stock; a resource restocked (it can be had again)."""
     matches = NOTHING
     critical = False
 
@@ -661,5 +662,5 @@ class Watch(Cyclic):
         source = str(event.data.get("agent") or event.source)
         if event.kind == MODULE_STATE and event.data.get("state") != "Execute":
             return                                       # a fault comes as ModuleFault; back in Execute: below
-        if event.kind in (RECONFIGURED, RELOCATED, MODULE_STATE) or source in booked:
+        if event.kind in (RECONFIGURED, RELOCATED, MODULE_STATE, RESTOCKED) or source in booked:
             agent.replan(f"{event.kind} from {source}")

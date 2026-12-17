@@ -30,6 +30,11 @@ for which unit and step, planned or described), its window is placed after the f
 never takes the module from a unit already promised a slot, and ``Reconfigured`` tells the line that
 its quotes changed. A failed step is ``StepFailed``.
 
+**Stock** (``aaspire_mas.protocols.stock``): what its skills use up or fill (stoppers, a robot's nest),
+counted per run that ended well; a skill that draws on an empty stock is **Unavailable**, the call to
+refill or empty it goes out as ``StockLow`` once it runs low, and a person's ``refill`` order brings it
+back. A skill whose Start takes ``Slot`` and ``Nest`` is given the nest's next slot.
+
 Custody (vocabulary 0.7): the agent keeps which products its resource has, from the Receiving it
 carried out to the Releasing, as a lease the product agent's calls renew (``CUSTODY_SECONDS``).
 """
@@ -50,11 +55,13 @@ from aaspire_mas.protocols.events import RECONFIGURED, RELOCATED, STEP_FAILED, E
 from aaspire_mas.governance import PUT_BACK, TAKE_OUT
 from aaspire_mas.protocols.modules import (ABORT, MODULE_FAULT, MODULE_STATE, RECOVER, SET_MODE, STOP_MODULE, ModuleWatch,
                                            Moduled, SimulatedModule, name as state_name)
+from aaspire_mas.protocols.stock import REFILL, RESTOCKED, SET_STOCK, Stocked
 from aaspire_mas.protocols.travel import Stationed
 from aaspire_mas.protocols.quotes import (AFTER_RECONFIGURATION, BUSY, CANNOT_DO, QUOTE, QUOTING, READY,
                                           REQUEST as REQUEST_QUOTE, UNAVAILABLE, Quote)
 
-from .aas import HELD_BY, HOLDING, OCCUPANCY, AasServer, Offer, is_module, meanings, offer, state_element, state_of, submodel
+from .aas import (HELD_BY, HOLDING, OCCUPANCY, AasServer, Offer, is_module, meanings, offer, start_inputs, state_element,
+                  state_of, submodel)
 from .execute import Executor, Failed, rebuild, reconfigure
 
 ROLE = i40.PROVIDER
@@ -121,10 +128,10 @@ class Assessment:
         self.kind, self.offer, self.reasons, self.setup, self.planned, self.busy = kind, offer, list(reasons), setup, planned, busy
 
 
-class ResourceAgent(Moduled, Stationed, Agent):
+class ResourceAgent(Stocked, Moduled, Stationed, Agent):
     kind = "resource"
     protocols = ((i40.BIDDING, ROLE), (QUOTING, quotes.PROVIDER), (BOOKING, bookings.PROVIDER))
-    controls = Agent.controls + (TAKE_OUT, PUT_BACK, RECOVER, ABORT, STOP_MODULE, SET_MODE)
+    controls = Agent.controls + (TAKE_OUT, PUT_BACK, RECOVER, ABORT, STOP_MODULE, SET_MODE, REFILL, SET_STOCK)
 
     def __init__(self, address: str, module: dict, executor_for: Callable[[dict], Executor],
                  server: str | None = None, management_host: str | None = None,
@@ -200,6 +207,7 @@ class ResourceAgent(Moduled, Stationed, Agent):
         await self.serve(f"resource/{self.address}/bookings", self._bookings)
         self.publishes(f"resource/{self.address}/state", f"events/{RECONFIGURED}/{self.address}",
                        f"events/{STEP_FAILED}/{self.address}", f"events/{RELOCATED}/{self.address}")
+        await self.resume_stock()
         await self.publish_state()
 
     @property
@@ -222,7 +230,7 @@ class ResourceAgent(Moduled, Stationed, Agent):
         state = {"resource": self.name, "available": self.available, "busy": self.busy, "time": now,
                  "module": state_name(self.module_state) if self.module_port() else None,
                  "mode": self.unit_mode, "taken_out": self.taken_out,
-                 "station": list(self.station) if self.station else None,
+                 "station": list(self.station) if self.station else None, "stock": self.stock_state(),
                  "holds": sorted(self.holds()), "bookings": [b.__dict__ for b in self.bookings.live(now)]}
         await self.runtime.transport.publish(f"resource/{self.address}/state", json.dumps(state).encode(),
                                              keep=True, history=1)
@@ -266,6 +274,8 @@ class ResourceAgent(Moduled, Stationed, Agent):
         found = offer(self.module, required, self.state(product, given), frozenset({OCCUPANCY}))
         if isinstance(found, Offer):
             found.station = self.station
+            if why := self.out_of_stock(found.skill):
+                return Assessment(UNAVAILABLE, reasons=[why])
             if not found.built and (refused := self.permitted("offer", resource=self.name, skill=found.skill, built=False)):
                 return Assessment(CANNOT_DO, reasons=[refused])
             return Assessment(READY if found.built else AFTER_RECONFIGURATION, found,
@@ -387,7 +397,9 @@ class ResourceAgent(Moduled, Stationed, Agent):
                 if refused := self.permitted("run", resource=self.name, skill=proposed.skill, arguments=proposed.arguments):
                     raise Failed(refused)
                 self.bookings.mark(unit, step, STARTED)
+                proposed.arguments.update(self.stock_arguments(proposed.skill, start_inputs(self.module, proposed.skill)))
                 results = (await self.executor.run(proposed, session=accept.conversation)).results
+                await self.stock_taken(proposed.skill)
             else:
                 results = {}
             values = [{"modelType": "Property", "idShort": k, "valueType": "xs:string", "value": str(v)}
@@ -461,6 +473,10 @@ class ResourceAgent(Moduled, Stationed, Agent):
             return await self.stop_module()
         elif action == SET_MODE:
             return await self.set_mode(str(arguments.get("mode", "")))
+        elif action in (REFILL, SET_STOCK):
+            if refused := self.stock_order(action, arguments):
+                return refused
+            await self.events.publish(RESTOCKED, stocks=self.stock_state())
         else:
             return await super().control(action, arguments)
         await self._announce(self.lifecycle)

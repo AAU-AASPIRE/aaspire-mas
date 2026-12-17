@@ -22,7 +22,8 @@ The start-up sequence of a process (docs: aaspire-internal docs/mas-startup.md):
    (``--http``), or from ``--order``; each is a **batch agent** that admits **product agents**.
 
 Skills run over the module's OPC UA (``--executor opcua``), through the AAS server and the DMP
-(``dmp``), or simulated (``simulated``). ``--no-reconfigure``: no resource agent creates a skill online.
+(``dmp``), or simulated (``simulated``). ``--no-reconfigure``: no resource agent creates a skill online. ``--stock``: what
+each module's skills use up or fill (stoppers, a robot's nest), counted by its resource agent.
 """
 from __future__ import annotations
 
@@ -36,6 +37,7 @@ import sys
 from aaspire_mas import Runtime, run
 from aaspire_mas.journal import JournalTracer, MongoJournal, Recorder
 from aaspire_mas.policy import Policy
+from aaspire_mas.protocols.stock import load as load_stock
 from aaspire_mas.supervisor import Child, Supervisor
 from aaspire_mas.trace import JsonLinesTracer
 
@@ -85,7 +87,7 @@ async def main_async(args) -> int:
         if args.mongo:                                                # 3. the recorder, its child
             await supervisor.supervise(Child("recorder", lambda previous: Recorder(MongoJournal(args.mongo))))
         manager = Manager(args.aas, args.executor, args.every, not args.no_reconfigure, args.mqtt, args.http,
-                          supervisor=supervisor)
+                          supervisor=supervisor, stocks=load_stock(args.stock) if args.stock else None)
         await manager.start()                                         # 4. resource agents, the order agent
         print(f"agents: {', '.join(sorted(runtime.agents))}; orders to {manager.taker.address if manager.taker else '-'}"
               f"{f' and http://localhost:{args.http}/orders' if args.http else ''}; watching {args.aas}", flush=True)
@@ -127,6 +129,8 @@ def main(argv=None) -> int:
     parser.add_argument("--mqtt", help="the broker the AAS server publishes its events to (host:port): an agent starts "
                                        "as soon as its module's AAS is published")
     parser.add_argument("--no-reconfigure", action="store_true", help="never create a skill on a module")
+    parser.add_argument("--stock", help="what the modules' skills use up or fill, a YAML or JSON file "
+                                        "(aaspire_mas.protocols.stock): {Module: {Stock: {capacity, low, nest, collect}}}")
     parser.add_argument("--order", nargs="*", default=[], help="products to order once the agents run: AAS idShort[:quantity]")
     parser.add_argument("--http", type=int, help="take orders over HTTP on this port as well (POST /orders, GET /orders)")
     parser.add_argument("--mongo", help="run the recorder here, the journal in this MongoDB (e.g. mongodb://localhost:27017)")

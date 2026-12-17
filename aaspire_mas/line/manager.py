@@ -28,10 +28,12 @@ manager is made in (its transport: in-process, or Zenoh to reach other processes
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 import hashlib
 import json
 import os
 
+from aaspire_mas.protocols.stock import Stock
 from aaspire_mas.runtime import Runtime
 from aaspire_mas.supervisor import PERMANENT, TEMPORARY, Child, Supervisor
 
@@ -64,8 +66,10 @@ def digest(env: dict) -> str:
 class Manager:
     def __init__(self, server: str, executor: str = "opcua", every: float = 5.0, reconfigure: bool = True,
                  mqtt: str | None = None, http: int | None = None, runtime: Runtime | None = None,
-                 supervisor: Supervisor | None = None):
+                 supervisor: Supervisor | None = None, stocks: dict[str, dict[str, Stock]] | None = None):
+        """``stocks``: what each module's skills use up or fill, by its AAS's idShort (``--stock``)."""
         self.server, self.runtime, self.supervisor = AasServer(server), runtime, supervisor
+        self.stocks = stocks or {}
         self.executor_for = executor_kind(executor, server)
         self.simulated = executor == "simulated"          # then a reconfiguration is simulated too
         self.every, self.reconfigure, self.mqtt, self.http = every, reconfigure, mqtt, http
@@ -235,8 +239,11 @@ class Manager:
                                   management_host=self._host(env), runtime=self.runtime,
                                   reconfigurer=simulated_reconfigure if self.simulated else None,
                                   planner=plan_skill if self.reconfigure else None)
-            if previous is not None:                      # what it held: custody and bookings go on
+            if previous is not None:                      # what it held: custody, bookings and stock go on
                 agent.custody, agent.bookings, agent.station = previous.custody, previous.bookings, previous.station
+                agent.stocks = previous.stocks
+            else:
+                agent.stocks = {k: replace(v) for k, v in self.stocks.get(agent.name, {}).items()}
             return agent
         return make
 

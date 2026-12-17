@@ -12,7 +12,8 @@ publishes ``StepFailed`` when a step fails (``fails``: the next n runs fail, a f
 and drops the bookings of a unit that was released. Its module is simulated (``SimulatedModule``):
 brought to Execute in its start-up, watched while it runs, every change and fault broadcast
 (``aaspire_mas.protocols.modules``). Orders: pause (it quotes Unavailable, proposes nothing), take out and
-put back, recover (its module to Execute again after a fault).
+put back, recover (its module to Execute again after a fault), refill and stock (its stocks,
+``aaspire_mas.protocols.stock``: a skill that draws on an empty one is Unavailable).
 """
 from __future__ import annotations
 
@@ -32,6 +33,7 @@ from aaspire_mas.protocols.events import RECONFIGURED, RELEASED, RELOCATED, STEP
 from aaspire_mas.protocols.planning import timing_of
 from aaspire_mas.protocols.modules import (ABORT, EXECUTE, MODULE_FAULT, MODULE_STATE, RECOVER, SET_MODE, STOP_MODULE,
                                            ModuleWatch, Moduled, SimulatedModule, name as state_name)
+from aaspire_mas.protocols.stock import REFILL, RESTOCKED, SET_STOCK, Stock, Stocked
 from aaspire_mas.protocols.travel import Stationed
 from aaspire_mas.protocols.quotes import AFTER_RECONFIGURATION, BUSY, CANNOT_DO, QUOTE, QUOTING, READY, REQUEST, UNAVAILABLE, Quote
 
@@ -87,16 +89,18 @@ def reasons(why: str, busy: bool = False) -> list[dict]:
     return found
 
 
-class SkillResource(Moduled, Stationed, Agent):
+class SkillResource(Stocked, Moduled, Stationed, Agent):
     kind = "resource"
     protocols = ((b.BIDDING, b.PROVIDER), (QUOTING, quotes.PROVIDER), (BOOKING, bookings.PROVIDER))
-    controls = Agent.controls + (TAKE_OUT, PUT_BACK, RECOVER, ABORT, STOP_MODULE, SET_MODE)
+    controls = Agent.controls + (TAKE_OUT, PUT_BACK, RECOVER, ABORT, STOP_MODULE, SET_MODE, REFILL, SET_STOCK)
 
     def __init__(self, address: str, skills: list[Skill], station: tuple[float, float, float] | None = None,
-                 module: SimulatedModule | None = None, changeover: float = 0.0, runtime=None):
+                 module: SimulatedModule | None = None, changeover: float = 0.0, runtime=None,
+                 stocks: list[Stock] = ()):
         """``changeover``: seconds between two units (on the table: one shuttle off the dock, the next on it),
-        kept free between its bookings."""
+        kept free between its bookings. ``stocks``: what its skills use up or fill."""
         super().__init__(address, runtime)
+        self.stocks = {s.name: s for s in stocks}
         self.module = module if module is not None else SimulatedModule()
         self.skills = {s.name: s for s in skills}
         self.station = station
@@ -132,6 +136,7 @@ class SkillResource(Moduled, Stationed, Agent):
         self._released = await self.events.subscribe(RELEASED, history=False)
         self.publishes(f"resource/{self.address}/state", f"events/{RECONFIGURED}/{self.address}",
                        f"events/{STEP_FAILED}/{self.address}", f"events/{RELOCATED}/{self.address}")
+        await self.resume_stock()
         await self.publish_state()
 
     def describe(self) -> dict:
@@ -145,7 +150,7 @@ class SkillResource(Moduled, Stationed, Agent):
         state = {"resource": self.address, "available": self.available, "paused": self.paused,
                  "module": state_name(self.module_state),
                  "mode": self.unit_mode, "taken_out": self.taken_out,
-                 "station": list(self.station) if self.station else None,
+                 "station": list(self.station) if self.station else None, "stock": self.stock_state(),
                  "doing": list(self.doing) if self.doing else None, "time": now,
                  "bookings": [b.__dict__ for b in self.bookings.live(now)]}
         await self.runtime.transport.publish(f"resource/{self.address}/state", json.dumps(state).encode(), keep=True, history=1)
@@ -163,6 +168,8 @@ class SkillResource(Moduled, Stationed, Agent):
         skill = self.skills.get(name)
         if skill is None:
             return CANNOT_DO, None, f"{self.address} has no skill {name!r}"
+        if why := self.out_of_stock(name):
+            return UNAVAILABLE, None, why
         if not skill.built:
             refused = (self.permitted("offer", resource=self.address, skill=name, built=False)
                        or self.permitted("reconfigure", resource=self.address, skill=name, planned=False))
@@ -241,6 +248,7 @@ class SkillResource(Moduled, Stationed, Agent):
                 raise StepFailed(refused)
             self.bookings.mark(unit, step, STARTED)
             results = await self.execute(skill)
+            await self.stock_taken(skill.name)
             self.bookings.mark(unit, step, BOOKED_DONE)
             self.runs.append(Run(unit, step, skill.name, started, clock.now(), "done", reconfigured))
             return [{"modelType": "SubmodelElementCollection", "idShort": "Result", "value": [
@@ -300,6 +308,12 @@ class SkillResource(Moduled, Stationed, Agent):
             return await self.stop_module()
         if action == SET_MODE:
             return await self.set_mode(str(arguments.get("mode", "")))
+        if action in (REFILL, SET_STOCK):
+            if refused := self.stock_order(action, arguments):
+                return refused
+            await self.events.publish(RESTOCKED, stocks=self.stock_state())
+            await self.publish_state()
+            return None
         found = await super().control(action, arguments)
         await self.publish_state()
         return found

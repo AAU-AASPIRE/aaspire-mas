@@ -170,6 +170,12 @@ def skill_element(module: dict, name: str) -> dict | None:
     return at(submodel(module, "Skills"), name)
 
 
+def start_inputs(module: dict, name: str) -> set[str]:
+    """The inputs of the skill's Start operation by idShort (nothing for a skill the AAS does not describe)."""
+    start = at(skill_element(module, name), "Start", "Start") or {}
+    return {v["value"]["idShort"] for v in start.get("inputVariables") or [] if isinstance(v.get("value"), dict)}
+
+
 class Refusal(list):
     """Why a resource offers nothing; ``busy``: only because of its own state now, which changes."""
     busy = False

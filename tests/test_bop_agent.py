@@ -90,3 +90,39 @@ def test_a_vial_without_the_inspections_results_is_never_released(modules):
     assert [d.step for d in vial.history][-1] == "RejectTop"
     top = next(d for d in tracer.where(unit=vial.unit, kind="decision") if d["what"] == "branch at TopOK")
     assert (top["chosen"], top["why"]) == ("TopFailed", "InspectTop reported no TopPassed")
+
+
+def test_the_stocks_are_counted_and_the_unloading_robot_given_its_nest_slot(modules):
+    """Stoppering with 5 stoppers, Unloading's nest of 12 vials (18 mm) half full: one vial takes one
+    stopper and the nest's next free slot, which the skill's Start takes (Slot, Nest) as the robot's does."""
+    from aaspire_mas.line.aas import at, skill_element, start_inputs
+    from aaspire_mas.protocols.stock import Stock
+    unloading = json.loads(json.dumps(modules["UnloadingModuleAAS"]))
+    start = at(skill_element(unloading, "Inspection"), "Start", "Start")
+    start["inputVariables"] += [{"value": {"modelType": "Property", "idShort": n, "valueType": "xs:int"}} for n in ("Slot", "Nest")]
+    assert {"Slot", "Nest"} <= start_inputs(unloading, "Inspection") and "Accepted" not in start_inputs(unloading, "Inspection")
+    stocks = {"StopperingModuleAAS": [Stock("Stoppers", capacity=5, low=4)],
+              "UnloadingModuleAAS": [Stock("Finished", nest="vial-18", collect=True, level=6)]}
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()):
+            executors = {}
+            agents = []
+            for name, env in {**modules, "UnloadingModuleAAS": unloading}.items():
+                executors[name] = SimulatedExecutor(1.0, results={"Inspection": {"TopPassed": True, "SidePassed": True}}
+                                                    if name == "InspectionModuleAAS" else {})
+                agent = ResourceAgent(name.lower(), env, lambda env, e=executors[name]: e)
+                agent.stocks = {s.name: s for s in stocks.get(name, [])}
+                agents.append(agent)
+            for agent in agents:
+                await agent.start()
+            vial = ProductAgent("vial-1", VIAL, lambda: [a.address for a in agents], answer_seconds=2)
+            await vial.start()
+            await asyncio.wait_for(vial.finished.wait(), 600)
+            return vial, executors, {a.name: a.stock_state() for a in agents}
+    vial, executors, state = run(main(), SimClock())
+    assert vial.complete
+    assert executors["UnloadingModuleAAS"].ran == [("Inspection", {"Slot": 7.0, "Nest": 1.0})]
+    assert executors["StopperingModuleAAS"].ran == [("Stoppering", {})]
+    assert (state["StopperingModuleAAS"]["Stoppers"]["level"], state["StopperingModuleAAS"]["Stoppers"]["calling"]) == (4, True)
+    assert (state["UnloadingModuleAAS"]["Finished"]["level"], state["UnloadingModuleAAS"]["Finished"]["slot"]) == (7, 8)
