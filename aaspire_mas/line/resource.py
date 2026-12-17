@@ -30,6 +30,10 @@ for which unit and step, planned or described), its window is placed after the f
 never takes the module from a unit already promised a slot, and ``Reconfigured`` tells the line that
 its quotes changed. A failed step is ``StepFailed``.
 
+**How long a step takes** (``aaspire_mas.protocols.timing``): its skill's ``ExpectedDuration`` in the module's AAS for
+the step's values, corrected by the runs it measured (a running mean, published in its state); without one, what it
+measured; never run, what the requester expects.
+
 **Stock** (``aaspire_mas.protocols.stock``): what its skills use up or fill (stoppers, a robot's nest),
 counted per run that ended well; a skill that draws on an empty stock is **Unavailable**, the call to
 refill or empty it goes out as ``StockLow`` once it runs low, and a person's ``refill`` order brings it
@@ -57,6 +61,7 @@ from aaspire_mas.protocols.planning import timing_of
 from aaspire_mas.protocols.modules import (ABORT, MODULE_FAULT, MODULE_STATE, RECOVER, SET_MODE, STOP_MODULE, ModuleWatch,
                                            Moduled, SimulatedModule, name as state_name)
 from aaspire_mas.protocols.stock import REFILL, RESTOCKED, SET_STOCK, Stocked
+from aaspire_mas.protocols.timing import SkillTiming
 from aaspire_mas.protocols.travel import Stationed
 from aaspire_mas.protocols.quotes import (AFTER_RECONFIGURATION, BUSY, CANNOT_DO, QUOTE, QUOTING, READY,
                                           REQUEST as REQUEST_QUOTE, UNAVAILABLE, Quote)
@@ -155,6 +160,7 @@ class ResourceAgent(Stocked, Moduled, Stationed, Agent):
         self.station: tuple[float, float, float] | None = None   # where a shuttle hands it the product
         self.custody: dict[str, float] = {}    # the product agents whose products it has: until when
         self.bookings = BookingList()
+        self.timing = SkillTiming()                         # how long its skills took, beside what the AAS expects
         self.keys: list[str] = []
         self.log: list[str] = []
         self.events = Events(self)
@@ -232,7 +238,8 @@ class ResourceAgent(Stocked, Moduled, Stationed, Agent):
                  "module": state_name(self.module_state) if self.module_port() else None,
                  "mode": self.unit_mode, "taken_out": self.taken_out,
                  "station": list(self.station) if self.station else None, "stock": self.stock_state(),
-                 "holds": sorted(self.holds()), "bookings": [b.__dict__ for b in self.bookings.live(now)]}
+                 "holds": sorted(self.holds()), "bookings": [b.__dict__ for b in self.bookings.live(now)],
+                 "timing": self.timing.state()}
         await self.runtime.transport.publish(f"resource/{self.address}/state", json.dumps(state).encode(),
                                              keep=True, history=1)
 
@@ -377,7 +384,8 @@ class ResourceAgent(Stocked, Moduled, Stationed, Agent):
         if found.offer is not None:
             unit = request.context.get("unit") or request.sender      # bookings are the unit's, not its agent's
             quote.skill, quote.arguments, quote.station = found.offer.skill, dict(found.offer.arguments), found.offer.station
-            own = expected_duration(self.module, found.offer.skill, found.offer.arguments)
+            own = self.timing.seconds(found.offer.skill,
+                                      expected_duration(self.module, found.offer.skill, found.offer.arguments))
             quote.duration, quote.setup = own if own is not None else duration, found.setup
             # each window with the changeover on either side, so the unit's own fits between them with it
             quote.busy = [self.bookings.window(b) for b in self.bookings.blocking(now, unit, priority)]
@@ -407,7 +415,10 @@ class ResourceAgent(Stocked, Moduled, Stationed, Agent):
                     raise Failed(refused)
                 self.bookings.mark(unit, step, STARTED)
                 proposed.arguments.update(self.stock_arguments(proposed.skill, start_inputs(self.module, proposed.skill)))
+                began = self.clock.monotonic()
                 results = (await self.executor.run(proposed, session=accept.conversation)).results
+                self.timing.measured(proposed.skill, self.clock.monotonic() - began,
+                                     expected_duration(self.module, proposed.skill, proposed.arguments))
                 await self.stock_taken(proposed.skill)
             else:
                 results = {}

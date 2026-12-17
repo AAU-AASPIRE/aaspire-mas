@@ -124,3 +124,19 @@ def test_a_station_quotes_its_skills_expected_duration_for_the_steps_own_values(
     assert planned and all(o["duration"] == pytest.approx(8.6) for o in planned)
     others = [o for d in tracer.where(kind="decision") if d["what"] == "next step" for o in d["plan"] if o["step"] != "Filling"]
     assert all(o["duration"] == 0.0 for o in others)               # none in their AAS: the vial's estimate (none)
+
+
+def test_a_station_corrects_its_expected_duration_by_the_runs_it_measured(line):
+    """The filling expected at 8.6 s runs in 1 s (simulated): after the first vial's, the next vials' plans count
+    1 s for it; the capping, which its AAS gives no time for, is quoted at what it measured too."""
+    modules, stations = line
+    timed_line = ({**modules, "FillingModuleAAS": timed(modules["FillingModuleAAS"], "Dispensing", "Volume / 1 + 6.6")},
+                  stations)
+    vials, tracer = produce(timed_line, GOOD, units=3)
+    assert all(v.complete for v in vials)
+    first = min(d.end for v in vials for d in v.history if d.step == "Filling")
+    later = [o for d in tracer.where(kind="decision") if d["what"] == "next step" and d["time"] > first + 0.5
+             for o in d["plan"]]
+    assert [o["duration"] for o in later if o["step"] == "Filling"] and \
+        all(o["duration"] == pytest.approx(1.0, abs=0.05) for o in later if o["step"] == "Filling")
+    assert all(o["duration"] == pytest.approx(1.0, abs=0.05) for o in later if o["step"] == "Loading")

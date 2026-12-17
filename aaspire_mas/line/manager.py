@@ -241,9 +241,9 @@ class Manager:
                                   management_host=self._host(env), runtime=self.runtime,
                                   reconfigurer=simulated_reconfigure if self.simulated else None,
                                   planner=plan_skill if self.reconfigure else None)
-            if previous is not None:                      # what it held: custody, bookings and stock go on
+            if previous is not None:                      # what it held: custody, bookings, stock and timing go on
                 agent.custody, agent.bookings, agent.station = previous.custody, previous.bookings, previous.station
-                agent.stocks = previous.stocks
+                agent.stocks, agent.timing = previous.stocks, previous.timing
             else:
                 agent.stocks = {k: replace(v) for k, v in self.stocks.get(agent.name, {}).items()}
             return agent
