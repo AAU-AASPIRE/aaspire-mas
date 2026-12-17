@@ -36,8 +36,9 @@ it is due; a booking is a plan, the station is the truth on the floor (D35, D37)
 **Priority** (5.5): computed, not negotiated: ``priority`` gives the key every agent computes the same
 way. Under the ``state`` rule (the default; the user, 1 Dec): by the unit's product state first, a filled
 open unit above an open one above a closed one (open, it is exposed to the room; filled and open, the
-most; closed, it can wait), then least slack (due − now − remaining work), then shortest remaining work,
-then release order, then the unit's id. ``slack`` leaves the state out (the key as it was); ``fifo`` is
+most; closed, it can wait), then least slack (due − now − remaining work: the key carries the latest
+start, due − remaining work, which orders the same at any one time and does not age, so keys computed at
+different times compare rightly), then shortest remaining work, then release order, then the unit's id. ``slack`` leaves the state out (the key as it was); ``fifo`` is
 release order only. Which is best is measured (12.4).
 """
 from __future__ import annotations
@@ -53,7 +54,7 @@ from .bookings import BOOK, CANCEL, MAKE_FIRM, RENEW, TENTATIVE, Booking, booked
 from .quotes import BUSY, PROVIDER as QUOTE_PROVIDER, QUOTING, REQUEST, REQUESTER as QUOTE_REQUESTER, UNAVAILABLE, Quote, quotes_of
 from .travel import Pose, TravelModel
 
-NO_DUE = 1e12                   # the slack of a unit without a due time
+NO_DUE = 1e12                   # the latest start of a unit without a due time (after any due one's)
 
 # A unit's product state, as its priority ranks it (``STATE_RANK``: smaller first).
 FILLED_OPEN, OPEN, CLOSED = "filled-open", "open", "closed"
@@ -122,14 +123,14 @@ def priority(now: float, remaining: float, released: float, unit: str, due: floa
              hold_critical: bool = False, state: str | None = None, rule: str = "state") -> str:
     """The unit's priority key (5.5), as bookings carry it: smaller ranks higher. ``state``: the unit's
     product state (``FILLED_OPEN``, ``OPEN``, ``CLOSED``; None: unknown, ranked as open); ``rule``: one
-    of ``RULES``."""
+    of ``RULES``. (``now`` is not in the key: it carries the latest start, which does not age.)"""
     if rule not in RULES:
         raise ValueError(f"no priority rule {rule!r} (there are {', '.join(RULES)})")
     if rule == "fifo":
         return json.dumps([1, 0.0, 0.0, round(released, 3), unit])
-    slack = NO_DUE if due is None else due - now - remaining
+    latest = NO_DUE if due is None else due - remaining      # (the slack is latest − now: the same order)
     rank = 0 if hold_critical else STATE_RANK.get(state, 1) if rule == "state" else 1
-    return json.dumps([rank, round(slack, 3), round(remaining, 3), round(released, 3), unit])
+    return json.dumps([rank, round(latest, 3), round(remaining, 3), round(released, 3), unit])
 
 
 Priorities = "str | Callable[[str], str]"      # a unit's key, or its key for a step (the state it will be in then)

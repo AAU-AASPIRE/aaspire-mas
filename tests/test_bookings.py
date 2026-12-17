@@ -75,6 +75,15 @@ def test_the_priority_key_ranks_least_slack_then_least_work_then_release():
     assert [json.loads(k)[-1] for k in ranked] == ["e", "a", "b", "c", "d"]
 
 
+def test_keys_computed_at_different_times_rank_by_the_latest_start_not_by_their_age():
+    """A key booked at 0 is compared with one computed at 50: the unit that must start by 80 ranks above
+    the one that must start by 90, though its slack, when it booked, was the larger (80 against 40)."""
+    early = priority(0.0, remaining=20.0, released=0.0, unit="early", due=100.0)
+    late = priority(50.0, remaining=10.0, released=1.0, unit="late", due=100.0)
+    assert json.loads(early) < json.loads(late)
+    assert priority(0.0, 10.0, 0.0, "u", due=100.0) == priority(30.0, 10.0, 0.0, "u", due=100.0)   # it does not age
+
+
 def test_the_product_state_ranks_first_filled_open_then_open_then_closed():
     from aaspire_mas.protocols.planning import CLOSED, FILLED_OPEN, OPEN
     now = 0.0
