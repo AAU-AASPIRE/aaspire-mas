@@ -78,8 +78,34 @@ def required(skill: str) -> dict:
     return {"modelType": "Property", "idShort": "Required", "valueType": "xs:string", "value": skill}
 
 
+LAB = "https://smartproductionlab.aau.dk/semantics/"
+IDTA_CAPABILITY = "https://admin-shell.io/idta/CapabilityDescription/Capability/1/0"
+IDTA_CONTAINER = "https://admin-shell.io/idta/CapabilityDescription/CapabilityContainer/1/0"
+
+
+def requirement(capability: str) -> dict:
+    """A required capability as the AAS line writes one (IDTA 02020: a container whose Capability means it), without
+    values: what the transport is asked for on either line."""
+    def ref(value):
+        return {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": value}]}
+    return {"modelType": "SubmodelElementCollection", "idShort": capability, "semanticId": ref(IDTA_CONTAINER), "value": [
+        {"modelType": "Capability", "idShort": "Capability", "semanticId": ref(IDTA_CAPABILITY),
+         "supplementalSemanticIds": [ref(LAB + capability)]}]}
+
+
 def required_of(elements: list[dict]) -> str:
-    return next((str(e.get("value")) for e in elements if e.get("idShort") == "Required"), "")
+    """The skill or capability asked for: a ``Required`` property (the baby line's), else the meaning of a required
+    capability container's Capability (the AAS line's), by its name."""
+    found = next((str(e.get("value")) for e in elements if e.get("idShort") == "Required"), "")
+    if found:
+        return found
+    for element in elements:
+        for c in element.get("value") if isinstance(element.get("value"), list) else ():
+            if isinstance(c, dict) and c.get("modelType") == "Capability":
+                means = [k.get("value", "") for r in c.get("supplementalSemanticIds") or [] for k in r.get("keys") or []]
+                if means:
+                    return means[0].rstrip("/").rsplit("/", 1)[-1]
+    return ""
 
 
 def reasons(why: str, busy: bool = False) -> list[dict]:

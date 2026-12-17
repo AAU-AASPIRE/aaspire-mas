@@ -53,7 +53,7 @@ from aaspire_mas.protocols.planning import Graph, Planner, Slot, Task, leg_of, p
 from aaspire_mas.protocols.travel import Pose, TableTravel, TravelModel
 from aaspire_mas.protocols.quotes import QUOTING, REQUESTER as QUOTE_REQUESTER
 
-from .resource import required
+from .resource import required, requirement
 from .transport_agent import INFEED, LEG_HELD_UP, OUTFEED, SHUTTLE_FAULT, STATION_BLOCKED, TRANSPORTING, WAIT
 
 
@@ -483,7 +483,7 @@ class RecipeProduct(Agent):
             return True
         clock, settings = self.clock, self.settings
         name = leg_of(slot.task.id) if slot else to
-        elements = [required(TRANSPORTING), _prop("To", to), _prop("Step", name),
+        elements = [requirement(TRANSPORTING), _prop("To", to), _prop("Step", name),
                     _prop("Start", float(slot.start if slot else clock.now())),
                     _prop("Duration", float(slot.end - slot.start if slot else 0.0)),
                     _prop("Priority", self.priority(slot.task.id if slot else None))]
@@ -573,14 +573,14 @@ class RecipeProduct(Agent):
         if not self.carrier or self.shuttle is not None:
             return 0.0
         now = self.clock.now()
-        task = Task("pickup", [f"cap/{TRANSPORTING}/{self.carrier}"], [required(TRANSPORTING), _prop("To", INFEED)])
+        task = Task("pickup", [f"cap/{TRANSPORTING}/{self.carrier}"], [requirement(TRANSPORTING), _prop("To", INFEED)])
         quotes = [q for q in await self.planner.quotes(task, now, self.priority) if q.doable]
         return max(0.0, quotes[0].earliest - now) if quotes else 0.0
 
     async def _find_carrier(self) -> str | None:
         """The transport agent: a quote for Transporting asked of every resource agent, the one that can
         (the named one, ``Settings.transport``, if none answers)."""
-        task = Task("transport", [b.EVERY_RESOURCE], [required(TRANSPORTING)])
+        task = Task("transport", [b.EVERY_RESOURCE], [requirement(TRANSPORTING)])
         for _ in range(3):
             quotes = [q for q in await self.planner.quotes(task, self.clock.now(), self.priority) if q.doable]
             if quotes:
