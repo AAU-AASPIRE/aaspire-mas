@@ -189,3 +189,28 @@ class WalkGraph:
     def remaining(self) -> float:
         """The expected work left: the durations of the steps on the expected path not done yet."""
         return sum(self.tasks[s].duration for s in self.before("\0"))
+
+
+def sequence(product: dict):
+    """A product with only its Production Sequence's steps: asked for one after the other, in their order."""
+    from aaspire_mas.protocols.planning import Graph
+    from .aas import steps
+    found, before = [], ()
+    for step in steps(product):
+        found.append(Task(step.name, [b.EVERY_RESOURCE], [step.required], 0.0, before, capability_of(step.required)))
+        before = (step.name,)
+    return Graph(found)
+
+
+def graph_of(product: dict, process: dict | None = None, count: int | None = None):
+    """A unit's steps for the planner: its Process AAS's process graph, else its bill of processes, else its
+    Production Sequence's steps in order (as the line's product agent walks them)."""
+    from .bop import read as read_bop
+    from .graph import read as read_graph
+    bop = read_bop(product)
+    found = read_graph(process, product) if process is not None else None
+    if found is not None:
+        return WalkGraph(GraphWalk(found), bop)
+    if bop is not None:
+        return WalkGraph(Walk(bop, count), bop)
+    return sequence(product)

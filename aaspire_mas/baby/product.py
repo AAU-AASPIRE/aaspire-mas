@@ -469,7 +469,11 @@ class RecipeProduct(Agent):
                 units.record(self, units.DEVIATION, what=d.outcome, node=d.step, detail=d.detail)
         units.record(self, units.RELEASED, outcome=outcome)    # its own AAS sealed
         await self.events.publish(RELEASED, unit=self.unit, outcome=outcome)
+        await self.ended(outcome)
         self.finished.set()
+
+    async def ended(self, outcome: str) -> None:
+        """Its unit released (done, failed or quarantine): told to whoever needs to know (the AAS line's orderer)."""
 
 
     # Carried by the planar table ----------------------------------------------------------------------
