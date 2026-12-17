@@ -343,11 +343,20 @@ class TransportAgent(Agent):
         await self._announce(self.lifecycle)
         return None
 
+    def _taken(self) -> set[int]:
+        """The shuttles nobody else may have: proposed (until its decision is due: a unit that crashed or never
+        decided gives its shuttle back), carrying a unit, or out of service."""
+        now = self.clock.now()
+        for conversation in [c for c, p in self.proposed.items() if p[2] < now]:
+            unit, shuttle = self.proposed.pop(conversation)[:2]
+            self.trace("decision", what="proposal lapsed", chosen=str(shuttle), unit=unit)
+        return {p[1] for p in self.proposed.values()} | set(self.units.values()) | self.out
+
     async def _pickup(self) -> float | None:
         """For a unit on no shuttle yet: in how many seconds a shuttle can be on the Infeed's dock for it, the
         soonest of those nobody has: 0 for one standing on the dock, else its way there alone from where it is
         (one in the queue, or on its way home from the Outfeed). None: every shuttle is someone's."""
-        taken = {p[1] for p in self.proposed.values()} | set(self.units.values()) | self.out
+        taken = self._taken()
         free = [s for s in self.port.shuttles if s not in taken]
         if not free:
             return None
@@ -367,7 +376,7 @@ class TransportAgent(Agent):
         up it (home) counts by the place it is going to, and is as free as one standing there; none further
         back is given before it, which would have to pass it. Refused (busy: the unit asks again) only when
         none is empty."""
-        taken = {p[1] for p in self.proposed.values()} | set(self.units.values()) | self.out
+        taken = self._taken()
         idle = await self._table(lambda: {s: self.port.idle(s) for s in self.port.shuttles})
         settling = await self._table(lambda: {s: getattr(self.port, "settling", lambda _: False)(s)
                                               for s in self.port.shuttles})

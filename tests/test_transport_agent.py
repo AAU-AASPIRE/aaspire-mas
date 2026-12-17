@@ -289,6 +289,41 @@ def test_calls_at_the_same_time_on_the_wall_clock_get_different_shuttles():
     assert sorted(shuttles) == [1, 2, 3]
 
 
+def test_a_shuttle_proposed_to_a_unit_that_never_decides_is_free_again_once_its_decision_is_due():
+    from aaspire_mas.baby.transport_agent import DECISION_SECONDS, TransportAgent
+    from aaspire_mas.message import I40Message
+    from aaspire_mas.protocols import bidding as b
+    from aaspire_mas.baby.resource import required
+
+    class Table:
+        shuttles = [1]
+
+        def idle(self, s):
+            return True
+
+        def queue_rank(self, s):
+            return s
+
+    def call(k, agent):
+        found = I40Message(b.CALL, f"vial-{k}", "transport", f"c{k}",
+                           [required("Transporting"), {"modelType": "Property", "idShort": "To",
+                                                       "valueType": "xs:string", "value": "wait"}],
+                           b.REQUESTER, b.PROVIDER, reply_by=(agent.clock.now() + 600) * 1000)
+        found.context["unit"] = f"unit-{k}"
+        return found
+
+    async def main():
+        async with Runtime() as runtime:
+            agent = TransportAgent("transport", Table(), {})
+            first = await agent.propose(call(1, agent))               # vial-1 crashes before deciding
+            waiting = await agent.propose(call(2, agent))
+            await runtime.clock.sleep(DECISION_SECONDS + 1)
+            later = await agent.propose(call(3, agent))
+            return first, waiting, later
+    first, waiting, later = run(main(), SimClock())
+    assert (first.type, waiting.type, later.type) == (b.PROPOSAL, b.REFUSE, b.PROPOSAL)
+
+
 def test_the_shuttle_nearest_the_infeed_goes_first_even_while_it_is_still_moving_up_the_queue():
     """Seen live (the Infeed's queue straight along the edge): shuttle 6 moving up to the 3rd place was not
     free, so a unit got shuttle 2 from the 4th, which then had to pass it. The nearest it is, moving up or
