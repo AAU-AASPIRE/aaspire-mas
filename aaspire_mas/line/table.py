@@ -1,0 +1,83 @@
+"""The planar table on the AAS line: one transport agent for the table, its shuttles its means, and a product
+agent per unit riding on them (the user, 17 Dec 2026: no resource agent per shuttle). The planned line's
+transport agent (``aaspire_mas.baby.transport_agent``) and its port on planar-controller's table, here for the
+modules the AAS server holds:
+
+- **Where each module stands** on the table is the station of the route layout (planar-controller
+  ``config/routes/<table>.json``) whose dock is nearest the point its AAS places it at (``station`` in
+  ``aas.py``), within ``TOLERANCE``; a module placed nowhere near a dock is not served by the table. Given
+  names (``stations``) come first.
+- **The units** (``settings``): carried by the transport agent, their travel costed with its times, entering at
+  the Infeed's dock and leaving at the Outfeed's, a vial open until it is stoppered (its priority by its product
+  state), unloaded by the step whose capability is Unloading.
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+import math
+
+from aaspire_mas.protocols.planning import CLOSED, FILLED_OPEN, OPEN
+from aaspire_mas.protocols.travel import MANHATTAN, TravelModel
+
+TOLERANCE = 60.0                  # mm between a module's point and its station's dock
+# A unit's product state after a step, by the step's capability (the priority ranks a filled open vial first)
+STATES = {"Filling": FILLED_OPEN, "Dispensing": FILLED_OPEN, "Stoppering": CLOSED, "Capping": CLOSED}
+UNLOADING = "Unloading"
+
+
+def route(table: str) -> dict:
+    """The route layout by name (planar-controller's)."""
+    from aaspire_mas.baby.planned_line import routes
+    return routes(table)
+
+
+def docks(spec: dict) -> dict[str, tuple[float, float, float]]:
+    from aaspire_mas.baby.planned_line import poses
+    return poses(spec)
+
+
+def stations_by_pose(spec: dict, placed: dict[str, tuple[float, float, float] | None],
+                     given: dict[str, str] | None = None, tolerance: float = TOLERANCE) -> dict[str, str]:
+    """Each resource agent's station on the table (agent -> the route layout's station): ``given`` first, else the
+    one whose dock is nearest the agent's point, within ``tolerance`` mm (none: not on the table)."""
+    at, found = docks(spec), dict(given or {})
+    for agent, pose in placed.items():
+        if agent in found or pose is None:
+            continue
+        name, distance = min(((s, math.dist(pose[:2], d[:2])) for s, d in at.items()), key=lambda f: f[1],
+                             default=(None, math.inf))
+        if name is not None and distance <= tolerance and name not in found.values():
+            found[agent] = name
+    return {a: s for a, s in found.items() if s in at}
+
+
+def transport_agent(name: str, table: str, stations: dict[str, str], driver=None, shuttles: int = 3,
+                    period: float = 0.05, threaded: bool = False, previous=None, learned: str | None = None):
+    """The table's transport agent (its port: the coordinated table on ``driver``, planar's simulated one with
+    ``shuttles`` in the Infeed's queue by default)."""
+    from aaspire_mas.baby.planar_port import CoordinatedTablePort
+    from aaspire_mas.baby.planned_line import layout
+    from aaspire_mas.baby.transport_agent import TransportAgent
+    from aaspire_mas.protocols.travel import TravelLearning
+    spec = route(table)
+    if previous is not None:
+        port = previous.port
+    else:
+        if driver is None:
+            from planar.sim_driver import SimDriver
+            infeed = spec["stations"]["Infeed"]
+            places = [infeed["dock"][:2]] + infeed.get("queue", [])
+            driver = SimDriver(layout(table), {k + 1: (p[0] / 1000, p[1] / 1000, 0.0) for k, p in enumerate(places[:shuttles])})
+        port = CoordinatedTablePort(layout(table), spec, driver)
+    learning = TravelLearning.load(learned, start=getattr(port, "slack", 1.3))
+    return TransportAgent(name, port, stations, threaded=threaded, period=period, previous=previous,
+                          learning=learning, learned=learned)
+
+
+def settings(table: str, transport: str, product_id: str = "", base=None):
+    """The units' settings on the table (see the module's description)."""
+    from aaspire_mas.baby.product import Settings
+    at = docks(route(table))
+    return replace(base or Settings(), transport=transport, travel=TravelModel(MANHATTAN), enter=at.get("Infeed"),
+                   exit=at.get("Outfeed"), states=dict(STATES), start_state=OPEN, product_id=product_id,
+                   unloads=UNLOADING)

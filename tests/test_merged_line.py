@@ -4,6 +4,7 @@ can do), the unit's steps from its Process AAS's process graph (``aaspire_mas.li
 modules, in this process and in simulated time, their skills simulated; as in test_graph_agent, two stand-ins
 offer loading and unloading."""
 import asyncio
+from dataclasses import replace
 import json
 from pathlib import Path
 import sys
@@ -140,3 +141,51 @@ def test_a_station_corrects_its_expected_duration_by_the_runs_it_measured(line):
     assert [o["duration"] for o in later if o["step"] == "Filling"] and \
         all(o["duration"] == pytest.approx(1.0, abs=0.05) for o in later if o["step"] == "Filling")
     assert all(o["duration"] == pytest.approx(1.0, abs=0.05) for o in later if o["step"] == "Loading")
+
+
+# On the planar table: one transport agent, a product agent per unit on its shuttle -------------------------------
+
+AT = {"LoadingModuleAAS": "Infeed", "FillingModuleAAS": "Filling", "StopperingModuleAAS": "Stoppering",
+      "CappingModuleAAS": "Capping", "InspectionModuleAAS": "Inspection", "UnloadingModuleAAS": "Outfeed"}
+
+
+def on_the_table(line, results: dict, units: int = 3, shuttles: int = 3):
+    pytest.importorskip("aaspire_mas.baby.planar_port", reason="planar-controller is not beside aaspire-mas",
+                        exc_type=ImportError)
+    from aaspire_mas.line.table import docks, route, settings, stations_by_pose, transport_agent
+    modules, _ = line
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            at = docks(route("lab"))
+            agents = []
+            for name, env in modules.items():
+                agent = ResourceAgent(name.lower(), env, lambda env: SimulatedExecutor(1.0, results=results))
+                agent.station = at[AT[name]]                     # placed at the lab table's stations
+                agents.append(agent)
+            for agent in agents:
+                await agent.start()
+            stations = stations_by_pose(route("lab"), {a.address: a.station for a in agents})
+            transport = transport_agent("transport", "lab", stations, shuttles=shuttles)
+            await transport.start()
+            given = settings("lab", "transport")
+            vials = [RecipeProduct(f"vial-{n}", [], replace(given, answer_seconds=1.0, again_seconds=0.5),
+                                   graph=WalkGraph(GraphWalk(read(PROCESS, VIAL)))) for n in range(1, units + 1)]
+            for vial in vials:
+                await vial.start()
+            await asyncio.wait_for(asyncio.gather(*(v.finished.wait() for v in vials)), 3600)
+            await asyncio.sleep(0.5)
+            return vials, transport, stations, runtime.tracer
+    return run(main(), SimClock())
+
+
+def test_the_aas_lines_vials_ride_the_table_s_shuttles_from_station_to_station(line):
+    vials, transport, stations, tracer = on_the_table(line, GOOD)
+    assert stations == {name.lower(): station for name, station in AT.items()}           # by their points
+    for vial in vials:
+        assert vial.complete, [(d.step, d.outcome, d.detail) for d in vial.history]
+        assert [d.step for d in vial.history] == STEPS
+        carried = [e["to"] for e in tracer.where(agent=vial.address, kind="transport") if e.get("event") == "carried"]
+        assert [t for t in carried if t != "wait"] == [d.resource for d in vial.history]   # to each step's station
+        assert vial.shuttle in transport.port.shuttles
+    assert transport.port.driver.collisions == []
+    assert len({v.shuttle for v in vials}) == 3                                           # each on a shuttle
