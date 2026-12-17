@@ -144,7 +144,7 @@ class RecipeProduct(Agent):
         self.carrier = self.settings.transport            # the transport agent that carries it (found at start)
         self.planner = Planner(self, self.settings.horizon, self.settings.answer_seconds, policy=self.settings.policy,
                                travel=self.settings.travel, position=lambda: self.at, carrier=self.settings.transport,
-                               book_ahead=self.settings.book_ahead)
+                               book_ahead=self.settings.book_ahead, renew_seconds=self.settings.renew_seconds)
         self.planner.pickup = self._pickup if self.settings.transport else None
         self.events = Events(self)
         self._replan = asyncio.Event()

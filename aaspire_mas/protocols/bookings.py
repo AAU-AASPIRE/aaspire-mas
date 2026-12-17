@@ -8,11 +8,13 @@ step is next: the binding call for proposals follows) → ``started`` → ``done
 process queue is the truth on the floor (D35, D37): Occupy is called only when the booking is due.
 
 Messages (protocol ``BOOKING``), to the resource agent's inbox: ``book`` (Unit, Step, Start, Duration,
-Tentative, Priority), ``renew``, ``makeFirm``, ``cancel`` (BookingId); answered by ``agree`` (the
+Tentative, Priority, Renew), ``renew``, ``makeFirm``, ``cancel`` (BookingId); answered by ``agree`` (the
 booking, the bookings it overlaps now) or ``refuse`` (why). ``agree``, ``refuse`` and ``cancel`` are VDI/VDE
 2193-1's (Table 2), meant as it means them; ``book``, ``renew`` and ``makeFirm`` are this protocol's own.
 ``makeFirm`` is not Table 2's *confirm* (which tells that a statement is true), hence a name of its own. The list is served under
-``resource/<name>/bookings``. A resource agent adds the ``Bookings`` behaviour and has ``bookings``
+``resource/<name>/bookings``. ``Renew``: how often the unit renews its tentative bookings (seconds, on its
+clock): such a booking lives ``RENEWALS`` times that without a renewal (the list's ``ttl`` if it does not
+say), so a line run at another time scale keeps its bookings. A resource agent adds the ``Bookings`` behaviour and has ``bookings``
 (a ``BookingList``) and ``publish_state``; a product agent books with ``request``.
 
 **Priority** (5.5, 5.6): a booking carries its unit's priority key (``Priority``: a JSON list, the
@@ -40,6 +42,7 @@ TENTATIVE, FIRM, STARTED, DONE, FAILED, EXPIRED, CANCELLED = (
 LIVE = (TENTATIVE, FIRM, STARTED)
 OLD_STATES = {"confirmed": FIRM}           # as records before 9 Dec 2026 have them
 TTL = 10.0                       # seconds a tentative booking lives without a renewal (12.5: 5 s renewals)
+RENEWALS = 2.0                   # a booking whose unit says how often it renews lives this many periods
 OVERDUE = 600.0                  # a firm booking not started this long after its end has expired
 KEPT = 3600.0                    # how long an ended booking stays listed
 
@@ -55,6 +58,7 @@ class Booking:
     state: str = TENTATIVE
     expires: float = 0.0         # a tentative booking's
     priority: str = ""           # its unit's priority key (JSON), "" for none (below every key)
+    ttl: float = 0.0             # how long it lives without a renewal (0: as long as its list says)
 
     def overlaps(self, start: float, end: float) -> bool:
         return self.start < end and start < self.end
@@ -80,7 +84,7 @@ class Booking:
         v = {e["idShort"]: e.get("value") for e in element.get("value") or []}
         return cls(v["id"], v["unit"], v["agent"], v["step"], float(v["start"]), float(v["end"]),
                    OLD_STATES.get(v["state"], v["state"]),
-                   float(v.get("expires") or 0.0), str(v.get("priority") or ""))
+                   float(v.get("expires") or 0.0), str(v.get("priority") or ""), float(v.get("ttl") or 0.0))
 
 
 def fit(windows, duration: float, after: float) -> float:
@@ -149,12 +153,13 @@ class BookingList:
         return fit([self.window(b) for b in self.blocking(now, unit, priority)], duration, max(after, now))
 
     def book(self, unit: str, agent: str, step: str, start: float, duration: float, now: float,
-             tentative: bool = True, priority: str = "") -> tuple[Booking, list[Booking]]:
-        """A booking (a unit's earlier one for the same step replaced) and the bookings it overlaps."""
+             tentative: bool = True, priority: str = "", ttl: float = 0.0) -> tuple[Booking, list[Booking]]:
+        """A booking (a unit's earlier one for the same step replaced) and the bookings it overlaps.
+        ``ttl``: how long it lives without a renewal (0: the list's)."""
         for old in [b for b in self.bookings.values() if b.unit == unit and b.step == step and b.state in (TENTATIVE, FIRM)]:
             old.state = CANCELLED
         booking = Booking(new_id(), unit, agent, step, start, start + duration, TENTATIVE if tentative else FIRM,
-                          now + self.ttl if tentative else 0.0, priority)
+                          now + (ttl or self.ttl) if tentative else 0.0, priority, ttl)
         self.bookings[booking.id] = booking
         return booking, self.conflicts(booking.start, booking.end, now, unit)
 
@@ -168,7 +173,7 @@ class BookingList:
         booking = self._get(booking_id)
         if booking.state != TENTATIVE:
             raise ValueError(f"booking {booking_id} is {booking.state}, not tentative")
-        booking.expires = now + self.ttl
+        booking.expires = now + (booking.ttl or self.ttl)
         return booking
 
     def make_firm(self, booking_id: str, now: float | None = None) -> Booking:
@@ -219,7 +224,7 @@ def answer(bookings: BookingList, message: I40Message, now: float) -> I40Message
                                               message.sender, str(values.get("Step") or ""), float(values["Start"]),
                                               float(values["Duration"]), now,
                                               str(values.get("Tentative", "true")).lower() == "true",
-                                              str(values.get("Priority") or ""))
+                                              str(values.get("Priority") or ""), RENEWALS * float(values.get("Renew") or 0.0))
         else:
             if message.type == RENEW:
                 booked = bookings.renew(str(values["BookingId"]), now)
@@ -254,7 +259,7 @@ def _prop(name: str, value) -> dict:
 
 
 async def request(agent, resource: str, type_: str, seconds: float = 3.0, **values) -> I40Message | None:
-    """A booking message to ``resource`` (Unit, Step, Start, Duration, Tentative, Priority for ``book``;
+    """A booking message to ``resource`` (Unit, Step, Start, Duration, Tentative, Priority, Renew for ``book``;
     BookingId for the others) and its answer, None if none came in ``seconds``."""
     message = I40Message(type_, agent.address, resource, new_id(), [_prop(k, v) for k, v in values.items()],
                          REQUESTER, PROVIDER, protocol=BOOKING)

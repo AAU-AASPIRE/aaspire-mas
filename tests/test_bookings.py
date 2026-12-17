@@ -46,6 +46,24 @@ def test_renew_and_confirm_name_the_bookings_that_overlap_now():
     assert confirmed[0].state == "firm" and [c.unit for c in confirmed[1]] == ["high"]
 
 
+def test_a_tentative_booking_lives_as_long_as_its_unit_renews_it_at_any_time_scale():
+    """A unit that renews every 0.5 s (a line run ten times faster) says so when it books: its booking
+    lives two periods without a renewal, not the list's 10 s; one that does not say lives 10 s."""
+    from aaspire_mas.protocols.bookings import RENEWALS, TTL
+    bookings, now = BookingList(), 100.0
+
+    def message(type_, **values):
+        return I40Message(type_, "unit-agent", "station", "c", [
+            {"modelType": "Property", "idShort": k, "valueType": "xs:string", "value": str(v)} for k, v in values.items()],
+            protocol=BOOKING)
+    fast = booked_of(answer(bookings, message(BOOK, Unit="fast", Step="fill", Start=110.0, Duration=4.0, Renew=0.5), now))[0]
+    plain = booked_of(answer(bookings, message(BOOK, Unit="plain", Step="cap", Start=120.0, Duration=4.0), now))[0]
+    assert fast.expires == now + RENEWALS * 0.5 and plain.expires == now + TTL
+    renewed = booked_of(answer(bookings, message(RENEW, BookingId=fast.id), now + 0.9))[0]
+    assert renewed.expires == now + 0.9 + RENEWALS * 0.5
+    assert {b.unit for b in bookings.live(now + 2.5)} == {"plain"}          # not renewed: gone after two periods
+
+
 def test_the_priority_key_ranks_least_slack_then_least_work_then_release():
     now = 0.0
     due_soon = priority(now, remaining=10.0, released=5.0, unit="a", due=30.0)

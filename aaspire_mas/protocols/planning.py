@@ -272,8 +272,11 @@ class Planner:
     def __init__(self, agent, horizon: int = 3, quote_seconds: float = 1.0, book_seconds: float = 2.0,
                  policy: str | Callable[[list[Option]], tuple] = "earliest-finish", yields: int = 3,
                  travel: TravelModel | None = None, position: Callable[[], Pose | None] | None = None,
-                 search_limit: int = 20_000, carrier: str | None = None, book_ahead: int | None = None):
+                 search_limit: int = 20_000, carrier: str | None = None, book_ahead: int | None = None,
+                 renew_seconds: float = 0.0):
+        """``renew_seconds``: how often its tentative bookings are renewed, said when booking (their lifetime)."""
         self.agent, self.horizon, self.quote_seconds, self.book_seconds = agent, horizon, quote_seconds, book_seconds
+        self.renew_seconds = renew_seconds
         self.book_ahead = horizon if book_ahead is None else min(book_ahead, horizon)   # booked beyond the next
         self.pickup: Callable[[], Awaitable[float]] | None = None   # seconds before the unit can set off at all
         self.policy_name = policy if isinstance(policy, str) else getattr(policy, "__name__", "custom")
@@ -436,7 +439,8 @@ class Planner:
                 await self._cancel(name)
             found = booked_of(await booking_request(
                 self.agent, resource, BOOK, self.book_seconds, Unit=self.agent.context.get("unit", self.agent.address),
-                Step=name, Start=float(start), Duration=float(length), Tentative=not firm, Priority=priority_key))
+                Step=name, Start=float(start), Duration=float(length), Tentative=not firm, Priority=priority_key,
+                **({"Renew": float(self.renew_seconds)} if self.renew_seconds else {})))
             if found is None:
                 return None
             booking, conflicts = found
