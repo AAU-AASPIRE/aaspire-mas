@@ -34,8 +34,15 @@ python -m aaspire_mas.baby.planned_line --units 6 --shuttles 3                  
 python -m aaspire_mas.baby.planned_line --table sim --driver pmc --units 6 --shuttles 3 --live   # on Planar Motor's PMC or its simulator
 python -m aaspire_mas.baby.planned_line --fault stopper-1@30:20             # D6: a module aborts 30 s in, recovered 20 s later
 python -m aaspire_mas.baby.planned_bench [label]                                   # the scenarios, 5 runs each, to planned-bench.jsonl
-python -m aaspire_mas.gateway --connect tcp/localhost:7447 --http 8096             # the line's state and commands (start, hold, stop, abort, reset) for the web UI
+python -m aaspire_mas.gateway --connect tcp/localhost:7447 --http 8096             # the line's state, unit mode and commands for the web UI
 ```
+
+The gateway is the line's PackML state machine (start, hold, unhold, stop, abort, reset; `mode`: Production,
+Maintenance, Manual, while Stopped or Aborted). It passes each command to the agents as a person's order
+(`control/<agent>`); each resource agent stops its module, sets its mode or recovers it, the transport agent
+does the same for the table, and their states come back on `resource/<agent>/state`. The stop is strict: the
+line is Stopped only once every machine shows Stopped, else it is aborted. The commands and their orders are
+in `aaspire_mas/gateway.py`.
 
 A live run is stopped by a file named `stop` in its `--out` folder, never by killing it (the PMC would keep
 its connection open).
