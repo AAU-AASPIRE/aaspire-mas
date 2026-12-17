@@ -164,6 +164,8 @@ def _set(environment: dict, new_element: dict) -> None:
 def step_record(entry: dict) -> dict:
     """A step carried out on the unit, from its ``step`` entry."""
     found = [prop("Step", entry.get("node", "")), prop("Verdict", OK if entry.get("outcome") == "done" else NOK)]
+    if entry.get("refines"):                       # the product step it carried out (a process of the process graph)
+        found.append(prop("Refines", entry["refines"]))
     if entry.get("resource"):
         found.append(prop("Resource", entry["resource"]))
     if entry.get("resource_id"):

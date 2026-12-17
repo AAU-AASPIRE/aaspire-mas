@@ -6,6 +6,14 @@ branch taken and why, the step chosen among the ready set, with the frontier and
 A product with only the Production Sequence 2.0 has its steps asked for in their order. A call (a
 part made on the line, a child unit) is not run yet: it ends the product.
 
+**With its Process AAS** (``process``: the AAS environment holding the ProcessStructure 2.0 that pddl-planner
+writes, ``graph``) it walks the process graph instead, its bill of processes the fallback (aaspire-internal
+ppr-planning.md 10.6): each round the handling reached (Occupying, Releasing, the moves) is taken as done, as
+this agent makes it true when the next work is asked for (below), and the first ready work is asked for by its
+required capability, a product step with the product's own requirement. An outcome the step reports decides the
+graph's guarded edges (each branch journaled); a unit whose graph ends without every product step carried out
+(nor rejected) has not finished.
+
 **Restarted** (by its supervisor, after a crash): it is the same unit, its progress taken from its
 previous incarnation (``previous``) or, its process gone, from the journal (``journal``: the unit's
 entries, ``restore``). Each step it accepts and each result is journaled (kind ``step``), so a step
@@ -55,6 +63,7 @@ from aaspire_mas.protocols.cnp import Initiator, LateProposals, Round
 from ..protocols import bidding as i40
 from .aas import HELD_BY, Offer, request, state_element, state_of, steps, transport_request
 from .bop import CALL, DECISION, Node, Walk, read as read_bop
+from .graph import GraphWalk, read as read_graph
 from .orders import FAILURE, FULFILLER, INFORM, ORDERING
 from aaspire_mas.protocols import bookings, quotes
 from aaspire_mas.protocols.bookings import BOOKING
@@ -87,7 +96,7 @@ class ProductAgent(Agent):
                  answer_seconds: float = 3.0, step_seconds: float = 600.0, retries: int = 1,
                  again_seconds: float = 1.0, report_to: tuple[str, str] | None = None, count: int | None = None,
                  horizon: int = 3, previous: "ProductAgent | None" = None, journal: list[dict] | None = None,
-                 runtime=None):
+                 process: dict | None = None, runtime=None):
         super().__init__(address, runtime)
         self.product, self.resources = product, resources
         self.answer_seconds, self.step_seconds, self.retries = answer_seconds, step_seconds, retries
@@ -102,14 +111,16 @@ class ProductAgent(Agent):
         self.admitted = previous is not None or bool(journal)    # restarted: its own AAS begun already
         self.context.update(unit=self.unit, product=self.name)
         self.bop = read_bop(product)                             # its bill of processes, if it has one
-        self.walk = Walk(self.bop, count) if self.bop is not None else None
+        self.graph = read_graph(process, product) if process is not None else None   # its Process AAS's graph
+        self.walk: Walk | GraphWalk | None = (GraphWalk(self.graph) if self.graph is not None else
+                                              Walk(self.bop, count) if self.bop is not None else None)
         self.horizon = horizon                                   # how far its look-ahead goes (steps)
         self.initiator = Initiator(self)
         self.current: str | None = None                          # the step accepted, its result not in
         self.in_question: str | None = None                      # restarted with a step in question
         if previous is not None:
             self.unit, self.history, self.state, self.at = previous.unit, previous.history, previous.state, previous.at
-            self.walk, self.in_question = previous.walk, previous.current
+            self.walk, self.in_question, self.graph = previous.walk, previous.current, previous.graph
             self.context.update(unit=self.unit)
         elif journal:
             self.restore(journal)
@@ -200,6 +211,8 @@ class Order(OneShot):
                              detail=agent.history[-1].detail)
                 agent.decide("quarantine", agent.in_question, alternatives=["go on", "quarantine"],
                              criteria="a step accepted without a result: its state is unconfirmed (D17)")
+            elif isinstance(agent.walk, GraphWalk):
+                await self.through(agent.walk)
             elif agent.walk is not None:
                 await self.along(agent.walk)
             else:
@@ -256,6 +269,45 @@ class Order(OneShot):
             if done.outcome != "done":
                 return
             walk.complete(node.id, {o: done.results[o] for o in node.outputs if o in done.results})
+
+    async def through(self, walk: GraphWalk) -> None:
+        """The process graph, round by round, until no work is ready (finished, a step failed, or the rest skipped)."""
+        agent: ProductAgent = self.agent
+        while True:
+            passed = walk.passing()
+            if passed:
+                agent.trace("plan", event="handling", processes=[p.id for p in passed],
+                            detail="made true when the next work needs it: the unit received, carried to the station "
+                                   "chosen and released; nothing where it already holds")
+            ready = walk.ready()
+            if not ready:
+                if not walk.finished:
+                    detail = (f"the process graph {walk.graph.name} ended without every product step carried out: "
+                              f"skipped {', '.join(walk.skipped)}")
+                    units.record(agent, units.DEVIATION, what="not finished", detail=detail)
+                    agent.trace("plan", event="not finished", detail=detail)
+                return
+            if agent.paused:
+                agent.trace("plan", event="paused", step=ready[0].id)
+                await agent.unpaused()
+            process = ready[0]
+            agent.decide("next step", process.id, alternatives=[p.id for p in ready],
+                         criteria="the first ready in the process graph", graph=walk.graph.name,
+                         refines=process.refines or None, frontier=[p.id for p in walk.frontier(agent.horizon)])
+            with agent.correlated(step=process.id):
+                done = await self.attempt(process.id, process.required)
+            if done.outcome != "done":
+                walk.fail(process.id)
+                return
+            walk.complete(process.id, done.results)
+            guarded = [e for e in walk.graph.out_of(process.id) if e.outcome or e.condition]
+            if guarded:
+                taken = [e.second for i, e in enumerate(walk.graph.edges) if e in guarded and walk.decided.get(i)]
+                with agent.correlated(step=process.id):
+                    agent.decide(f"branch at {process.id}", taken, alternatives=[e.second for e in guarded],
+                                 criteria="the outcome the step reported decides the guarded edges",
+                                 value=done.results, why=[walk.why[i] for i, e in enumerate(walk.graph.edges)
+                                                          if e in guarded and i in walk.why] or None)
 
     def cannot(self, node: Node) -> Done:
         done = Done(node.id, outcome="nobody", detail=f"{node.part} is a part made on the line: calls are not run yet"
@@ -412,7 +464,9 @@ class Order(OneShot):
         agent.trace("step", event=done.outcome, node=done.step, resource=offer.resource, outputs=done.results,
                     **({"detail": done.detail} if done.detail else {}))
         if done.step not in HANDLING:                            # a step of the product, on its own AAS
+            process = agent.graph.processes.get(done.step) if agent.graph is not None else None
             units.record(agent, units.STEP, node=done.step, outcome=done.outcome, resource=offer.resource,
+                         refines=process.refines or None if process is not None else None,
                          resource_id=agent.runtime.directory.id_of(answer.sender), skill=offer.skill, start=start,
                          end=agent.clock.now(), reconfigured=done.reconfigured or None, detail=done.detail,
                          results=done.results)
