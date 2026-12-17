@@ -18,6 +18,13 @@ Units that booked the station plan again. The agent does **not** clear an abort 
 orders ``recover`` (``control/<name>``, journaled with who and why), and the agent brings the module to
 Execute again. A module brought back to Execute by someone else (the HMI) is usable again at once.
 
+**Line-wide modes and stops** (the gateway's orders, ``aaspire_mas.gateway``): ``stop module`` brings
+the module to Stopped (its Stopping procedure runs), an order of the agent's, so not a fault; ``reset``
+then is ``recover``. ``set mode`` puts it in a PackML unit mode (Production, Maintenance, Manual): it is
+stopped first, the mode set while Stopped (the module's rule), and left Stopped, as the line is. In
+Maintenance and Manual the agent releases it, for an operator to occupy and command, quotes Unavailable,
+takes no state of the module for a fault and does not ``recover`` it, until it is put back in Production.
+
 What reads and commands the module is the agent's executor (``ModulePort``): over OPC UA with modlink,
 through the AAS server and the DMP, or simulated (``SimulatedModule``).
 """
@@ -38,6 +45,11 @@ FAULTS = frozenset({TAKEN, UNREACHABLE, STOPPING, STOPPED, ABORTING, ABORTED})
 MODULE_STATE, MODULE_FAULT = "ModuleState", "ModuleFault"
 RECOVER = "recover"                                          # a person's order: bring it to Execute again
 ABORT = "abort"                                              # a person's order (the line aborted): abort it now
+STOP_MODULE = "stop module"                                  # the line stopped: the module to Stopped
+SET_MODE = "set mode"                                        # the line's unit mode: {"mode": "Manual"}
+# PackML unit modes, as the modules number them (modlink.codes.UnitMode).
+PRODUCTION, MAINTENANCE, MANUAL = "Production", "Maintenance", "Manual"
+UNIT_MODES = {PRODUCTION: 1, MAINTENANCE: 2, MANUAL: 3}
 
 
 def name(state: int | None) -> str:
@@ -61,6 +73,10 @@ class ModulePort(Protocol):
     def watch(self) -> AsyncIterator[tuple[int, str]]:                  # pragma: no cover (an interface)
         """Its state now, then each change, with what is known of why (UNREACHABLE: out of reach)."""
 
+    # Optional: a port that has them takes the line's stop and modes.
+    # async def stop(self, session: str, timeout: float) -> int: the module to Stopped; its state, or ModuleError
+    # async def set_mode(self, session: str, mode: int, timeout: float) -> int: stopped, the mode set; its state
+
 
 class SimulatedModule:
     """A module with no hardware: a PackML state that commands move (``seconds`` per transition), and
@@ -68,6 +84,7 @@ class SimulatedModule:
 
     def __init__(self, state: int = STOPPED, seconds: float = 0.2, start_fails: int = 0, reachable: bool = True):
         self.state, self.seconds, self.start_fails, self.reachable = state, seconds, start_fails, reachable
+        self.mode = UNIT_MODES[PRODUCTION]
         self.occupied_by: str | None = None
         self._watchers: list[asyncio.Queue] = []
 
@@ -119,6 +136,28 @@ class SimulatedModule:
         finally:
             self.occupied_by = None
 
+    async def stop(self, session: str, timeout: float) -> int:
+        """To Stopped: Stop from Idle or Execute (Stopping), Clear from Aborted (Clearing)."""
+        from ..clock import current
+        if not self.reachable:
+            raise ModuleError("the module is not reachable", UNREACHABLE)
+        if self.occupied_by not in (None, session):
+            raise ModuleError(f"occupied by {self.occupied_by}", self.state)
+        step = {EXECUTE: (STOPPING, STOPPED), IDLE: (STOPPING, STOPPED), ABORTED: (CLEARING, STOPPED)}.get(self.state, ())
+        for state in step:
+            await current().sleep(self.seconds)
+            self._set(state)
+        if self.state != STOPPED:
+            raise ModuleError(f"the module is {name(self.state)}", self.state)
+        return STOPPED
+
+    async def set_mode(self, session: str, mode: int, timeout: float) -> int:
+        """Stopped, then in the unit mode ``mode`` (left Stopped)."""
+        if self.mode != mode:
+            await self.stop(session, timeout)
+            self.mode = mode
+        return self.state
+
     async def watch(self) -> AsyncIterator[tuple[int, str]]:
         queue: asyncio.Queue = asyncio.Queue()
         self._watchers.append(queue)
@@ -136,7 +175,9 @@ class Moduled:
 
     start_seconds: float = 60.0
     module_state: int | None = None
+    unit_mode: str = PRODUCTION                       # the line's unit mode, as the last ``set mode`` gave it
     _bringing_up = False
+    _stopped_by_order = False                          # Stopping, Stopped: the agent's order, not a fault
 
     def module_port(self) -> ModulePort | None:                     # pragma: no cover (overridden)
         return None
@@ -148,7 +189,7 @@ class Moduled:
     @property
     def module_ok(self) -> bool:
         """The module can run skills now (in Execute; no module: yes)."""
-        return self.module_port() is None or self.module_state == EXECUTE
+        return self.module_port() is None or (self.module_state == EXECUTE and self.unit_mode == PRODUCTION)
 
     async def abort_module(self, why: str = "") -> str | None:
         """A person's order (the line aborted): the module aborted at once, its skill with it; None, or why
@@ -185,7 +226,7 @@ class Moduled:
             raise ModuleError(why, state) from e
         finally:
             self._bringing_up = False
-        self.module_state = state
+        self.module_state, self._stopped_by_order = state, False
         self.trace("module", event="in Execute", when=when)
         await self.events.publish(MODULE_STATE, state=name(state), before=name(before) if before is not None else "",
                                   when=when)
@@ -198,7 +239,8 @@ class Moduled:
         self.trace("module", event="state", state=name(state), before=name(before), why=why or None)
         await self.events.publish(MODULE_STATE, state=name(state), before=name(before) if before is not None else "",
                                   why=why)
-        if state in FAULTS and not self._bringing_up:
+        ordered = self._stopped_by_order and state in (STOPPING, STOPPED)
+        if state in FAULTS and not self._bringing_up and not ordered and self.unit_mode == PRODUCTION:
             await self.events.publish(MODULE_FAULT, state=name(state), before=name(before) if before is not None else "",
                                       why=why or f"the module left Execute: {name(state)}")
         if hasattr(self, "publish_state"):
@@ -210,10 +252,59 @@ class Moduled:
         port = self.module_port()
         if port is None:
             return "it has no module"
+        if self.unit_mode != PRODUCTION:
+            return f"the line is in {self.unit_mode}: the module is brought to Execute only in Production"
         try:
             await self._bring_up(port, "recovering")
         except ModuleError as e:
             return f"its module did not reach Execute: {e}"
+        if hasattr(self, "publish_state"):
+            await self.publish_state()
+        await self._announce(self.lifecycle)
+        return None
+
+
+    async def stop_module(self) -> str | None:
+        """The line's order: the module to Stopped (its Stopping procedure runs); None, or why not."""
+        port = self.module_port()
+        if port is None:
+            return None                                   # nothing to stop
+        if not hasattr(port, "stop"):
+            return f"its module ({type(port).__name__}) cannot be stopped from here"
+        self._stopped_by_order = True
+        try:
+            state = await asyncio.wait_for(port.stop(self.module_session("stopping"), self.start_seconds),
+                                           self.start_seconds)
+        except (ModuleError, asyncio.TimeoutError, OSError) as e:
+            self._stopped_by_order = False
+            return f"its module did not reach Stopped: {e or 'in time'}"
+        self.trace("module", event="stopped by order")
+        await self.module_changed(state, "stopped by the line")
+        return None
+
+    async def set_mode(self, mode: str) -> str | None:
+        """The line's order: the module in the unit mode ``mode``, stopped first and left Stopped (the line's
+        reset brings it to Execute); in Maintenance and Manual released for an operator. None, or why not."""
+        if mode not in UNIT_MODES:
+            return f"no unit mode {mode!r}: {', '.join(UNIT_MODES)}"
+        port = self.module_port()
+        if port is not None and not hasattr(port, "set_mode"):
+            return f"its module ({type(port).__name__}) takes no unit mode from here"
+        before = self.unit_mode
+        if port is not None:
+            self._stopped_by_order = True
+            try:
+                state = await asyncio.wait_for(port.set_mode(self.module_session("mode"), UNIT_MODES[mode],
+                                                             self.start_seconds), self.start_seconds)
+            except (ModuleError, asyncio.TimeoutError, OSError) as e:
+                return f"its module was not put in {mode}: {e or 'in time'}"
+            self.module_state = state
+        self.unit_mode = mode
+        self.trace("module", event="unit mode", mode=mode, before=before)
+        await self.events.publish(MODULE_STATE, state=name(self.module_state), before=name(self.module_state),
+                                  mode=mode, why=f"the line in {mode}")
+        if port is not None and mode != PRODUCTION and hasattr(port, "let_go"):
+            await port.let_go()                       # the operator's to occupy
         if hasattr(self, "publish_state"):
             await self.publish_state()
         await self._announce(self.lifecycle)

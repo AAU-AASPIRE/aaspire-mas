@@ -130,3 +130,41 @@ def test_an_unreachable_module_is_a_fault_and_comes_back_by_a_recover_order():
     assert fault.data["state"] == "Unreachable"
     assert not while_away["accepted"] and "not reachable" in while_away["why"]
     assert back["accepted"] and station.module_state == EXECUTE
+
+
+def test_through_the_dmp_the_line_stops_the_module_and_sets_its_mode_occupied_for_the_calls():
+    """DmpExecutor's stop and set_mode, the AAS server and InfluxDB stood in for: occupied, Stop (Clear from
+    Aborted) until Stopped, SetMode with the mode, released; a refused SetMode is the agent's error."""
+    import pytest
+    from aaspire_mas.line.execute import DmpExecutor
+    from aaspire_mas.protocols.modules import ModuleError
+
+    class Stand(DmpExecutor):
+        def __init__(self, state, accept_mode=True):
+            self.now, self.accept_mode, self.calls = state, accept_mode, []
+
+        def invoke(self, path, **inputs):
+            self.calls.append((path.split(".")[0], inputs.get("Mode")))
+            if path.startswith(("Stop.", "Clear.")):
+                self.now = STOPPED
+            accepted = self.accept_mode or not path.startswith("SetMode.")
+            return {"Accepted": "true" if accepted else "false", "ErrorID": "0" if accepted else "4"}
+
+        def state(self):
+            return self.now
+
+        def wait(self, measurement, field_, wanted, since):
+            assert wanted(self.now)
+            return self.now
+
+    async def main():
+        running, aborted, refusing = Stand(EXECUTE), Stand(ABORTED), Stand(STOPPED, accept_mode=False)
+        assert await running.set_mode("s", 3, 10) == STOPPED
+        assert await aborted.stop("s", 10) == STOPPED
+        with pytest.raises(ModuleError, match="SetMode refused"):
+            await refusing.set_mode("s", 2, 10)
+        return running.calls, aborted.calls, refusing.calls
+    running, aborted, refusing = run(main())
+    assert running == [("Occupy", None), ("Stop", None), ("SetMode", 3), ("Release", None)]
+    assert aborted == [("Occupy", None), ("Clear", None), ("Release", None)]
+    assert refusing == [("Occupy", None), ("SetMode", 2), ("Release", None)]

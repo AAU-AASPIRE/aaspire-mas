@@ -48,8 +48,8 @@ from aaspire_mas.protocols.bookings import (BOOKING, DONE as BOOKING_DONE, FAILE
 from aaspire_mas.protocols.cnp import Awards, Calls, serve_calls
 from aaspire_mas.protocols.events import RECONFIGURED, RELOCATED, STEP_FAILED, Events
 from aaspire_mas.governance import PUT_BACK, TAKE_OUT
-from aaspire_mas.protocols.modules import (ABORT, MODULE_FAULT, MODULE_STATE, RECOVER, ModuleWatch, Moduled, SimulatedModule,
-                                           name as state_name)
+from aaspire_mas.protocols.modules import (ABORT, MODULE_FAULT, MODULE_STATE, RECOVER, SET_MODE, STOP_MODULE, ModuleWatch,
+                                           Moduled, SimulatedModule, name as state_name)
 from aaspire_mas.protocols.travel import Stationed
 from aaspire_mas.protocols.quotes import (AFTER_RECONFIGURATION, BUSY, CANNOT_DO, QUOTE, QUOTING, READY,
                                           REQUEST as REQUEST_QUOTE, UNAVAILABLE, Quote)
@@ -124,7 +124,7 @@ class Assessment:
 class ResourceAgent(Moduled, Stationed, Agent):
     kind = "resource"
     protocols = ((i40.BIDDING, ROLE), (QUOTING, quotes.PROVIDER), (BOOKING, bookings.PROVIDER))
-    controls = Agent.controls + (TAKE_OUT, PUT_BACK, RECOVER, ABORT)
+    controls = Agent.controls + (TAKE_OUT, PUT_BACK, RECOVER, ABORT, STOP_MODULE, SET_MODE)
 
     def __init__(self, address: str, module: dict, executor_for: Callable[[dict], Executor],
                  server: str | None = None, management_host: str | None = None,
@@ -456,6 +456,10 @@ class ResourceAgent(Moduled, Stationed, Agent):
             return await self.recover()
         elif action == ABORT:
             return await self.abort_module(str(arguments.get("reason", "")))
+        elif action == STOP_MODULE:
+            return await self.stop_module()
+        elif action == SET_MODE:
+            return await self.set_mode(str(arguments.get("mode", "")))
         else:
             return await super().control(action, arguments)
         await self._announce(self.lifecycle)

@@ -120,6 +120,47 @@ def test_after_forte_restarts_it_occupies_the_module_again_and_a_recover_order_b
     assert [d.outcome for d in batch.units[0].history] == ["done"]
 
 
+def test_the_line_stops_its_module_puts_it_in_manual_for_an_operator_and_takes_it_back_in_production(filling):
+    """The gateway's orders to the agent: stop module (Stopped, not a fault), set mode Manual (the mode set
+    on the module, which the agent lets go: an operator may occupy it), set mode Production (held again,
+    still Stopped), recover (the line's reset: Execute), and a fill runs."""
+    from modlink.module import Paths
+    from aaspire_mas.trace import MemoryTracer
+    module, components, bench = filling
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            held = HeldModule(module, components, management_port=bench.port)
+            line = await baby.start(resources={"filler": [FILL]}, modules={"filler": held})
+            agent = line.resources["filler"]
+            mode = lambda: held.link.value(held.resource.root, Paths(held.resource).module_mode())   # noqa: E731
+
+            async def give(action, why, **arguments):
+                return await order(runtime.transport, "filler", action, "test", why, seconds=120, **arguments)
+            seen = {"stopped": await give("stop module", "the line stopped")}
+            seen["state"], seen["ok"] = agent.module_state, agent.module_ok
+            seen["manual"] = await give("set mode", "BCO", mode="Manual")
+            await until(lambda: mode() == 3, 10)
+            seen["free"] = await occupy_as(held, "hmi")
+            seen["recover in manual"] = await give("recover", "too early")
+            seen["production"] = await give("set mode", "BCO done", mode="Production")
+            await until(lambda: mode() == 1, 10)
+            seen["held"], seen["state after"] = not await occupy_as(held, "hmi"), agent.module_state
+            seen["recovered"] = await give("recover", "the line reset")
+            batch = await baby.order(line, 1, wip=1, steps=[Step("fill", "Fill", 8.0)])
+            await asyncio.wait_for(batch.done.wait(), 240)
+            faults = [e for e in runtime.tracer.entries if e.get("event") == "ModuleFault"]
+            await agent.stop()
+            return seen, batch, faults
+    seen, batch, faults = run(main())
+    assert seen["stopped"]["accepted"] and seen["state"] == STOPPED and not seen["ok"], seen
+    assert seen["manual"]["accepted"] and seen["free"], seen
+    assert not seen["recover in manual"]["accepted"] and "Manual" in seen["recover in manual"]["why"]
+    assert seen["production"]["accepted"] and seen["held"] and seen["state after"] == STOPPED, seen
+    assert seen["recovered"]["accepted"], seen
+    assert [d.outcome for d in batch.units[0].history] == ["done"] and not faults
+
+
 def test_it_creates_a_described_skill_and_a_planned_one_online_when_steps_need_them(filling):
     """BottomUpFilling is described in the module's AAS (as the skill editor saves it); PlannedFilling is
     not: the agent plans it (modplan: Filling 2.0 mL with its weight). Each is created in the running

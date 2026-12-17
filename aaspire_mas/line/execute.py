@@ -16,7 +16,8 @@ run it.
     hardware, the simulation), and a simulated PackML state (``SimulatedModule``).
 
 Each also gives its agent the module's state (``aaspire_mas.protocols.modules.ModulePort``):
-``bring_up`` (to Execute, in the agent's start-up and on a ``recover`` order) and ``watch`` (each change).
+``bring_up`` (to Execute, in the agent's start-up and on a ``recover`` order) and ``watch`` (each change);
+``stop`` (to Stopped, the line stopped) and ``set_mode`` (stopped, then the line's unit mode set).
 
 ``simulated_reconfigure`` stands in for a reconfiguration with no module: the described skills are
 marked built in the agent's AAS.
@@ -124,6 +125,12 @@ class SimulatedExecutor(Executor):
     async def abort(self, why: str = "") -> str | None:
         return await self.module.abort(why)
 
+    async def stop(self, session: str, timeout: float) -> int:
+        return await self.module.stop(session, timeout)
+
+    async def set_mode(self, session: str, mode: int, timeout: float) -> int:
+        return await self.module.set_mode(session, mode, timeout)
+
     def watch(self):
         return self.module.watch()
 
@@ -185,6 +192,32 @@ class OpcUaExecutor(Executor):
             finally:
                 await module.release(check=False)
             return module.state
+
+    async def _occupied(self, session: str, timeout: float, act) -> int:
+        """``act(module)`` on the module occupied under ``session`` (released after); its state then."""
+        from modlink import Module
+        async with self.resource.connect() as link:
+            if not await link.wait_connected(10):
+                raise ModuleError(f"{self.resource.endpoint} does not answer", UNREACHABLE)
+            module = Module(link, self.resource.root, session=session, resource=self.resource)
+            answer = await module.occupy(check=False)
+            if not answer.accepted:
+                raise ModuleError(f"occupied by another session (ErrorID {answer.error_id})", module.state)
+            try:
+                await act(module)
+            except (RuntimeError, asyncio.TimeoutError) as e:
+                raise ModuleError(str(e) or "it did not get there", module.state) from e
+            finally:
+                await module.release(check=False)
+            return module.state
+
+    async def stop(self, session: str, timeout: float) -> int:
+        """The module to Stopped (its Stopping procedure runs)."""
+        return await self._occupied(session, timeout, lambda module: module.bring_to_stopped(timeout))
+
+    async def set_mode(self, session: str, mode: int, timeout: float) -> int:
+        """Stopped, then in the unit mode ``mode``."""
+        return await self._occupied(session, timeout, lambda module: module.put_in_mode(mode, timeout))
 
     async def watch(self):
         """The module's state now and each change; Unreachable while its server is gone."""
@@ -348,6 +381,41 @@ class DmpExecutor(Executor):
 
     async def bring_up(self, session: str, timeout: float) -> int:
         return await asyncio.to_thread(self._bring_up, session)
+
+    def _to_stopped(self, session: str) -> None:
+        since = datetime.now(timezone.utc) - timedelta(seconds=2)
+        state = self.state()
+        if state != STOPPED:
+            self.invoke("Clear.Start.Start" if state == ABORTED_MODULE else "Stop.Start.Start", Session=session)
+            self.wait("state_module", "PackMLState", lambda v: v == STOPPED, since)
+
+    def _occupied(self, session: str, act) -> int:
+        try:
+            answer = self.invoke("Occupy.Start.Start", Session=session)
+        except OSError as e:
+            raise ModuleError(f"the AAS server or the DMP does not answer: {e}", UNREACHABLE) from e
+        if not self._accepted(answer):
+            raise ModuleError(f"occupied by another session (ErrorID {answer.get('ErrorID')})", self.state())
+        try:
+            act()
+        except Failed as e:
+            raise ModuleError(str(e), self.state()) from e
+        finally:
+            self.invoke("Release.Start.Start", Session=session)
+        return self.state()
+
+    async def stop(self, session: str, timeout: float) -> int:
+        """The module to Stopped, through the AAS server and the DMP."""
+        return await asyncio.to_thread(self._occupied, session, lambda: self._to_stopped(session))
+
+    async def set_mode(self, session: str, mode: int, timeout: float) -> int:
+        """Stopped, then SetMode(Mode) through the AAS server and the DMP."""
+        def act() -> None:
+            self._to_stopped(session)
+            answer = self.invoke("SetMode.Start.Start", Session=session, Mode=mode)
+            if not self._accepted(answer):
+                raise Failed(f"SetMode refused (ErrorID {answer.get('ErrorID')})")
+        return await asyncio.to_thread(self._occupied, session, act)
 
     async def watch(self):
         """The module's state from the DMP's series, polled; Unreachable while it cannot be read."""

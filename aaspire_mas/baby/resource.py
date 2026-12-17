@@ -30,8 +30,8 @@ from aaspire_mas.protocols.bookings import (BOOKING, DONE as BOOKED_DONE, FAILED
 from aaspire_mas.protocols.cnp import Awards, Calls, serve_calls
 from aaspire_mas.protocols.events import RECONFIGURED, RELEASED, RELOCATED, STEP_FAILED, Events
 from aaspire_mas.protocols.planning import timing_of
-from aaspire_mas.protocols.modules import (ABORT, EXECUTE, MODULE_FAULT, MODULE_STATE, RECOVER, ModuleWatch, Moduled,
-                                           SimulatedModule, name as state_name)
+from aaspire_mas.protocols.modules import (ABORT, EXECUTE, MODULE_FAULT, MODULE_STATE, RECOVER, SET_MODE, STOP_MODULE,
+                                           ModuleWatch, Moduled, SimulatedModule, name as state_name)
 from aaspire_mas.protocols.travel import Stationed
 from aaspire_mas.protocols.quotes import AFTER_RECONFIGURATION, BUSY, CANNOT_DO, QUOTE, QUOTING, READY, REQUEST, UNAVAILABLE, Quote
 
@@ -90,7 +90,7 @@ def reasons(why: str, busy: bool = False) -> list[dict]:
 class SkillResource(Moduled, Stationed, Agent):
     kind = "resource"
     protocols = ((b.BIDDING, b.PROVIDER), (QUOTING, quotes.PROVIDER), (BOOKING, bookings.PROVIDER))
-    controls = Agent.controls + (TAKE_OUT, PUT_BACK, RECOVER, ABORT)
+    controls = Agent.controls + (TAKE_OUT, PUT_BACK, RECOVER, ABORT, STOP_MODULE, SET_MODE)
 
     def __init__(self, address: str, skills: list[Skill], station: tuple[float, float, float] | None = None,
                  module: SimulatedModule | None = None, changeover: float = 0.0, runtime=None):
@@ -295,6 +295,10 @@ class SkillResource(Moduled, Stationed, Agent):
             return await self.recover()
         if action == ABORT:
             return await self.abort_module(str(arguments.get("reason", "")))
+        if action == STOP_MODULE:
+            return await self.stop_module()
+        if action == SET_MODE:
+            return await self.set_mode(str(arguments.get("mode", "")))
         found = await super().control(action, arguments)
         await self.publish_state()
         return found

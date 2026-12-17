@@ -180,6 +180,30 @@ class HeldModule:
         answer = await self._module().command("Abort", check=False)
         return None if answer.accepted else f"Abort refused (ErrorID {answer.error_id})"
 
+    async def _held(self, session: str, act) -> int:
+        """``act(module)`` on the module, occupied (again) and kept; its state then."""
+        await self._open()
+        self.session = session
+        module = self._module()
+        if not self.held:
+            answer = await module.occupy(check=False)
+            if not answer.accepted:
+                raise ModuleError(f"occupied by another session (ErrorID {answer.error_id})", module.state)
+            self.held, self.lost = True, None
+        try:
+            await act(module)
+        except (RuntimeError, asyncio.TimeoutError) as e:
+            raise ModuleError(str(e) or "it did not get there", module.state) from e
+        return module.state
+
+    async def stop(self, session: str, timeout: float) -> int:
+        """The module to Stopped (its Stopping procedure runs); still held."""
+        return await self._held(session, lambda module: module.bring_to_stopped(timeout))
+
+    async def set_mode(self, session: str, mode: int, timeout: float) -> int:
+        """Stopped, then in the unit mode ``mode``; still held (its agent lets it go outside Production)."""
+        return await self._held(session, lambda module: module.put_in_mode(mode, timeout))
+
     # Occupation ----------------------------------------------------------------------------------------
 
     async def let_go(self) -> None:
