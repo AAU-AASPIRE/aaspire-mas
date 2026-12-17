@@ -70,6 +70,7 @@ class Task:
     duration: float = 0.0                   # expected (the prior, until quotes give the resource's)
     after: tuple[str, ...] = ()             # the steps it comes after
     skill: str = ""                         # the skill it needs (a station's skill may cover it: ``covered``)
+    refines: str = ""                       # the product step it carries out (a process graph's: its path)
 
 
 class Graph:
@@ -104,6 +105,16 @@ class Graph:
         """The steps not done (nor in ``have``) that a step done with a skill covering ``skills`` does too."""
         skills, have = set(skills), set(self.done) | set(have)
         return [t.id for t in self.tasks.values() if t.skill and t.skill in skills and t.id not in have]
+
+    def before(self, step: str) -> list[str]:
+        """The steps not done that ``step`` comes after (directly or not)."""
+        found, todo = set(), list(self.tasks[step].after) if step in self.tasks else []
+        while todo:
+            s = todo.pop()
+            if s not in found:
+                found.add(s)
+                todo += list(self.tasks[s].after)
+        return [t for t in self.tasks if t in found and t not in self.done]
 
     def complete(self, task: str, outputs: dict | None = None) -> None:
         if task not in self.tasks:
