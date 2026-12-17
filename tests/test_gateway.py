@@ -322,3 +322,31 @@ def test_an_agent_and_the_gateway_started_again_follow_the_line_as_it_was_left()
             await again.resume()                                            # ... but the line was left Stopped
             assert (again.state, again.mode) == (STOPPED, "Maintenance")
     run(main(), SimClock())
+
+
+def test_a_stock_is_refilled_through_the_gateway_in_any_state_of_the_line():
+    from aaspire_mas.protocols.stock import Stock
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            module, station = await one_station()
+            station.stocks = {"Stoppers": Stock("Stoppers", capacity=7, low=2, level=1, calling=True)}
+            await station.publish_state()
+            gateway = Gateway(runtime.transport, state=STOPPED)
+            before = (await gateway.machines())[0]["stock"]["Stoppers"]
+            refilled = await gateway.stock("filler", "refill", "operator", "a fresh bag of stoppers", {"count": 7})
+            after = (await gateway.machines())[0]["stock"]["Stoppers"]
+            refused = [await gateway.stock("filler", "refill", "operator", "", {}),
+                       await gateway.stock("filler", "explode", "operator", "why not", {}),
+                       await gateway.stock("filler", "refill", "operator", "too many", {"count": 8}),
+                       await gateway.stock("nobody", "refill", "operator", "nobody there", {})]
+            return before, refilled, after, refused, gateway.commands
+    before, refilled, after, refused, commands = run(main(), SimClock())
+    assert (before["level"], before["calling"]) == (1, True)
+    assert refilled["accepted"] and refilled["command"] == "refill filler" and refilled["orders"][0]["accepted"]
+    assert (after["level"], after["calling"], after["left"]) == (7, False, 7)
+    assert [r["accepted"] for r in refused] == [False, False, False, False]
+    assert "who gives it" in refused[0]["refused"] and "refill, stock" in refused[1]["refused"]
+    assert "holds 0 to 7, not 8" in refused[2]["refused"] and "did not answer" in refused[3]["refused"]
+    assert [c["command"] for c in commands] == ["refill filler", "refill filler", "explode filler", "refill filler",
+                                                "refill nobody"]                  # each journaled, by whom and why

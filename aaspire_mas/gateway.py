@@ -51,6 +51,9 @@ The line's state is published (kept) on ``line/state`` for the web UI (zenoh-ts)
     POST /line/command               {"command": "hold", "by": "operator", "why": "..."}
                                      {"command": "mode", "mode": "Manual", "by": "operator", "why": "BCO"}
     POST /line/orchestrator          {"orchestrator": "bt", "by": "...", "why": "..."}
+    POST /line/stock                 {"agent": "stoppering", "action": "refill", "arguments": {"count": 7}, "by": ..., "why": ...}
+                                     a module's stock refilled or changed ("stock": capacity, low, nest, level), in
+                                     any state of the line: its agent's order (aaspire_mas.protocols.stock)
 
     python -m aaspire_mas.gateway --connect tcp/localhost:7447 --http 8096      # where the line was left
     python -m aaspire_mas.gateway --connect tcp/localhost:7447 --state Idle      # a fresh line, Idle
@@ -65,6 +68,7 @@ import time
 
 from .governance import PAUSE, QUARANTINE, RESUME, order
 from .protocols.modules import ABORT, PRODUCTION, RECOVER, SET_MODE, STOP_MODULE, UNIT_MODES
+from .protocols.stock import REFILL, SET_STOCK
 
 IDLE, EXECUTE, HELD, STOPPING, STOPPED, ABORTED = "Idle", "Execute", "Held", "Stopping", "Stopped", "Aborted"
 RESETTING = "Resetting"
@@ -245,6 +249,19 @@ class Gateway:
         await self.publish()
         return self._answer(f"orchestrator {orchestrator}", by, why, True, "")
 
+    async def stock(self, agent: str, action: str, by: str, why: str, arguments: dict | None = None) -> dict:
+        """A module's stock refilled or emptied (``refill``) or changed (``stock``): its agent's order, in any
+        state of the line (a refill is what lets a line that ran dry go on)."""
+        what = f"{action} {agent}"
+        if not by or not why:
+            return self._answer(what, by, why, False, "it says who gives it and why")
+        if action not in (REFILL, SET_STOCK):
+            return self._answer(what, by, why, False, f"one of {REFILL}, {SET_STOCK}")
+        answer = await order(self.transport, agent, action, by, why, **dict(arguments or {}))
+        answer = {"agent": agent, "action": action, **answer}
+        return self._answer(what, by, why, bool(answer.get("accepted")), "" if answer.get("accepted")
+                            else str(answer.get("why", "")), [answer])
+
     async def _abort_orders(self, by: str, why: str, found: dict) -> list[dict]:
         """Units and batches paused, every machine aborted at once."""
         return (await self._orders((PRODUCT, BATCH), PAUSE, by, why, found)
@@ -332,7 +349,7 @@ class Gateway:
             working = state.get("available") is not False and machine in (None, "Execute") and mode in (None, PRODUCTION)
             found.append({"agent": str(sample.key).rsplit("/", 2)[-2], "kind": state.get("kind", RESOURCE),
                           "state": machine, "mode": mode, "available": working,
-                          "taken_out": bool(state.get("taken_out"))})
+                          "taken_out": bool(state.get("taken_out")), "stock": state.get("stock") or {}})
         return sorted(found, key=lambda m: m["agent"])
 
     def view(self) -> dict:
@@ -368,6 +385,12 @@ class Gateway:
             answer = await self.switch(str(data.get("orchestrator", "")), str(data.get("by", "")), str(data.get("why", "")))
             return web.json_response(answer, status=200 if answer["accepted"] else 409)
 
+        async def stock(request):
+            data = await body(request)
+            answer = await self.stock(str(data.get("agent", "")), str(data.get("action", "")), str(data.get("by", "")),
+                                      str(data.get("why", "")), data.get("arguments") if isinstance(data.get("arguments"), dict) else {})
+            return web.json_response(answer, status=200 if answer["accepted"] else 409)
+
         @web.middleware
         async def cors(request, handler):                # the web UI is served from another origin
             response = web.Response() if request.method == "OPTIONS" else await handler(request)
@@ -376,8 +399,9 @@ class Gateway:
             return response
         app = web.Application(middlewares=[cors])
         app.add_routes([web.get("/line", line), web.post("/line/command", command),
-                        web.post("/line/orchestrator", orchestrator),
-                        web.options("/line/command", command), web.options("/line/orchestrator", orchestrator)])
+                        web.post("/line/orchestrator", orchestrator), web.post("/line/stock", stock),
+                        web.options("/line/command", command), web.options("/line/orchestrator", orchestrator),
+                        web.options("/line/stock", stock)])
         runner = web.AppRunner(app)
         await runner.setup()
         await web.TCPSite(runner, host, port).start()
