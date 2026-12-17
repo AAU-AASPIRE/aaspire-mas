@@ -24,6 +24,14 @@ then is ``recover``. ``set mode`` puts it in a PackML unit mode (Production, Mai
 stopped first, the mode set while Stopped (the module's rule), and left Stopped, as the line is. In
 Maintenance and Manual the agent releases it, for an operator to occupy and command, quotes Unavailable,
 takes no state of the module for a fault and does not ``recover`` it, until it is put back in Production.
+``stop module`` refuses a module already Aborted (a fault: a person's reset clears it, not the line's stop)
+and leaves one taken out (its operator's) as it is.
+
+**An abort wins.** An abort ordered while a bring-up, a stop or a mode change runs is not cleared by it: each
+port stops when the module turns Aborted on its way (only an Aborted it began from is cleared), and the agent
+aborts the module once more after the call, in case it got further. **Started while the line is halted**
+(``line/state``, kept by the gateway): Stopped or Aborted, the module is not brought up; outside Production,
+it is put in the line's mode and released.
 
 What reads and commands the module is the agent's executor (``ModulePort``): over OPC UA with modlink,
 through the AAS server and the DMP, or simulated (``SimulatedModule``).

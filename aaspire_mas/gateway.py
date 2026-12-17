@@ -11,8 +11,8 @@ the agents' kinds as their interfaces say (``agent/<name>/interface``):
 | hold | Execute | Held | units and batches paused: a unit finishes the step it runs, then waits; no unit admitted |
 | unhold | Held | Execute | units and batches resumed |
 | stop | Idle, Execute, Held | Stopping, then Stopped | batches paused (no unit admitted), units resumed: the ones on the line finish; once no unit is left, every machine stopped (a module's Stopping procedure, the table's legs ended); Stopped once every machine shows Stopped, else Aborted |
-| abort | any but Aborted | Aborted | units and batches paused, every resource's module aborted at once (its skill with it) |
-| reset | Stopped, Aborted | Idle | every resource's module recovered (Reset, Start: to Execute); from Aborted also the units on the line to quarantine (a step aborted under them: never on with a guess) |
+| abort | any (in Aborted: once more) | Aborted | at once, whatever runs: the stop under way ended, units and batches paused, every machine aborted (a module's skill with it) |
+| reset | Stopped, Aborted | Resetting, then Idle | every machine recovered (Reset, Start: to Execute); from Aborted also the units on the line to quarantine (a step aborted under them: never on with a guess) |
 | mode | Stopped, Aborted | the same | every machine put in the unit mode (``{"command": "mode", "mode": "Manual"}``): stopped, the mode set, left Stopped; in Maintenance and Manual released by its agent for an operator |
 
 Outside Production the line is the operators' (BCO, refilling, reconfiguring, a product change): start and
@@ -21,15 +21,28 @@ taken in every mode. A mode is changed only while the line is Stopped or Aborted
 to Stopped first). A command the line takes is accepted even where an agent did not follow its order:
 those are listed with why (``not_followed``), e.g. a module an operator still holds.
 
+**One command at a time, but abort.** A command waits for the one under way; abort never waits: it is
+taken at once, and a command whose orders were under way ends without entering its state (refused: "the line
+was aborted while its orders were carried out"), as Aborted the line stays. The agents keep the abort too: a
+bring-up, stop or mode change under way when it comes does not clear it (``protocols.modules``).
+
 The stop is strict (the user, 17 Dec): the line is Stopped only when every machine shows it is
-(``resource/*/state``: Stopped, or no machine of its own). A machine that refuses the order, faults (Aborted)
-or is not Stopped ``stop_seconds`` after its answer aborts the line (every machine aborted, as by the
-abort command, the entry ``aborted`` saying which did not stop); the operators then find why and reset.
+(``resource/*/state``: Stopped, or no machine of its own). A machine that refuses the order (a module already
+Aborted, a fault, is refused: only a person's reset clears it), faults (Aborted), shows no state, or is not
+Stopped ``stop_seconds`` after its answer aborts the line (every machine aborted, as by the abort command,
+the entry ``aborted`` saying which did not stop); the operators then find why and reset. A machine taken out
+of the line (``take out``: its operator's) is left as it is.
+
+**Started again**, the gateway takes up the line where it was left (``resume``: its state, mode and
+orchestrator kept on ``line/state``; a stop under way goes on, a reset under way counts as not done: Aborted),
+and so does an agent: one started while the line is Stopped or Aborted does not bring its module up (the
+line's reset does), one started outside Production puts its module in the line's mode and releases it.
 
 (Confirmed by the user on 14 Dec: hold, stop and abort as above; the orchestrator switched only while the
 line is stopped.) The orchestrator is switched (``mas`` or ``bt``) only in Idle or Stopped. Under ``bt`` the
 behaviour tree takes commands through its own interface, to agree with Tristan: the gateway refuses them
-and says so. Shuttles are not stopped by abort yet: the transport agent takes no such order.
+and says so. Abort does not halt shuttles already moving yet: the table refuses new legs, its legs under way
+go on (stopping the PMC's motions is to be tried on the table first).
 
 The line's state is published (kept) on ``line/state`` for the web UI (zenoh-ts), and served over HTTP:
 
@@ -39,7 +52,8 @@ The line's state is published (kept) on ``line/state`` for the web UI (zenoh-ts)
                                      {"command": "mode", "mode": "Manual", "by": "operator", "why": "BCO"}
     POST /line/orchestrator          {"orchestrator": "bt", "by": "...", "why": "..."}
 
-    python -m aaspire_mas.gateway --connect tcp/localhost:7447 --http 8096
+    python -m aaspire_mas.gateway --connect tcp/localhost:7447 --http 8096      # where the line was left
+    python -m aaspire_mas.gateway --connect tcp/localhost:7447 --state Idle      # a fresh line, Idle
 """
 from __future__ import annotations
 
