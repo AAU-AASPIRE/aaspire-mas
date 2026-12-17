@@ -126,3 +126,37 @@ def test_the_stocks_are_counted_and_the_unloading_robot_given_its_nest_slot(modu
     assert executors["StopperingModuleAAS"].ran == [("Stoppering", {})]
     assert (state["StopperingModuleAAS"]["Stoppers"]["level"], state["StopperingModuleAAS"]["Stoppers"]["calling"]) == (4, True)
     assert (state["UnloadingModuleAAS"]["Finished"]["level"], state["UnloadingModuleAAS"]["Finished"]["slot"]) == (7, 8)
+
+
+def test_a_vial_waits_for_the_stoppers_to_be_refilled_and_then_goes_on(modules):
+    """One stopper: the first vial takes it; the second waits at Stoppering (its refusal says busy, it
+    changes) until an operator refills it, and then finishes."""
+    from aaspire_mas.governance import order
+    from aaspire_mas.protocols.stock import Stock
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            agents = []
+            for name, env in modules.items():
+                agent = ResourceAgent(name.lower(), env, lambda env, n=name: SimulatedExecutor(
+                    1.0, results={"Inspection": {"TopPassed": True, "SidePassed": True}} if n == "InspectionModuleAAS" else {}))
+                if name == "StopperingModuleAAS":
+                    agent.stocks = {"Stoppers": Stock("Stoppers", capacity=1, skills=["Stoppering"])}
+                agents.append(agent)
+            for agent in agents:
+                await agent.start()
+            names = lambda: [a.address for a in agents]                            # noqa: E731
+            first = ProductAgent("vial-1", VIAL, names, answer_seconds=2)
+            await first.start()
+            await asyncio.wait_for(first.finished.wait(), 600)
+            second = ProductAgent("vial-2", VIAL, names, answer_seconds=2)
+            await second.start()
+            await runtime.clock.sleep(120)
+            waiting = (second.finished.is_set(), [d.step for d in second.history if d.outcome == "done"])
+            answer = await order(runtime.transport, "stopperingmoduleaas", "refill", "operator", "a new bag of stoppers")
+            await asyncio.wait_for(second.finished.wait(), 600)
+            return first, second, waiting, answer
+    first, second, waiting, answer = run(main(), SimClock())
+    assert first.complete and answer["accepted"]
+    assert waiting[0] is False and "Stoppering" not in waiting[1]
+    assert second.complete and [d.resource for d in second.history if d.step == "Stoppering" and d.outcome == "done"] == ["StopperingModuleAAS"]

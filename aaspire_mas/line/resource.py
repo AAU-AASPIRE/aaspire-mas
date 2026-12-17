@@ -274,8 +274,8 @@ class ResourceAgent(Stocked, Moduled, Stationed, Agent):
         found = offer(self.module, required, self.state(product, given), frozenset({OCCUPANCY}))
         if isinstance(found, Offer):
             found.station = self.station
-            if why := self.out_of_stock(found.skill):
-                return Assessment(UNAVAILABLE, reasons=[why])
+            if why := self.out_of_stock(found.skill):         # until refilled: a unit asks again (busy)
+                return Assessment(UNAVAILABLE, reasons=[why], busy=True)
             if not found.built and (refused := self.permitted("offer", resource=self.name, skill=found.skill, built=False)):
                 return Assessment(CANNOT_DO, reasons=[refused])
             return Assessment(READY if found.built else AFTER_RECONFIGURATION, found,
