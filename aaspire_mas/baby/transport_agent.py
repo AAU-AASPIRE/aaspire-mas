@@ -9,7 +9,7 @@ A product agent asks it as it asks a station:
 | quote (``queryRef``) | Transporting from a station to another | **Ready** with the travel time (the route graph's, with slack) and the earliest pickup; **Unavailable** with no shuttle in service |
 | ``book`` / ``renew`` / ``makeFirm`` / ``cancel`` | the leg to each step's station, beside the step's booking (firm for the next, tentative after) | its booking list; legs do not conflict (each unit has its shuttle) |
 | call for proposals (binding) | the leg due: to a station (``To``: its agent), to a waiting place (``wait``) or off the line (``Outfeed``), with the station's booked start and the unit's priority | a **proposal** naming the unit's shuttle (a free one on its first leg, the one nearest the Infeed's dock); a **refusal**: no shuttle free (busy: ask again), the unit's shuttle out of service, the station blocked |
-| accept | | the shuttle sets off (from the station it was held at, if any), routed among the others by priority; **informConfirm** when it is docked at the station (or waiting, or unloaded at the Outfeed), **failure** if it cannot get there |
+| accept | | the shuttle sets off (from the station it was held at, if any), routed among the others by priority; **informConfirm** when it is docked at the station (or waiting: with where it waits, X, Y, Rz; or unloaded at the Outfeed), **failure** if it cannot get there |
 
 It publishes the travel times between the stations (``transport/<name>/travel``, kept; ``TableTravel``): each
 the quickest way in time from one dock to the other, routed alone on the route graph with its turns (a
@@ -487,9 +487,15 @@ class TransportAgent(Agent):
             self.unloading.discard(unit)
             self.units.pop(unit, None)
             self.loaded.discard(unit)
+        where = []
+        pose = getattr(self.port, "pose", None)
+        if station == WAIT and shuttle is not None and pose is not None:     # at a waiting place: where it is
+            found = await self._table(pose, shuttle)
+            if found is not None:
+                where = [_prop(k, round(float(v), 1)) for k, v in zip(("X", "Y", "Rz"), found)]
         return [{"modelType": "SubmodelElementCollection", "idShort": "Result", "value": [
             _prop("Shuttle", int(shuttle) if shuttle is not None else -1), _prop("Station", station),
-            _prop("Seconds", round(self.clock.now() - started, 3))]}]
+            _prop("Seconds", round(self.clock.now() - started, 3)), *where]}]
 
     async def _learn(self, unit: str, station: str, took: float) -> None:
         """A leg from one station to another, not held up on its way: counted for that pair's travel time

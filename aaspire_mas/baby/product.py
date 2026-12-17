@@ -494,10 +494,12 @@ class RecipeProduct(Agent):
             done = {e.get("idShort"): e.get("value") for c in result.elements for e in c.get("value") or []}
             if done.get("Shuttle") not in (None, -1, "-1"):      # (the transport agent may have swapped it)
                 self.shuttle = int(done["Shuttle"])
+            if to == WAIT and all(done.get(k) is not None for k in ("X", "Y", "Rz")):   # where it waits
+                self.at = (float(done["X"]), float(done["Y"]), float(done["Rz"]))
         self.docked_at = to if to not in (WAIT, OUTFEED) else None
         if slot is not None:
             self.at = slot.station or self.at
-        self.trace("transport", event="carried", to=to, shuttle=self.shuttle)
+        self.trace("transport", event="carried", to=to, shuttle=self.shuttle, at=list(self.at) if self.at else None)
         return True
 
     async def choose_again(self, why: str) -> None:

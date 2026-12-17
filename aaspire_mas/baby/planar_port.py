@@ -131,6 +131,11 @@ class PlannedTablePort:
             return 0
         return st.queue.index(place) + 1 if place in st.queue else 99
 
+    def pose(self, shuttle: int) -> tuple[float, float, float] | None:
+        """Where it stands: x, y (mm) and rz (degrees), as a station's pose is given."""
+        r = self.driver.read().get(shuttle)
+        return None if r is None else (r.x * 1000.0, r.y * 1000.0, math.degrees(r.rz))
+
     def travel(self) -> list[dict]:
         """The table's travel times between every two stations, for the units' quotes: each way routed
         alone (along the lanes, with its turns), from one dock to the other."""
@@ -390,6 +395,11 @@ class CoordinatedTablePort:
         if self._route_legs is None:
             self._route_legs = PlannedTablePort.travel(self)
         return {(leg["fromStation"], leg["toStation"]): leg["seconds"] for leg in self._route_legs}
+
+    def pose(self, shuttle: int) -> tuple[float, float, float] | None:
+        """Where it stands: x, y (mm) and rz (degrees), as a station's pose is given."""
+        r = self.driver.read().get(shuttle)
+        return None if r is None else (r.x * 1000.0, r.y * 1000.0, math.degrees(r.rz))
 
     def travel(self) -> list[dict]:
         """The route graph's travel times between the stations, with the same slack as the times given back:

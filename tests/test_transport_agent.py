@@ -204,6 +204,28 @@ def test_a_shuttle_back_in_service_carries_again_and_the_station_it_blocked_is_p
     assert planned.port.driver.collisions == []
 
 
+def test_a_unit_carried_to_a_waiting_place_plans_on_from_where_its_shuttle_waits():
+    """The capper out of caps: a unit with nothing to do meanwhile has its shuttle carried off its station
+    to a waiting place, and costs its next plan from there (it was costed from the station it had left)."""
+    import asyncio
+    from aaspire_mas.protocols.stock import REFILL, SET_STOCK
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            planned = await start_planned("lab", 3)
+            capper = planned.line.resources["capper"]
+            assert await capper.control(SET_STOCK, {"stock": "Caps", "capacity": 1, "low": 0}) is None
+            batch = await order(planned.line, 3, wip=3, steps=planned.steps, settings=planned.settings)
+            await runtime.clock.sleep(150.0)
+            assert await capper.control(REFILL, {"stock": "Caps"}) is None
+            await asyncio.wait_for(batch.done.wait(), 1200.0)
+            stations = {tuple(map(float, r.station)) for r in planned.line.resources.values() if r.station}
+            return runtime.tracer, stations
+    tracer, stations = run(main(), SimClock())
+    waited = [e for e in tracer.where(kind="transport", event="carried") if e.get("to") == "wait"]
+    assert waited and all(e["at"] is not None and tuple(e["at"]) not in stations for e in waited)
+
+
 def test_the_transport_agent_restarted_after_a_crash_carries_on_with_what_it_carried():
     from aaspire_mas import OneShot
 
