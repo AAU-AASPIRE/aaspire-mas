@@ -45,6 +45,8 @@ from modreg.plancheck import at, children, number, resolve, semantic_ids, shell_
 
 MEANS = "https://smartproductionlab.aau.dk/semantics"
 MODULE_TYPE = "Resource/Module"          # the end of a module's assetType
+PRODUCT_TYPE = "/Product"                # the end of a product type's
+PROCESS_TYPE = "/Process"                # the end of a Process AAS's
 SYSTEM_TYPE = "Resource/System"          # the end of a line's
 TRANSPORTING = f"{MEANS}/Transporting"
 RECEIVING, RELEASING = f"{MEANS}/Receiving", f"{MEANS}/Releasing"

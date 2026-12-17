@@ -37,7 +37,7 @@ from aaspire_mas.protocols.stock import Stock
 from aaspire_mas.runtime import Runtime
 from aaspire_mas.supervisor import PERMANENT, TEMPORARY, Child, Supervisor
 
-from .aas import SYSTEM_TYPE, AasServer, is_module, station
+from .aas import PROCESS_TYPE, PRODUCT_TYPE, SYSTEM_TYPE, AasServer, is_module, station, submodel
 from .batch import BatchAgent
 from .execute import DmpExecutor, OpcUaExecutor, SimulatedExecutor, simulated_reconfigure
 from .orders import OrderAgent
@@ -123,6 +123,8 @@ class Manager:
                 return web.json_response({"error": str(e).strip("'\"")}, status=404 if "holds no" in str(e) else 400)
             except (ValueError, TypeError) as e:
                 return web.json_response({"error": str(e)}, status=400)
+            except OSError as e:                        # the AAS server away
+                return web.json_response({"error": f"{type(e).__name__}: {e}"}, status=503)
             return web.json_response({"agents": agents}, status=201)
 
         async def get(request):
@@ -256,20 +258,42 @@ class Manager:
         ``report_to`` (whoever ordered, the order's conversation): the names its product agents get."""
         if quantity < 1:
             raise ValueError("an order is of at least one product")
-        shell = next((s for s in await asyncio.to_thread(self.server.shells) if product in (s["idShort"], s["id"])), None)
-        if shell is None or is_module({"assetAdministrationShells": [shell]}):
+        shells = await asyncio.to_thread(self.server.shells)
+        shell = next((s for s in shells if product in (s["idShort"], s["id"])
+                      and _type(s).endswith(PRODUCT_TYPE)), None)
+        if shell is None:
             raise KeyError(f"the AAS server holds no product {product}")
         env = await asyncio.to_thread(self.server.environment, shell)
+        process = await self.process_for(shell["id"], shells)
         first = self._counted + 1
         self._counted += quantity
         names = [self.address(f"{shell['idShort']}-{n}") for n in range(first, first + quantity)]
         name = self.address(f"batch-{shell['idShort']}-{first}")
         batch = await self.supervisor.supervise(Child(name, lambda previous: BatchAgent(
             name, env, quantity, self.supervisor, names, wip=self.shuttles() or quantity, report_to=report_to,
+            product_options={"process": process} if process is not None else None,
             runtime=self.runtime), restart=TEMPORARY))
         self.batches.append(batch)
         asyncio.get_running_loop().create_task(self._follow(batch))
         return names
+
+    async def process_for(self, product_id: str, shells: list[dict] | None = None) -> dict | None:
+        """The product's Process AAS: one whose ProcessInformation names the product's AAS and that has a
+        process graph (ProcessStructure); one no longer a draft before a draft. None: the units walk the
+        product's bill of processes."""
+        from modreg.plancheck import at
+        from .graph import structure
+        found = []
+        for shell in shells if shells is not None else await asyncio.to_thread(self.server.shells):
+            if not _type(shell).endswith(PROCESS_TYPE):
+                continue
+            env = await asyncio.to_thread(self.server.environment, shell)
+            information = submodel(env, "ProcessInformation")
+            names = [k["value"] for k in ((at(information, "Product") or {}).get("value") or {}).get("keys") or []]
+            if product_id in names and structure(env) is not None:
+                status = (at(information, "Status") or {}).get("value", "")
+                found.append((status == "Draft", shell["idShort"], env))
+        return min(found, key=lambda f: f[:2])[2] if found else None
 
     async def _follow(self, batch: BatchAgent) -> None:
         """The batch's units into ``orders`` as they are admitted; the batch ended when it is done."""
@@ -293,3 +317,7 @@ class Manager:
                     if base and base.get("value"):
                         return urlsplit(base["value"]).hostname
         return None
+
+
+def _type(shell: dict) -> str:
+    return (shell.get("assetInformation") or {}).get("assetType") or ""
