@@ -118,3 +118,53 @@ def settings(table: str, transport: str, product_id: str = "", base=None):
     return replace(base or Settings(), transport=transport, travel=TravelModel(MANHATTAN), enter=at.get("Infeed"),
                    exit=at.get("Outfeed"), states=dict(STATES), start_state=OPEN, product_id=product_id,
                    unloads=UNLOADING)
+
+
+# The table on MQTT, for the web UI's live view ------------------------------------------------------------------
+
+def table_message(transport, readings: dict, name: str = "PlanarTable") -> dict:
+    """The table as planar-controller's MQTT publisher sends it (``planar/mqtt_publisher.py``), from the transport
+    agent: each shuttle's pose (mm, degrees), its state (Execute carrying a unit, Idle free, Aborted out of service)
+    and the xbot's, and the table's state (the transport agent's)."""
+    carrying = set(transport.units.values())
+    shuttles = []
+    for xid in sorted(readings):
+        r = readings[xid]
+        state = "Aborted" if xid in transport.out else ("Execute" if xid in carrying else "Idle")
+        shuttles.append({"id": int(xid), "name": f"PlanarShuttle{xid}", "state": state,
+                         "x": round(r.x * 1000.0, 1), "y": round(r.y * 1000.0, 1), "rz": round(math.degrees(r.rz), 1),
+                         "xbot": r.detail or r.state})
+    return {"table": {"name": name, "state": transport.table_state}, "shuttles": shuttles}
+
+
+def layout_message(table: str) -> dict:
+    """The route layout's table as planar-controller publishes the PMC's (``<topic>/layout``)."""
+    from aaspire_mas.baby.planar_port import RouteGraph  # noqa: F401  (finds planar-controller)
+    from aaspire_mas.baby.planned_line import layout
+    found = layout(table)
+    return {"columns": found.cols, "rows": found.rows, "flyway": round(found.flyway_size * 1000.0, 3),
+            "holes": sorted([c, r] for c, r in found.holes)}
+
+
+async def stream_table(transport, table: str, url: str, topic: str, period: float = 0.2, heartbeat: float = 5.0,
+                       client=None) -> None:
+    """The table on MQTT (retained, as planar-controller's publisher: ``topic`` and ``<topic>/layout``) while the
+    agents drive it themselves (no planar controller runs), until cancelled: when it changed, at most every
+    ``period`` s, at least every ``heartbeat`` s."""
+    import asyncio
+    import json
+    import time
+    if client is None:
+        from planar.mqtt_publisher import connect
+        client = connect(url, client_id=f"aaspire-mas-{transport.address}")
+    client.publish(f"{topic}/layout", json.dumps(layout_message(table), separators=(",", ":")), qos=1, retain=True)
+    last, sent = None, -math.inf
+    while True:
+        port = transport.port
+        readings = await transport._table(port.driver.read)
+        found = table_message(transport, readings)
+        now = time.monotonic()
+        if found != last or now - sent >= heartbeat:
+            last, sent = found, now
+            client.publish(topic, json.dumps({"at": time.time(), **found}, separators=(",", ":")), qos=0, retain=True)
+        await asyncio.sleep(period)

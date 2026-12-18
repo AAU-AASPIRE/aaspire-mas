@@ -136,6 +136,11 @@ async def _main(args, driver) -> int:
                           at=dict(a.split("=", 1) for a in args.at), threaded=driver is not None,
                           hands_off=args.hands_off if driver is not None else 0.0)
         await manager.start()                                         # 4. resource agents, the order agent
+        streaming = None
+        if args.table_mqtt and manager.transport is not None:         # the table for the web UI's live view
+            from .table import stream_table
+            streaming = asyncio.get_running_loop().create_task(stream_table(
+                manager.transport, args.table, args.table_mqtt, f"aaspire/{args.line}/table"))
         print(f"agents: {', '.join(sorted(runtime.agents))}; orders to {manager.taker.address if manager.taker else '-'}"
               f"{f' and http://localhost:{args.http}/orders' if args.http else ''}; watching {args.aas}", flush=True)
         try:
@@ -155,6 +160,8 @@ async def _main(args, driver) -> int:
             while True:
                 await asyncio.sleep(3600)
         finally:
+            if streaming is not None:
+                streaming.cancel()
             await manager.stop()
 
 
@@ -196,6 +203,8 @@ def main(argv=None) -> int:
     parser.add_argument("--hands-off", type=float, default=5.0,
                         help="with --driver pmc: s from the last shuttle detected (or one back in service) to its "
                              "first move, the operator's hands off the table")
+    parser.add_argument("--table-mqtt", metavar="URL", help="with --table: publish the table on MQTT for the web UI's live "
+                        "view (mqtt://host:1883; aaspire/<line>/table, as planar-controller does where it drives it)")
     parser.add_argument("--at", action="append", default=[], metavar="AGENT=STATION",
                         help="with --table: a module's agent at a station of the route layout (else by its point)")
     args = parser.parse_args(argv)

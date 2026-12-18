@@ -672,3 +672,38 @@ def test_each_agent_speaks_as_its_aas_the_vials_as_their_products_with_the_unit(
     assert said["infeed"] == {aas_id("LoadingModuleAAS")} and said["outfeed"] == {aas_id("UnloadingModuleAAS")}
     for unit in batch.units:
         assert said[unit.address] == {f"{PRODUCT_AAS}#{unit.unit.removeprefix('urn:uuid:')}"}
+
+
+def test_the_table_is_streamed_for_the_live_view_as_the_planar_controller_streams_it():
+    """Driving the PMC itself, the agents' process publishes the table on MQTT in the planar controller's form
+    (the web UI's live view reads either): the layout retained once, then the shuttles and the table's state."""
+    import asyncio
+    import json
+    from aaspire_mas.line.table import stream_table
+
+    class Client:
+        def __init__(self):
+            self.sent = []
+
+        def publish(self, topic, payload, qos=0, retain=False):
+            self.sent.append((topic, json.loads(payload), retain))
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            planned = await start_planned("lab", 3)
+            client = Client()
+            task = asyncio.get_running_loop().create_task(
+                stream_table(planned.transport, "lab", "mqtt://x", "aaspire/lab/table", client=client))
+            await runtime.clock.sleep(1.0)
+            planned.transport.out.add(2)
+            await runtime.clock.sleep(1.0)
+            task.cancel()
+            return client.sent
+    sent = run(main(), SimClock())
+    (topic, layout, retained), *states = sent
+    assert topic == "aaspire/lab/table/layout" and retained and layout == {"columns": 3, "rows": 4, "flyway": 240.0, "holes": []}
+    first, last = states[0][1], states[-1][1]
+    assert first["table"] == {"name": "PlanarTable", "state": "Execute"}
+    assert [(s["id"], s["state"]) for s in first["shuttles"]] == [(1, "Idle"), (2, "Idle"), (3, "Idle")]
+    assert all(isinstance(s["x"], float) for s in first["shuttles"])
+    assert [s["state"] for s in last["shuttles"]] == ["Idle", "Aborted", "Idle"]
