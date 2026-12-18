@@ -84,14 +84,15 @@ def stop_on_terminate() -> None:
 
 def table_driver(args):
     """With ``--driver pmc``: Planar Motor's PMC, connected (the route layout checked against its table, or chosen by
-    it with ``--table auto``), its first ``--shuttles`` turned to face the first station and brought to the Infeed's
-    dock and queue, as a live planned run starts; else None (planar's simulated table)."""
+    it with ``--table auto``); once ``--shuttles`` of them are on the table and ``--hands-off`` seconds have passed
+    (an operator putting them on takes their hands away), the first of them turned to face the first station and
+    brought to the Infeed's dock and queue, as a live planned run starts; else None (planar's simulated table)."""
     if not args.table or args.driver != "pmc":
         if args.table == "auto":
             args.table = "lab"
         return None
     from aaspire_mas.baby.planar_port import RouteGraph  # noqa: F401  (finds planar-controller)
-    from aaspire_mas.baby.planned_line import arrange, routes, routes_for
+    from aaspire_mas.baby.planned_line import arrange, routes, routes_for, wait_for_shuttles
     from planar.planned import table_of
     from planar.pmc_driver import PmcDriver
     driver = PmcDriver(args.pmc_ip)
@@ -101,7 +102,12 @@ def table_driver(args):
     elif table_of(routes(args.table)) != (found.cols, found.rows, frozenset(found.holes)):
         driver.close()
         raise SystemExit(f"the route layout {args.table} is not for the table the PMC has; the one for it: {routes_for(found)}")
-    arrange(driver, routes(args.table), sorted(driver.read())[:args.shuttles])
+    try:
+        arrange(driver, routes(args.table), wait_for_shuttles(driver, args.shuttles, args.hands_off,
+                                                              say=lambda text: print(text, flush=True)))
+    except BaseException:
+        driver.close()
+        raise
     return driver
 
 
@@ -127,7 +133,8 @@ async def _main(args, driver) -> int:
         manager = Manager(args.aas, args.executor, args.every, not args.no_reconfigure, args.mqtt, args.http,
                           supervisor=supervisor, stocks=load_stock(args.stock) if args.stock else None,
                           table=args.table, shuttles=args.shuttles, driver=driver,
-                          at=dict(a.split("=", 1) for a in args.at), threaded=driver is not None)
+                          at=dict(a.split("=", 1) for a in args.at), threaded=driver is not None,
+                          hands_off=args.hands_off if driver is not None else 0.0)
         await manager.start()                                         # 4. resource agents, the order agent
         print(f"agents: {', '.join(sorted(runtime.agents))}; orders to {manager.taker.address if manager.taker else '-'}"
               f"{f' and http://localhost:{args.http}/orders' if args.http else ''}; watching {args.aas}", flush=True)
@@ -186,6 +193,9 @@ def main(argv=None) -> int:
     parser.add_argument("--pmc-ip", default="127.0.0.1", help="the PMC's address (--driver pmc)")
     parser.add_argument("--shuttles", type=int, default=3, help="with --table: the shuttles (simulated; on the PMC, "
                                                                  "its first ones, brought to the Infeed at the start)")
+    parser.add_argument("--hands-off", type=float, default=5.0,
+                        help="with --driver pmc: s from the last shuttle detected (or one back in service) to its "
+                             "first move, the operator's hands off the table")
     parser.add_argument("--at", action="append", default=[], metavar="AGENT=STATION",
                         help="with --table: a module's agent at a station of the route layout (else by its point)")
     args = parser.parse_args(argv)

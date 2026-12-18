@@ -53,7 +53,8 @@ def stations_by_pose(spec: dict, placed: dict[str, tuple[float, float, float] | 
 
 
 def transport_agent(name: str, table: str, stations: dict[str, str], driver=None, shuttles: int = 3,
-                    period: float = 0.05, threaded: bool = False, previous=None, learned: str | None = None):
+                    period: float = 0.05, threaded: bool = False, previous=None, learned: str | None = None,
+                    hands_off: float = 0.0):
     """The table's transport agent (its port: the coordinated table on ``driver``, planar's simulated one with
     ``shuttles`` in the Infeed's queue by default)."""
     from aaspire_mas.baby.planar_port import CoordinatedTablePort
@@ -72,7 +73,7 @@ def transport_agent(name: str, table: str, stations: dict[str, str], driver=None
         port = CoordinatedTablePort(layout(table), spec, driver)
     learning = TravelLearning.load(learned, start=getattr(port, "slack", 1.3))
     return TransportAgent(name, port, stations, threaded=threaded, period=period, previous=previous,
-                          learning=learning, learned=learned)
+                          learning=learning, learned=learned, hands_off=hands_off)
 
 
 def settings(table: str, transport: str, product_id: str = "", base=None):

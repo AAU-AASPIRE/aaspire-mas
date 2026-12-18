@@ -507,10 +507,14 @@ class CoordinatedTablePort:
         are free. (Why not, the stations freed.)"""
         if shuttle not in self.out:
             return f"shuttle {shuttle} is not out of service", []
+        if shuttle not in self.driver.read():
+            return f"shuttle {shuttle} is not detected on the table (put it back on first)", []
         recover = getattr(self.driver, "recover", None)
         if recover is not None:
             recover([shuttle])
-        r = self.driver.read()[shuttle]
+        r = self.driver.read().get(shuttle)
+        if r is None:
+            return f"shuttle {shuttle} is not detected on the table (put it back on first)", []
         if r.state == "off" or (r.state == "fault" and "OBSTACLE" not in r.detail):
             return f"shuttle {shuttle} still reads {r.state} ({r.detail or 'no detail'})", []
         self.out.discard(shuttle)

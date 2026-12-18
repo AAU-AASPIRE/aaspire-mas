@@ -68,13 +68,15 @@ class Manager:
                  mqtt: str | None = None, http: int | None = None, runtime: Runtime | None = None,
                  supervisor: Supervisor | None = None, stocks: dict[str, dict[str, Stock]] | None = None,
                  table: str | None = None, shuttles: int = 3, driver=None, at: dict[str, str] | None = None,
-                 threaded: bool = False):
+                 threaded: bool = False, hands_off: float = 0.0):
         """``stocks``: what each module's skills use up or fill, by its AAS's idShort (``--stock``). ``table``: the
         planar table's route layout (planar-controller's): one transport agent carries the units on its shuttles
         (``driver``: the PMC, connected; else planar's simulated table with ``shuttles``), the modules at the
-        stations their points are nearest (``at``: by agent, given), and the units plan (``PlannedProduct``)."""
+        stations their points are nearest (``at``: by agent, given), and the units plan (``PlannedProduct``); a shuttle back
+        in service takes no leg for ``hands_off`` seconds."""
         self.server, self.runtime, self.supervisor = AasServer(server), runtime, supervisor
         self.table, self.shuttle_count, self.driver, self.at, self.threaded = table, shuttles, driver, dict(at or {}), threaded
+        self.hands_off = hands_off
         self.transport = None                             # the table's transport agent
         self.table_id = ""                                # the table's AAS ID, which it speaks as
         self.stocks = stocks or {}
@@ -256,7 +258,7 @@ class Manager:
         stations = self._stations()
         def make(previous):
             agent = transport_agent(TRANSPORT, self.table, stations, driver=self.driver, shuttles=self.shuttle_count,
-                                    previous=previous, threaded=self.threaded)
+                                    previous=previous, threaded=self.threaded, hands_off=self.hands_off)
             agent.aas_id = self.table_id
             return agent
         self.transport = await self.supervisor.supervise(Child(TRANSPORT, make, restart=PERMANENT))

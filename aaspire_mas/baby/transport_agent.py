@@ -30,8 +30,8 @@ library in this process, on its simulated driver or Planar Motor's PMC.
 a PackML state of the agent's (Execute, Stopped, Aborted) and the line's unit mode, published with them on
 ``resource/<name>/state``. ``stop module`` (the line stopped, no unit left): Stopped once no leg is under way;
 ``abort``: Aborted; ``recover`` (the line's reset): Execute again, in Production only; ``set mode``: the mode,
-while Stopped; ``back in service`` (``shuttle``: a person cleared it): the PMC asked to recover it, and read
-fine it takes legs again. Out of Execute or outside Production it quotes Unavailable and refuses every leg. The shuttles
+while Stopped; ``back in service`` (``shuttle``: a person cleared it): the PMC asked to recover it (refused while the PMC does
+not detect it on the table), and read fine it takes legs again after ``hands_off`` seconds. Out of Execute or outside Production it quotes Unavailable and refuses every leg. The shuttles
 are not halted by abort yet: legs under way go on (a stop of the PMC's motions to try on the table first).
 """
 from __future__ import annotations
@@ -126,12 +126,13 @@ class TransportAgent(Agent):
 
     def __init__(self, address: str, port: TablePort, stations: dict[str, str], load_s: float = 2.0,
                  unload_s: float = 2.0, period: float = 0.05, threaded: bool = False, previous=None, runtime=None,
-                 learning: TravelLearning | None = None, learned: str | None = None):
+                 learning: TravelLearning | None = None, learned: str | None = None, hands_off: float = 0.0):
         """``stations``: resource agent -> the table's station it stands at. ``threaded``: the table on a
         thread of its own, one call at a time (on the wall clock: a plan that takes seconds must not stop
         the agents' clock; in simulated time not, its clock would run on meanwhile). ``learning``: its
         travel times learned from its own legs (``TravelLearning``; None: the table's fixed slack), saved to
-        ``learned`` after each change."""
+        ``learned`` after each change. ``hands_off``: seconds a shuttle back in service stays where it is before
+        it takes a leg (the person who put it back takes their hands away)."""
         super().__init__(address, runtime)
         self.threaded = threaded
         self._lock = asyncio.Lock()
@@ -156,6 +157,8 @@ class TransportAgent(Agent):
         self.proposed: dict[str, tuple[str, int, float, dict]] = {}   # by conversation: (unit, shuttle, until, the call)
         self.legs: dict[str, tuple[str, asyncio.Future]] = {}    # unit: (the station its leg goes to, its end)
         self.out: set[int] = set()                   # shuttles out of service
+        self.hands_off = hands_off
+        self.resting: dict[int, float] = {}          # back in service: still until then (the person's hands)
         self.blocked: set[str] = set()               # stations blocked for good
         self.events = Events(self)
         self.context.update(resource=address)
@@ -285,6 +288,9 @@ class TransportAgent(Agent):
         shuttle = self.units.get(unit)
         if shuttle is not None and shuttle in self.out:
             return call.answer(b.REFUSE, _reason(f"its shuttle {shuttle} is out of service"), b.PROVIDER)
+        if shuttle is not None and shuttle in self._resting():
+            return call.answer(b.REFUSE, _reason(f"its shuttle {shuttle} is just back in service: hands off until "
+                                                 f"{self.resting[shuttle]:.0f}", busy=True), b.PROVIDER)
         if shuttle is None and station == OUTFEED:     # never loaded: nothing to carry off
             return call.answer(b.REFUSE, _reason("it is on no shuttle"), b.PROVIDER)
         async with self._choosing:
@@ -312,7 +318,8 @@ class TransportAgent(Agent):
     async def publish_state(self) -> None:
         state = {"resource": self.address, "kind": self.kind, "available": self.out_of_production() is None,
                  "module": self.table_state, "mode": self.unit_mode, "shuttles": len(self.port.shuttles),
-                 "out": sorted(self.out), "units": dict(self.units), "time": self.clock.now()}
+                 "out": sorted(self.out), "resting": sorted(self._resting()), "units": dict(self.units),
+                 "time": self.clock.now()}
         await self.runtime.transport.publish(f"resource/{self.address}/state", json.dumps(state).encode(),
                                              keep=True, history=1)
 
@@ -364,7 +371,9 @@ class TransportAgent(Agent):
         if why:
             return why
         self.out.discard(shuttle)
-        self.trace("table", event="back", shuttle=shuttle)
+        if self.hands_off > 0:
+            self.resting[shuttle] = self.clock.now() + self.hands_off
+        self.trace("table", event="back", shuttle=shuttle, hands_off=self.hands_off)
         for station in freed:
             self.blocked.discard(station)
             self.trace("table", event="unblocked", shuttle=shuttle, station=station)
@@ -381,7 +390,14 @@ class TransportAgent(Agent):
         for conversation in [c for c, p in self.proposed.items() if p[2] < now]:
             unit, shuttle = self.proposed.pop(conversation)[:2]
             self.trace("decision", what="proposal lapsed", chosen=str(shuttle), unit=unit)
-        return {p[1] for p in self.proposed.values()} | set(self.units.values()) | self.out
+        return {p[1] for p in self.proposed.values()} | set(self.units.values()) | self.out | self._resting()
+
+    def _resting(self) -> set[int]:
+        """The shuttles back in service whose hands-off time has not passed: they take no leg yet."""
+        now = self.clock.now()
+        for shuttle in [s for s, until in self.resting.items() if until <= now]:
+            del self.resting[shuttle]
+        return set(self.resting)
 
     async def _pickup(self) -> float | None:
         """For a unit on no shuttle yet: in how many seconds a shuttle can be on the Infeed's dock for it, the

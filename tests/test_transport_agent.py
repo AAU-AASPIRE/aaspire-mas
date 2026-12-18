@@ -187,13 +187,21 @@ def test_a_shuttle_back_in_service_carries_again_and_the_station_it_blocked_is_p
             blocked = set(transport.blocked)
             await runtime.clock.sleep(20.0)                      # a person clears it
             left_out = [u for u in batch.units if not u.complete and u.blocked and u is not victim]
+            read = port.driver.read                              # lifted off the table: not detected
+            port.driver.read = lambda: {x: r for x, r in read().items() if x != victim.shuttle}
+            lifted = await transport.control(BACK_IN_SERVICE, {"shuttle": victim.shuttle})
+            port.driver.read = read                              # put back on
+            transport.hands_off = 5.0
             refused = await transport.control(BACK_IN_SERVICE, {"shuttle": victim.shuttle})
             back_at = runtime.clock.now()
             await runtime.clock.sleep(1.0)
+            resting = victim.shuttle in transport._resting() and not port.legs[victim.shuttle]
             left_out = [dict(u.blocked) for u in left_out]
             await asyncio.wait_for(batch.done.wait(), 1800.0)
-            return planned, batch, victim, station, blocked, left_out, refused, back_at
-    planned, batch, victim, station, blocked, left_out, refused, back_at = run(main(), SimClock())
+            return planned, batch, victim, station, blocked, left_out, refused, back_at, lifted, resting
+    planned, batch, victim, station, blocked, left_out, refused, back_at, lifted, resting = run(main(), SimClock())
+    assert lifted == f"shuttle {victim.shuttle} is not detected on the table (put it back on first)"
+    assert resting                                                        # hands off: no leg for 5 s
     assert refused is None and blocked == {station}
     assert victim.shuttle not in planned.port.out and not planned.transport.out and not planned.transport.blocked
     assert left_out and not any(left_out)                                 # taken back when it was free
@@ -512,6 +520,41 @@ def test_before_a_live_run_the_shuttles_are_turned_to_the_first_station_and_brou
     pmc = Pmc(90)
     arrange(pmc, spec, [1, 2, 3], settle_s=1.0)
     assert pmc.calls == [("auto", (1, 2, 3), ((60, 180), (60, 60), (180, 60)))]
+
+
+def test_nothing_moves_until_every_shuttle_is_on_the_table_and_the_operator_s_hands_are_off():
+    """The user, 18 Dec: at the start, wait until the shuttles wanted are on the table (levitated, at rest), then
+    a few seconds more for the operator's hands; one lifted off during them starts the wait again."""
+    from types import SimpleNamespace
+    from aaspire_mas.baby.planned_line import wait_for_shuttles
+    now = [0.0]
+    on = {1: "idle", 2: "off"}                          # the operator puts 2 and 3 on, one after the other
+
+    def at(t):
+        if t >= 2.0:
+            on[2] = "idle"
+        if t >= 3.0:
+            on[3] = "idle"
+        if 4.0 <= t < 4.5:                              # 3 lifted again for a moment
+            on[3] = "fault"
+        elif t >= 4.5:
+            on[3] = "idle"
+
+    class Pmc:
+        def read(self):
+            at(now[0])
+            return {i: SimpleNamespace(state=s) for i, s in on.items()}
+
+    said = []
+
+    def sleep(s):
+        now[0] += s
+
+    ids = wait_for_shuttles(Pmc(), 3, hands_off=5.0, every=0.5, say=said.append, clock=lambda: now[0], sleep=sleep)
+    assert ids == [1, 2, 3]
+    assert now[0] == 9.5                                # 5 s after the last time all three were there (4.5)
+    assert said[0] == "waiting for the shuttles: 1 of 3 on the table (not ready: 2 off)"
+    assert sum("hands off" in s for s in said) == 2     # once at 3 s, again at 4.5 s
 
 
 def test_a_leg_whose_booking_its_unit_gives_back_is_stopped_where_its_shuttle_is():

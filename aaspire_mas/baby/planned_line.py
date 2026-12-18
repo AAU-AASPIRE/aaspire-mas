@@ -133,6 +133,38 @@ def start_heading(spec: dict) -> float | None:
     return float(rzs.pop()) if len(rzs) == 1 and None not in rzs else None
 
 
+HANDS_OFF_S = 5.0                     # s between the last shuttle detected and the first move (the user, 18 Dec)
+
+
+def wait_for_shuttles(driver, count: int, hands_off: float = HANDS_OFF_S, every: float = 0.5, say=print,
+                      clock=None, sleep=None) -> list[int]:
+    """Before anything moves: until ``count`` shuttles are on the table, levitated and at rest (``idle``), and
+    then ``hands_off`` seconds more with all of them still there, so that an operator who has just put them
+    on can take their hands away (the user, 18 Dec). A shuttle lifted off meanwhile starts the wait again.
+    Said as it goes (``say``); the first ``count`` of them by id."""
+    import time
+    clock, sleep = clock or time.monotonic, sleep or time.sleep
+    since, last = None, None
+    while True:
+        r = driver.read()
+        ready = sorted(i for i, x in r.items() if x.state == "idle")
+        if len(ready) < count:
+            since = None
+            others = ", ".join(f"{i} {x.state}" for i, x in sorted(r.items()) if x.state != "idle")
+            seen = (len(ready), others)
+            if seen != last:
+                say(f"waiting for the shuttles: {len(ready)} of {count} on the table"
+                    f"{f' (not ready: {others})' if others else ''}")
+                last = seen
+        elif since is None:
+            since = clock()
+            say(f"{len(ready)} shuttles on the table: hands off, the first move in {hands_off:g} s")
+            last = None
+        if since is not None and clock() - since >= hands_off:
+            return ready[:count]
+        sleep(every)
+
+
 def arrange(driver, spec: dict, ids: list, settle_s: float = 90.0) -> None:
     """Before a live run, with the PMC's own auto routing: every shuttle turned to face the first station
     (``start_heading``), then all of them to the Infeed's dock and queue. The PMC turns a shuttle only on a
@@ -571,6 +603,8 @@ def main(argv=None) -> int:
     p.add_argument("--driver", choices=("sim", "pmc"), default="sim",
                    help="sim: planar's simulated driver, in simulated time; pmc: Planar Motor's PMC, real time")
     p.add_argument("--pmc-ip", default="127.0.0.1")
+    p.add_argument("--hands-off", type=float, default=HANDS_OFF_S,
+                   help="with --driver pmc: s from the last shuttle detected to the first move (the operator's hands)")
     p.add_argument("--period", type=float, default=0.05,
                    help="s between the transport agent's ticks of the table (each reads every shuttle)")
     p.add_argument("--live", action="store_true", help="with --driver pmc: show it in a window as it goes")
@@ -625,7 +659,7 @@ def main(argv=None) -> int:
                                  f"the one for it: {routes_for(found_table)}")
             print(f"the PMC's table: {found_table.cols} x {found_table.rows} flyways, missing: "
                   f"{sorted(found_table.holes) or 'none'}; the route layout: {args.table}", flush=True)
-            arrange(driver, routes(args.table), sorted(driver.read())[:args.shuttles])
+            arrange(driver, routes(args.table), wait_for_shuttles(driver, args.shuttles, args.hands_off))
             if args.live:
                 found = live(args, driver)
             else:
