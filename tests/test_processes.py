@@ -184,7 +184,8 @@ def test_an_order_over_http(manager):
         time.sleep(1)
     assert mine["done"], mine
     resources = [s["resource"] for s in mine["steps"] if s["step"] not in HANDLING]
-    assert resources[0] in FILLING and resources[1:] == ["StopperingModuleAAS", "CappingModuleAAS", "InspectionModuleAAS"]
+    assert resources[0] == "FillingModuleAAS" and resources[1] in STOPPERING and resources[2:] == [
+        "CappingModuleAAS", "InspectionModuleAAS"], resources
     assert {s["resource"] for s in mine["steps"] if s["step"] in HANDLING} <= {
         "PlanarShuttle1AAS", "PlanarShuttle2AAS", "PlanarShuttle3AAS"}
     request = urllib.request.Request(f"http://localhost:{http}/orders", json.dumps({"product": "NoSuchProduct"}).encode(),
