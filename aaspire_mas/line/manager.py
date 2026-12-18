@@ -99,6 +99,7 @@ class Manager:
         self.batches: list[BatchAgent] = []
         self._counted = 0                                 # units ordered while the manager runs
         self.taken_orders: dict[str, BatchAgent | None] = {}   # Order AASs placed, by their id
+        self.points: dict[str, tuple[float, float, float] | None] = {}   # by agent: its point, as its AAS places it
         self.taker: OrderAgent | None = None
         self._task: asyncio.Task | None = None
 
@@ -254,7 +255,10 @@ class Manager:
             child = self.supervisor.children.get(agent.address)
             if child is not None and child.agent is not None:
                 self.agents[shell_id] = agent = child.agent
-            if await agent.relocate(station(placed, agent.name)):   # where a shuttle hands it the product
+            self.points[agent.address] = station(placed, agent.name)     # where its AAS places its point
+        at = self._docks() if self.table else None
+        for agent in self.agents.values():                 # where a shuttle hands it the product
+            if await agent.relocate(self.points.get(agent.address) if at is None else at.get(agent.address)):
                 changed.append(f"{agent.address} at {agent.station}")
         if self.transport is not None:
             self._place_on_table()
@@ -283,7 +287,15 @@ class Manager:
 
     def _stations(self) -> dict[str, str]:
         from .table import route, stations_by_pose
-        return stations_by_pose(route(self.table), {a.address: a.station for a in self.agents.values()}, self.at)
+        return stations_by_pose(route(self.table), {a.address: self.points.get(a.address) for a in self.agents.values()},
+                                self.at)
+
+    def _docks(self) -> dict[str, tuple[float, float, float]]:
+        """On the table, each agent's station is its dock (the poses the transport agent's travel times are between);
+        an agent at no station of the table has none, and no unit plans with it."""
+        from .table import docks, route
+        poses = docks(route(self.table))
+        return {agent: poses[name] for agent, name in self._stations().items()}
 
     def _place_on_table(self) -> None:
         """Modules come and move: the transport agent told where each stands now (a station once taken stays the

@@ -213,7 +213,9 @@ def test_the_manager_puts_the_modules_on_the_table_without_an_agent_per_shuttle_
     from aaspire_mas.supervisor import Supervisor
     modules, _ = line
     shuttles = example_line.shuttles()
-    envs = [*modules.values(), *shuttles.values(), example_line.table(), VIAL, PROCESS]
+    # a second inspection module beside the line, at no station (its point's station is the first one's)
+    beside = stand_in(modules["InspectionModuleAAS"], "Inspection2ModuleAAS", "Inspection")
+    envs = [*modules.values(), beside, *shuttles.values(), example_line.table(), VIAL, PROCESS]
 
     async def main():
         async with Runtime(tracer=MemoryTracer()) as runtime:
@@ -232,12 +234,13 @@ def test_the_manager_puts_the_modules_on_the_table_without_an_agent_per_shuttle_
             finally:
                 await manager.stop()
     manager, resources, units, transport = run(main(), SimClock())
-    assert resources == sorted(name.lower() for name in modules)                 # no agent for a shuttle, nor the table
+    assert resources == sorted([*(name.lower() for name in modules), "inspection2moduleaas"])   # none per shuttle or the table
     assert transport.stations == {name.lower(): station for name, station in AT.items()}
     assert transport.aas_id == example_line.table()["assetAdministrationShells"][0]["id"]    # it speaks as the table
     assert len(units) == 3 and all(isinstance(u, PlannedProduct) for u in units)
     assert all(u.complete and [d.step for d in u.history] == STEPS for u in units), \
         [[(d.step, d.outcome, d.detail) for d in u.history] for u in units]
+    assert not any(d.resource == "inspection2moduleaas" for u in units for d in u.history)   # not on the table
     # the table moves as its AAS says, and quotes its travel by the AAS's formula; the units plan with the quotes
     assert transport.port.travel_time == "Route * TravelSlack + TravelOverhead"
     assert (transport.port.timing.speed, transport.port.timing.accel, transport.port.slack) == (0.5, 2.0, 1.3)

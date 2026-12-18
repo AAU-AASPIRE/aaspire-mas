@@ -304,7 +304,8 @@ class Planner:
 
     async def quotes(self, task: Task, after: float, priority_key: Priorities) -> list[Quote]:
         """Every quote for ``task`` from its keys' servers (one each), those the policy lets the unit
-        accept and that did not fail it."""
+        accept and that did not fail it; carried by a table (``carrier``), only those of resources at a station
+        of it (the carrier's own aside): one standing nowhere on the table cannot be reached."""
         agent = self.agent
         answers: dict[str, I40Message] = {}
         for key in task.keys:
@@ -316,6 +317,8 @@ class Planner:
         found = []
         for quote in quotes_of(answers.values()):
             if quote.agent in left_out:
+                continue
+            if self.carrier and quote.doable and quote.station is None and quote.agent != self.carrier:
                 continue
             if quote.doable and agent.permitted("accept", resource=quote.resource, skill=quote.skill, built=quote.setup == 0):
                 continue
