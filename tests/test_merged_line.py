@@ -282,3 +282,76 @@ def test_the_table_quotes_its_travel_by_the_formula_in_its_aas_when_asked():
     assert quote.doable and quote.valid_until > 0 and len(legs) == len(route) > 10
     assert all(leg["seconds"] == pytest.approx(route[(leg["fromStation"], leg["toStation"])] * 2 + 1, abs=1e-3)
                for leg in legs)
+
+
+def order_aas(product_id: str, quantity: int, status: str = "Released") -> dict:
+    """An Order AAS as the web UI's order manager writes it (Configurator/orders.ts, createOrder)."""
+    def prop(name, value, kind="xs:string"):
+        return {"modelType": "Property", "idShort": name, "valueType": kind, "value": str(value)}
+
+    def link(name, kind, id_):
+        return {"modelType": "ReferenceElement", "idShort": name,
+                "value": {"type": "ModelReference", "keys": [{"type": kind, "value": id_}]}}
+    aas_id = "https://smartproductionlab.aau.dk/aas/orders/o-1"
+    sm_id = f"{aas_id}/submodels/OrderInformation"
+    return {"assetAdministrationShells": [{
+                "modelType": "AssetAdministrationShell", "id": aas_id, "idShort": "Order_o_1",
+                "assetInformation": {"assetKind": "Instance", "assetType": "ProductionOrder"},
+                "submodels": [{"type": "ModelReference", "keys": [{"type": "Submodel", "value": sm_id}]}]}],
+            "submodels": [{"modelType": "Submodel", "id": sm_id, "idShort": "OrderInformation", "submodelElements": [
+                prop("Schema", "production-order/1.0"), prop("OrderId", "o-1"), prop("Name", "Demo"),
+                prop("Quantity", quantity, "xs:positiveInteger"), prop("Status", status),
+                link("Product", "AssetAdministrationShell", product_id)]}]}
+
+
+def test_a_released_order_aas_is_produced_once_the_line_starts_and_its_status_written_back(line):
+    """The user, 18 Dec: an order placed with the web UI's order manager and released there (its Order AAS's
+    Status Released) is taken by the agents; while the line is Idle its batch waits, and the line's start (the
+    live view's) begins it. The Order AAS says InProduction, then Completed."""
+    pytest.importorskip("aaspire_mas.baby.planar_port", reason="planar-controller is not beside aaspire-mas",
+                        exc_type=ImportError)
+    from aaspire_mas.gateway import IDLE, Gateway
+    from aaspire_mas.line.manager import Manager
+    from aaspire_mas.supervisor import Supervisor
+    modules, _ = line
+    vial_id = VIAL["assetAdministrationShells"][0]["id"]
+    created, released = order_aas(vial_id, 2, "Created"), order_aas(vial_id, 2)
+    envs = [*modules.values(), *example_line.shuttles().values(), example_line.table(), VIAL, PROCESS, created]
+
+    class Writable(Server):
+        written: list = []                       # (one server in this test)
+
+        def set_value(self, submodel_id, path, value):
+            self.written.append((path, value))
+            env = next(e for e in self.envs.values() if any(sm["id"] == submodel_id for sm in e["submodels"]))
+            sm = next(sm for sm in env["submodels"] if sm["id"] == submodel_id)
+            next(e for e in sm["submodelElements"] if e["idShort"] == path)["value"] = value
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            gateway = Gateway(runtime.transport, state=IDLE)
+            await gateway.publish()
+            supervisor = Supervisor()
+            await supervisor.start()
+            manager = Manager("http://aas.invalid", executor="simulated", reconfigure=False, supervisor=supervisor,
+                              table="lab", at={name.lower(): station for name, station in AT.items()})
+            manager.server = server = Writable(envs)
+            manager.executor_for = lambda env: SimulatedExecutor(1.0, results=GOOD)
+            await manager.start()
+            try:
+                await manager.sync()
+                not_yet = list(manager.batches)                          # created, not released: not taken
+                server.envs[released["assetAdministrationShells"][0]["id"]] = released   # the UI's Release
+                await manager.sync()
+                await runtime.clock.sleep(30.0)
+                waiting = (len(manager.batches), len(manager.batches[0].units), manager.batches[0].paused)
+                started = await gateway.command("start", "operator", "the demo")
+                await asyncio.wait_for(manager.batches[0].done.wait(), 3600)
+                await runtime.clock.sleep(1.0)
+                return not_yet, waiting, started, list(server.written), manager.batches[0]
+            finally:
+                await manager.stop()
+    not_yet, waiting, started, written, batch = run(main(), SimClock())
+    assert not_yet == [] and waiting == (1, 0, True) and started["accepted"]
+    assert len(batch.units) == 2 and all(u.complete for u in batch.units)
+    assert written == [("Status", "InProduction"), ("Status", "Completed")]

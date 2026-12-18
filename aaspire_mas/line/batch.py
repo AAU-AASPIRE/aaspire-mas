@@ -4,7 +4,8 @@ avoids).
 
 It admits a unit when fewer than ``wip`` of its units are on the line (by default the shuttles, each
 unit's carrier for its whole cycle: the WIP limit) and no order holds it paused (the line held or stopped,
-aaspire_mas.gateway); each admission is a decision (journaled). Each unit
+aaspire_mas.gateway; one placed while the line is not in Execute starts paused, and the line's start resumes
+it); each admission is a decision (journaled). Each unit
 is a product agent spawned through the supervisor (restarted if it crashes, ended when its unit is
 released), named ``<product>-<n>``, its number ``n`` the unit's in the batch (for conditions on every
 n-th product). It reports each unit's end to whoever ordered (the product agents do, in the order's
@@ -21,6 +22,7 @@ from typing import Callable
 from aaspire_mas import Agent, OneShot
 from aaspire_mas.agent import NOTHING
 from aaspire_mas.protocols.events import ADMITTED, BATCH_DONE, Events
+from aaspire_mas.protocols.modules import kept_line
 from aaspire_mas.supervisor import TRANSIENT, Child, Supervisor
 
 from .product import ProductAgent
@@ -57,6 +59,11 @@ class BatchAgent(Agent):
 
     async def setup(self) -> None:
         self.publishes(f"events/{ADMITTED}/{self.address}", f"events/{BATCH_DONE}/{self.address}")
+        state = (await kept_line(self)).get("state")
+        if state and state != "Execute" and not self.paused:   # placed while the line is not producing: it
+            self.paused = True                                  # admits once the line's start resumes it
+            self._resumed.clear()
+            self.trace("plan", event="paused", why=f"the line is {state}: its units wait for the line's start")
         self.add_behaviour(Admit())
 
     def make(self, n: int, name: str) -> Callable[[Agent | None], Agent]:

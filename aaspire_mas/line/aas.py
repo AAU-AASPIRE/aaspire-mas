@@ -61,7 +61,7 @@ def b64(identifier: str) -> str:
 
 
 class AasServer:
-    """An AAS repository (part 2 HTTP API), read only."""
+    """An AAS repository (part 2 HTTP API): read, and a value written (``set_value``)."""
 
     def __init__(self, url: str, timeout: float = 10.0):
         self.url, self.timeout = url.rstrip("/"), timeout
@@ -71,6 +71,15 @@ class AasServer:
         with urllib.request.urlopen(urllib.request.Request(url, headers={"Accept": "application/json"}),
                                     timeout=self.timeout) as answer:
             return json.loads(answer.read())
+
+    def set_value(self, submodel_id: str, path: str, value) -> None:
+        """A submodel element's value written (``PATCH .../submodel-elements/<path>/$value``; ``path``: idShorts
+        joined by dots). OSError if the server refuses it."""
+        url = f"{self.url}/submodels/{b64(submodel_id)}/submodel-elements/{urllib.parse.quote(path)}/$value"
+        request = urllib.request.Request(url, data=json.dumps(value).encode(), method="PATCH",
+                                         headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=self.timeout):
+            pass
 
     def shells(self) -> list[dict]:
         found, cursor = [], None

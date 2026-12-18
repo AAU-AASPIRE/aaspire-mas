@@ -12,8 +12,11 @@ broker the AAS server publishes its events to) it reads the server as soon as a 
 created, changed or deleted, and every ``every`` seconds anyway. It also answers who the resource
 agents are, so a product agent knows whom to call.
 
-Orders come to the order agent (``orders``, aaspire_mas.line.orders) as messages, or over HTTP with
-``http`` (a port: ``POST /orders``, ``GET /orders``); the manager starts a batch agent for each order,
+Orders come to the order agent (``orders``, aaspire_mas.line.orders) as messages, over HTTP with
+``http`` (a port: ``POST /orders``, ``GET /orders``), or as Order AASs on the AAS server (the web UI's order
+manager: ``OrderInformation`` of schema ``production-order/1.0``) once released (its ``Status`` ``Released``):
+the manager writes ``InProduction`` when it places one and ``Completed`` or ``Failed`` when its batch is done
+(a batch placed while the line is not in Execute waits for the line's start); the manager starts a batch agent for each order,
 which admits its units (``<product idShort>-<n>``, ``n`` counting up from 1 while the manager runs) up
 to the line's shuttles (or all at once on a line without them). The agents run in the runtime the
 manager is made in (its transport: in-process, or Zenoh to reach other processes). With
@@ -45,6 +48,9 @@ from .product import ProductAgent
 from .resource import ResourceAgent, plan_skill
 
 ORDERS = "orders"                     # the order agent's name
+ORDER_TYPE = "ProductionOrder"        # an Order AAS's asset type (the web UI's order manager)
+ORDER_SCHEMA = "production-order/1.0"
+RELEASED, IN_PRODUCTION, COMPLETED, FAILED = "Released", "InProduction", "Completed", "Failed"
 
 
 def executor_kind(kind: str, server: str | None = None):
@@ -92,6 +98,7 @@ class Manager:
         self.orders: list[ProductAgent] = []              # every product agent, in the order admitted
         self.batches: list[BatchAgent] = []
         self._counted = 0                                 # units ordered while the manager runs
+        self.taken_orders: dict[str, BatchAgent | None] = {}   # Order AASs placed, by their id
         self.taker: OrderAgent | None = None
         self._task: asyncio.Task | None = None
 
@@ -203,8 +210,11 @@ class Manager:
         changed = []
         present = set()
         placed = []                                       # the AASs that place the modules on the table
+        released = []
         for shell in shells:
             kind = shell.get("assetInformation", {}).get("assetType") or ""
+            if kind == ORDER_TYPE and shell["id"] not in self.taken_orders:
+                released.append(shell)
             if kind.endswith(SYSTEM_TYPE):
                 placed.append(await asyncio.to_thread(self.server.environment, shell))
             if not kind.endswith("Resource/Module"):
@@ -248,6 +258,9 @@ class Manager:
                 changed.append(f"{agent.address} at {agent.station}")
         if self.transport is not None:
             self._place_on_table()
+        if self.taker is not None:                        # (the agents up: started, not at the first read)
+            for shell in released:
+                changed += await self._take_order(shell)
         for line in changed:
             print(f"agent manager: {line}", flush=True)
         return changed
@@ -357,6 +370,41 @@ class Manager:
         self.batches.append(batch)
         asyncio.get_running_loop().create_task(self._follow(batch))
         return names
+
+    async def _take_order(self, shell: dict) -> list[str]:
+        """An Order AAS released (``Status`` ``Released``): its product placed, ``InProduction`` written; when its
+        batch is done, ``Completed`` (every unit) or ``Failed``. One that cannot be placed: ``Failed``."""
+        from modreg.plancheck import at
+        env = await asyncio.to_thread(self.server.environment, shell)
+        information = submodel(env, "OrderInformation")
+        if information is None or (at(information, "Schema") or {}).get("value") != ORDER_SCHEMA \
+                or (at(information, "Status") or {}).get("value") != RELEASED:
+            return []
+        self.taken_orders[shell["id"]] = None
+        product = (((at(information, "Product") or {}).get("value") or {}).get("keys") or [{}])[0].get("value", "")
+        name = (at(information, "Name") or {}).get("value") or shell.get("idShort", "")
+        try:
+            quantity = int((at(information, "Quantity") or {}).get("value") or 0)
+            await self.place(product, quantity)
+        except (KeyError, ValueError) as e:
+            await self._order_status(information, FAILED)
+            return [f"order {name}: not placed: {e}"]
+        batch = self.batches[-1]
+        self.taken_orders[shell["id"]] = batch
+        await self._order_status(information, IN_PRODUCTION)
+        asyncio.get_running_loop().create_task(self._order_done(information, batch))
+        return [f"order {name}: {quantity} of {product} placed ({batch.address})"]
+
+    async def _order_done(self, information: dict, batch: BatchAgent) -> None:
+        await batch.done.wait()
+        complete = all(getattr(u, "complete", False) for u in batch.units) and len(batch.units) == batch.quantity
+        await self._order_status(information, COMPLETED if complete else FAILED)
+
+    async def _order_status(self, information: dict, status: str) -> None:
+        try:
+            await asyncio.to_thread(self.server.set_value, information["id"], "Status", status)
+        except OSError as e:
+            print(f"agent manager: the order's status {status} not written: {e}", flush=True)
 
     async def process_for(self, product_id: str, shells: list[dict] | None = None) -> dict | None:
         """The product's Process AAS: one whose ProcessInformation names the product's AAS and that has a
