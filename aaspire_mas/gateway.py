@@ -364,7 +364,9 @@ class Gateway:
             working = state.get("available") is not False and machine in (None, "Execute") and mode in (None, PRODUCTION)
             found.append({"agent": str(sample.key).rsplit("/", 2)[-2], "kind": state.get("kind", RESOURCE),
                           "state": machine, "mode": mode, "available": working,
-                          "taken_out": bool(state.get("taken_out")), "stock": state.get("stock") or {}})
+                          "taken_out": bool(state.get("taken_out")), "stock": state.get("stock") or {},
+                          # the table's: its shuttles, those out of service and those just back (hands off)
+                          **{k: state[k] for k in ("shuttles", "out", "resting") if k in state}})
         return sorted(found, key=lambda m: m["agent"])
 
     def view(self) -> dict:

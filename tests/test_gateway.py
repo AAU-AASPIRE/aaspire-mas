@@ -365,9 +365,12 @@ def test_a_shuttle_is_taken_back_in_service_through_the_gateway_once_cleared():
             refused = [await gateway.shuttle(2, "operator", ""), await gateway.shuttle(2, "operator", "it is fine")]
             port.out.add(2)
             transport.out.add(2)
+            await transport.publish_state()
+            shown = next(m for m in await gateway.machines() if m["agent"] == "transport")
             back = await gateway.shuttle(2, "operator", "cleared the isolator, the vial taken off")
-            return refused, back, sorted(transport.out), gateway.commands
-    refused, back, out, commands = run(main(), SimClock())
+            return refused, back, sorted(transport.out), gateway.commands, shown
+    refused, back, out, commands, shown = run(main(), SimClock())
+    assert shown["out"] == [2] and shown["shuttles"] == 3 and shown["resting"] == []
     assert [r["accepted"] for r in refused] == [False, False]
     assert "who gives it" in refused[0]["refused"] and "not out of service" in refused[1]["refused"]
     assert back["accepted"] and back["orders"][0]["agent"] == "transport" and out == []
