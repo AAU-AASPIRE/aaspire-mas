@@ -79,6 +79,7 @@ class Manager:
         self.hands_off = hands_off
         self.transport = None                             # the table's transport agent
         self.table_id = ""                                # the table's AAS ID, which it speaks as
+        self.table_env: dict | None = None                # the table's AAS: how its shuttles move, its travel formula
         self.stocks = stocks or {}
         self.executor_for = executor_kind(executor, server)
         self.simulated = executor == "simulated"          # then a reconfiguration is simulated too
@@ -213,6 +214,7 @@ class Manager:
             placed.append(env)
             if self.table and is_table(env):
                 self.table_id = shell["id"]               # the transport agent speaks as the table
+                self.table_env = env
             if not is_module(env) or (self.table and (carries(env) or is_table(env))):   # the transport agent's
                 continue
             found = digest(env)
@@ -254,11 +256,12 @@ class Manager:
 
     async def _start_table(self) -> None:
         """The table's transport agent, the modules at their stations."""
-        from .table import TRANSPORT, transport_agent
+        from .table import TRANSPORT, motion, transport_agent
         stations = self._stations()
+        moves = motion(self.table_env)
         def make(previous):
             agent = transport_agent(TRANSPORT, self.table, stations, driver=self.driver, shuttles=self.shuttle_count,
-                                    previous=previous, threaded=self.threaded, hands_off=self.hands_off)
+                                    previous=previous, threaded=self.threaded, hands_off=self.hands_off, moves=moves)
             agent.aas_id = self.table_id
             return agent
         self.transport = await self.supervisor.supervise(Child(TRANSPORT, make, restart=PERMANENT))

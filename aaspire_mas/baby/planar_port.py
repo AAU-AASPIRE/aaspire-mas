@@ -139,7 +139,7 @@ class PlannedTablePort:
     def travel(self) -> list[dict]:
         """The table's travel times between every two stations, for the units' quotes: each way routed
         alone (along the lanes, with its turns), from one dock to the other."""
-        g, planner = self.graph, Planner(self.graph)
+        g, planner = self.graph, Planner(self.graph, **_timing(self))
         found = []
         for a, sa in g.stations.items():
             pa = g.places[sa.dock]
@@ -156,6 +156,12 @@ class PlannedTablePort:
                 found.append({"from": [pa.x * 1000, pa.y * 1000, sa.rz or 0.0], "to": [pb.x * 1000, pb.y * 1000, sb.rz or 0.0],
                               "seconds": round(arrive, 3), "mm": round(mm, 1), "fromStation": a, "toStation": b})
         return found
+
+
+def _timing(port) -> dict:
+    """The port's timing for the route graph's planner, where it has one (else the planner's own)."""
+    timing = getattr(port, "timing", None)
+    return {"timing": timing} if timing is not None else {}
 
 
 def _Empty():
@@ -197,7 +203,9 @@ class CoordinatedTablePort:
                  speed: float = 0.5, accel: float = 2.0, paths: str = "auto", window_s: float = 5.0,
                  replan_s: float = 1.0, stable_s: float = 0.5, simple: bool = False, joint: bool = False,
                  joint_nodes: int = 60, visits: bool = False, keep_clear: bool = False, keep_s: float = 0.0,
-                 lookahead: bool = False, home_rz: float | None = None, trips: int = 0, turn_out: bool = False):
+                 lookahead: bool = False, home_rz: float | None = None, trips: int = 0, turn_out: bool = False,
+                 turn_speed: float = 3.0, turn_accel: float = 10.0, travel_time: str | None = None,
+                 parameters: dict[str, float] | None = None):
         import threading
         from planar.coordinator import Coordinator, Pose
         self._Pose = Pose
@@ -206,15 +214,20 @@ class CoordinatedTablePort:
         self.simulated = hasattr(driver, "advance")
         self.end = end
         self.slack, self.slack_s = slack, slack_s
+        # How the shuttles move (the table's AAS: Speed, Acceleration, TurnSpeed, TurnAcceleration), for the route
+        # graph's times and the planner's; a leg's time quoted by ``travel_time`` (the AAS's TravelTime, a formula
+        # over Route and ``parameters``), else the route graph's time times its slack and ``slack_s`` more.
+        from planar.planned import Timing
+        self.timing = Timing(speed=speed, accel=accel, turn_speed=turn_speed, turn_accel=turn_accel)
+        self.travel_time, self.parameters = travel_time, dict(parameters or {})
         self.factors: dict[tuple[str, str], float] = {}   # (from, to) station: learned, used for ``slack`` there
         self._route_legs: list[dict] | None = None
         self._now = 0.0
         if paths == "auto":                        # the windowed planner where the layout is free (it needs it)
             paths = "windowed" if getattr(self.graph, "free", False) else "coordinator"
         if paths == "windowed":                    # space-time search with a short horizon (planar.windowed)
-            from planar.planned import Timing
             from planar.windowed import WindowedTable
-            self.coord = WindowedTable(self.graph, driver, timing=Timing(speed=speed, accel=accel),
+            self.coord = WindowedTable(self.graph, driver, timing=self.timing,
                                        window_s=window_s, replan_s=replan_s, stable_s=stable_s, simple=simple,
                                        joint=joint, joint_nodes=joint_nodes, keep_clear=keep_clear,
                                        keep_s=keep_s)
@@ -334,14 +347,14 @@ class CoordinatedTablePort:
         if r is None:
             return {}
         here = min(g.places.values(), key=lambda p: math.hypot(p.x - r.x, p.y - r.y)).name
-        planner, found = Planner(g), {}
+        planner, found = Planner(g, timing=self.timing), {}
         for b, sb in g.stations.items():
             if g.travel(here, sb.dock, station=b) == math.inf:
                 continue
             route = planner.route(Request(0, 0, here, math.degrees(r.rz), [Visit(b, 0.0, hold=False)]), _Empty())
             arrive = next((s.t0 for s in route.steps if s.kind == "dwell"), None) if route is not None else None
             if arrive is not None:
-                found[b] = round(arrive * self.slack + self.slack_s, 3)
+                found[b] = round(self.quoted(arrive, self.slack), 3)
         return found
 
     def settling(self, shuttle) -> bool:
@@ -385,6 +398,19 @@ class CoordinatedTablePort:
         place = self._going_to(shuttle) if shuttle in self.moving else self.at.get(shuttle)
         return chain.index(place) if place in chain else 99
 
+    def quoted(self, route: float, factor: float) -> float:
+        """A leg's expected time from the route graph's (``route``, s) and its slack's ``factor`` (learned between
+        two stations, else ``slack``): the table's formula (``travel_time``, its AAS's TravelTime, with Route,
+        TravelSlack the factor and TravelOverhead ``slack_s``), else route x factor + ``slack_s``."""
+        if self.travel_time:
+            from modgen.timing import evaluate
+            values = {**self.parameters, "Route": route, "TravelSlack": factor, "TravelOverhead": self.slack_s}
+            try:
+                return max(0.0, evaluate(self.travel_time, values))
+            except (KeyError, ValueError, ZeroDivisionError, SyntaxError):
+                pass
+        return route * factor + self.slack_s
+
     def factor(self, a: str | None, b: str) -> float:
         """The slack's factor from station ``a`` to ``b``: learned there (``factors``, the transport agent's),
         else ``slack``."""
@@ -408,7 +434,7 @@ class CoordinatedTablePort:
         found = [dict(leg) for leg in self._route_legs]
         for leg in found:
             f = self.factor(leg["fromStation"], leg["toStation"])
-            leg["seconds"] = round(leg["seconds"] * f + self.slack_s, 3)
+            leg["seconds"] = round(self.quoted(leg["seconds"], f), 3)
         return found
 
     def replan(self, now, dropped=None):          # (the record wraps it; nothing to plan here)
@@ -767,7 +793,7 @@ class CoordinatedTablePort:
         here = next((n for n, st in self.graph.stations.items() if place in self._chain(n)), None)
         for key, station, earliest, duration, hold in self.legs[x]:
             go = self._times.get((here, station), 5.0) if here else 5.0
-            arrive = when + go * self.factor(here, station) + self.slack_s
+            arrive = when + self.quoted(go, self.factor(here, station))
             start = max(arrive, earliest - self.t0 if earliest else 0.0)
             out.append((station, arrive + self.t0, start + self.t0, start + duration + self.t0))
             when, here = start + duration, station

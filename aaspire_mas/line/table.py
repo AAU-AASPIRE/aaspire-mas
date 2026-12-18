@@ -7,6 +7,9 @@ modules the AAS server holds:
   ``config/routes/<table>.json``) whose dock is nearest the point its AAS places it at (``station`` in
   ``aas.py``), within ``TOLERANCE``; a module placed nowhere near a dock is not served by the table. Given
   names (``stations``) come first.
+- **How the shuttles move** (``motion``): from the table's AAS (its Parameters: Speed, Acceleration, TurnSpeed,
+  TurnAcceleration, TravelSlack, TravelOverhead and TravelTime, the formula a leg's time is quoted by, over the
+  route graph's time ``Route``; modreg ``planar.py``); the controller's defaults where it says nothing.
 - **The units** (``settings``): carried by the transport agent, their travel costed with its times, entering at
   the Infeed's dock and leaving at the Outfeed's, a vial open until it is stoppered (its priority by its product
   state), unloaded by the step whose capability is Unloading.
@@ -52,11 +55,43 @@ def stations_by_pose(spec: dict, placed: dict[str, tuple[float, float, float] | 
     return {a: s for a, s in found.items() if s in at}
 
 
+MOTION = {"Speed": 500.0, "Acceleration": 2000.0, "TurnSpeed": 171.9, "TurnAcceleration": 573.0,
+          "TravelSlack": 1.3, "TravelOverhead": 0.0}        # the controller's defaults (mm, s, degrees)
+
+
+def motion(env: dict | None) -> dict:
+    """How the table's shuttles move and the formula a leg's time is quoted by, from the table's AAS (its
+    Parameters' entries, by idShort): numbers as floats, TravelTime as its text; ``MOTION`` where it says nothing."""
+    from modreg.plancheck import at, children
+    from .aas import submodel
+    found: dict = dict(MOTION)
+    for entry in children(submodel(env, "Parameters")) if env else []:
+        value = (at(entry, "Value") or {}).get("value")
+        if value in (None, ""):
+            continue
+        try:
+            found[entry["idShort"]] = float(value)
+        except (TypeError, ValueError):
+            found[entry["idShort"]] = str(value)
+    return found
+
+
+def port_options(found: dict) -> dict:
+    """``motion``'s parameters as the port takes them (m, s, radians)."""
+    number = {k: v for k, v in found.items() if isinstance(v, float)}
+    return {"speed": found["Speed"] / 1000, "accel": found["Acceleration"] / 1000,
+            "turn_speed": math.radians(found["TurnSpeed"]), "turn_accel": math.radians(found["TurnAcceleration"]),
+            "slack": found["TravelSlack"], "slack_s": found["TravelOverhead"],
+            "travel_time": found.get("TravelTime") if isinstance(found.get("TravelTime"), str) else None,
+            "parameters": number}
+
+
 def transport_agent(name: str, table: str, stations: dict[str, str], driver=None, shuttles: int = 3,
                     period: float = 0.05, threaded: bool = False, previous=None, learned: str | None = None,
-                    hands_off: float = 0.0):
+                    hands_off: float = 0.0, moves: dict | None = None):
     """The table's transport agent (its port: the coordinated table on ``driver``, planar's simulated one with
-    ``shuttles`` in the Infeed's queue by default)."""
+    ``shuttles`` in the Infeed's queue by default; ``moves``: how the shuttles move, ``motion`` of the table's
+    AAS)."""
     from aaspire_mas.baby.planar_port import CoordinatedTablePort
     from aaspire_mas.baby.planned_line import layout
     from aaspire_mas.baby.transport_agent import TransportAgent
@@ -70,7 +105,7 @@ def transport_agent(name: str, table: str, stations: dict[str, str], driver=None
             infeed = spec["stations"]["Infeed"]
             places = [infeed["dock"][:2]] + infeed.get("queue", [])
             driver = SimDriver(layout(table), {k + 1: (p[0] / 1000, p[1] / 1000, 0.0) for k, p in enumerate(places[:shuttles])})
-        port = CoordinatedTablePort(layout(table), spec, driver)
+        port = CoordinatedTablePort(layout(table), spec, driver, **port_options(moves or MOTION))
     learning = TravelLearning.load(learned, start=getattr(port, "slack", 1.3))
     return TransportAgent(name, port, stations, threaded=threaded, period=period, previous=previous,
                           learning=learning, learned=learned, hands_off=hands_off)

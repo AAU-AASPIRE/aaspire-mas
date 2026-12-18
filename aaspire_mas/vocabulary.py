@@ -115,6 +115,19 @@ CONCEPTS = {c.name: c for c in [
     Concept("Reconfigured", "Whether the module was reconfigured for the step.", BOOLEAN),
     Concept("StepSeconds", "How long the step took.", REAL, "s"),
     Concept("StationName", "The station, by its name.", STRING),
+    # the planar table's travel times, quoted (a Transporting quote to any station)
+    Concept("TravelTimes", "The planar table's legs between its stations, each with its expected time.", COLLECTION),
+    Concept("TravelLeg", "A leg from one station's dock to another's, with its expected time and length.", COLLECTION),
+    Concept("FromStation", "The station a leg starts at, by its name.", STRING),
+    Concept("ToStation", "The station a leg ends at, by its name.", STRING),
+    Concept("FromX", "x of a leg's start in the planar table's frame.", REAL, "mm"),
+    Concept("FromY", "y of a leg's start in the planar table's frame.", REAL, "mm"),
+    Concept("FromRz", "Rotation about z at a leg's start in the planar table's frame.", REAL, "deg"),
+    Concept("ToX", "x of a leg's end in the planar table's frame.", REAL, "mm"),
+    Concept("ToY", "y of a leg's end in the planar table's frame.", REAL, "mm"),
+    Concept("ToRz", "Rotation about z at a leg's end in the planar table's frame.", REAL, "deg"),
+    Concept("TravelSeconds", "A leg's expected time, by the table's formula (its AAS's TravelTime).", REAL, "s"),
+    Concept("TravelDistance", "A leg's length along the table's route graph.", REAL, "mm"),
     # booking
     Concept("Booking", "A unit's claim on a resource for a window: tentative, firm, started, done, failed, expired, cancelled.", COLLECTION),
     Concept("Conflicts", "The bookings a booking overlaps: the unit's conflict set.", COLLECTION),
@@ -165,11 +178,13 @@ NAMES = {
     "Seconds": "StepSeconds", ("Station", "Property"): "StationName", "Booking": "Booking", "Conflicts": "Conflicts",
     "BookingId": "BookingId", "Tentative": "Tentative", "Renew": "RenewPeriod", "Product": "Product", ("Product", "SubmodelElementCollection"): "ProductRecord", "Quantity": "Quantity",
     "Agents": "Agents", "Steps": "Steps", "Name": "Name", "Outcome": "Outcome", "Detail": "Detail",
+    "Travel": "TravelTimes", **{n: n for n in ("FromStation", "ToStation", "FromX", "FromY", "FromRz", "ToX", "ToY", "ToRz",
+                                              "TravelSeconds", "TravelDistance")},
 }
 BOOKING_FIELDS = {"id": "BookingId", "unit": "Unit", "agent": "Agent", "step": "Step", "start": "Start",
                   "end": "End", "state": "BookingState", "expires": "Expires", "priority": "PriorityKey",
                   "ttl": "BookingLifetime"}
-PARENTS = {"Booking": BOOKING_FIELDS, "Steps": {"Step": "StepAttempt"}}
+PARENTS = {"Booking": BOOKING_FIELDS, "Steps": {"Step": "StepAttempt"}, "Travel": {"": "TravelLeg"}}
 
 
 def reference(id_: str) -> dict:

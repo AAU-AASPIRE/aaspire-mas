@@ -151,14 +151,18 @@ class TableTravel:
         return (round(pose[0]), round(pose[1]), round(pose[2]) % 360)
 
     @classmethod
-    def from_json(cls, text: str | bytes, fallback: TravelModel | None = None) -> "TableTravel":
-        """From the transport agent's publication: ``[{"from": [x, y, rz], "to": [...], "seconds", "mm"}]``."""
+    def from_legs(cls, legs: list[dict], fallback: TravelModel | None = None) -> "TableTravel":
+        """From the transport agent's legs: ``[{"from": [x, y, rz], "to": [...], "seconds", "mm"}]``."""
         found = cls(fallback=fallback or TravelModel())
-        for leg in json.loads(text):
+        for leg in legs:
             k = (cls.key(leg["from"]), cls.key(leg["to"]))
             found.times[k] = float(leg["seconds"])
             found.distances[k] = float(leg.get("mm", 0.0))
         return found
+
+    @classmethod
+    def from_json(cls, text: str | bytes, fallback: TravelModel | None = None) -> "TableTravel":
+        return cls.from_legs(json.loads(text), fallback)
 
     def seconds(self, a: Pose | None, b: Pose | None) -> float:
         if a is None or b is None:
@@ -171,6 +175,43 @@ class TableTravel:
             return 0.0
         k = (self.key(a), self.key(b))
         return 0.0 if k[0] == k[1] else self.distances.get(k, self.fallback.distance(a, b))
+
+
+ANY_STATION = "*"                 # a Transporting quote asked ``To`` any station: every leg's time (``travel_element``)
+
+
+def travel_element(legs: list[dict]) -> dict:
+    """The table's legs as a quote's interaction element (``Travel``): from station to station, each dock's pose
+    (mm, degrees), the expected seconds and the mm along the way."""
+    def number(name, value):
+        return {"modelType": "Property", "idShort": name, "valueType": "xs:double", "value": str(float(value))}
+
+    def text(name, value):
+        return {"modelType": "Property", "idShort": name, "valueType": "xs:string", "value": str(value)}
+    return {"modelType": "SubmodelElementList", "idShort": "Travel", "typeValueListElement": "SubmodelElementCollection",
+            "value": [{"modelType": "SubmodelElementCollection", "value": [
+                text("FromStation", leg.get("fromStation", "")), text("ToStation", leg.get("toStation", "")),
+                *(number(f"From{n}", v) for n, v in zip(("X", "Y", "Rz"), leg["from"])),
+                *(number(f"To{n}", v) for n, v in zip(("X", "Y", "Rz"), leg["to"])),
+                number("TravelSeconds", leg["seconds"]), number("TravelDistance", leg.get("mm", 0.0))]} for leg in legs]}
+
+
+def legs_of(elements: list[dict]) -> list[dict] | None:
+    """The legs of an answer's ``Travel`` element (``travel_element``); None: it has none."""
+    found = next((e for e in elements if e.get("idShort") == "Travel"), None)
+    if found is None:
+        return None
+    legs = []
+    for item in found.get("value") or []:
+        v = {p.get("idShort"): p.get("value") for p in item.get("value") or []}
+        try:
+            legs.append({"from": [float(v[f"From{n}"]) for n in ("X", "Y", "Rz")],
+                         "to": [float(v[f"To{n}"]) for n in ("X", "Y", "Rz")], "seconds": float(v["TravelSeconds"]),
+                         "mm": float(v.get("TravelDistance") or 0.0), "fromStation": v.get("FromStation", ""),
+                         "toStation": v.get("ToStation", "")})
+        except (KeyError, TypeError, ValueError):
+            continue
+    return legs
 
 
 class Stationed:

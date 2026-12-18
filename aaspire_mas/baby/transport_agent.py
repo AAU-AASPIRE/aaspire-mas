@@ -11,9 +11,11 @@ A product agent asks it as it asks a station:
 | call for proposals (binding) | the leg due: to a station (``To``: its agent), to a waiting place (``wait``) or off the line (``Outfeed``), with the station's booked start and the unit's priority | a **proposal** naming the unit's shuttle (a free one on its first leg, the one nearest the Infeed's dock); a **refusal**: no shuttle free (busy: ask again), the unit's shuttle out of service, the station blocked |
 | accept | | the shuttle sets off (from the station it was held at, if any), routed among the others by priority; **informConfirm** when it is docked at the station (or waiting: with where it waits, X, Y, Rz; or unloaded at the Outfeed), **failure** if it cannot get there |
 
-It publishes the travel times between the stations (``transport/<name>/travel``, kept; ``TableTravel``): each
-the quickest way in time from one dock to the other, routed alone on the route graph with its turns (a
-shortest path, as Dijkstra's), with slack; a unit costs its plans with them without asking for every pair. A unit released
+It quotes the travel times between the stations when asked (a quote for Transporting ``To`` any station, ``*``:
+the answer's ``Travel`` element, ``TableTravel``): each the quickest way in time from one dock to the other,
+routed alone on the route graph with its turns (a shortest path, as Dijkstra's) at the speeds of the table's AAS,
+with slack by the AAS's formula (``TravelTime``; the factor learned between two stations); a unit costs its plans
+with them, asking again once the quote has expired (``TRAVEL_SECONDS``). A unit released
 (``Released``) gives its shuttle back. Events: ``ShuttleFault`` (``unit``, ``shuttle``) when a shuttle goes
 out of service, ``StationBlocked`` when one stands on a station's dock for good (``blocked=False`` when it
 is back in service: the station is free again).
@@ -54,7 +56,7 @@ from aaspire_mas.protocols.modules import (ABORT, LINE_HALTED, PRODUCTION, RECOV
                                            kept_line)
 from aaspire_mas.protocols.planning import timing_of
 from aaspire_mas.protocols.quotes import CANNOT_DO, QUOTE, QUOTING, READY, REQUEST, UNAVAILABLE, Quote
-from aaspire_mas.protocols.travel import TravelLearning
+from aaspire_mas.protocols.travel import ANY_STATION, TravelLearning, travel_element
 
 from .resource import required_of
 
@@ -68,6 +70,7 @@ LEG_HELD_UP = "LegHeldUp"             # a unit's shuttle waits to get into the s
                                       # held=False: it moves on again
 INFEED, OUTFEED, WAIT = "Infeed", "Outfeed", "wait"
 QUOTE_SECONDS = 60.0
+TRAVEL_SECONDS = 10.0             # how long the travel times quoted hold (they change as it learns)
 DECISION_SECONDS = 60.0
 
 
@@ -192,10 +195,8 @@ class TransportAgent(Agent):
             self.add_behaviour(behaviour)
         await serve_calls(self, self.key())
         self._released = await self.events.subscribe(RELEASED, history=False)
-        self.publishes(f"transport/{self.address}/travel", f"events/{SHUTTLE_FAULT}/{self.address}",
-                       f"events/{STATION_BLOCKED}/{self.address}", f"events/{LEG_HELD_UP}/{self.address}")
-        await self.runtime.transport.publish(f"transport/{self.address}/travel", json.dumps(self.port.travel()).encode(),
-                                             keep=True, history=1)
+        self.publishes(f"events/{SHUTTLE_FAULT}/{self.address}", f"events/{STATION_BLOCKED}/{self.address}",
+                       f"events/{LEG_HELD_UP}/{self.address}")
         line = await kept_line(self)                      # started while the line is stopped or not in Production
         if line.get("mode") in UNIT_MODES:
             self.unit_mode = line["mode"]
@@ -238,6 +239,11 @@ class TransportAgent(Agent):
         elif (why := self.out_of_production()) or not in_service:
             quote = Quote(UNAVAILABLE, self.address, self.address, valid_until=now + QUOTE_SECONDS,
                           reasons=[why or "no shuttle in service"])
+        elif str(values.get("To") or "") == ANY_STATION:                 # every leg's time, for a unit's plans
+            quote = Quote(READY, self.address, self.address, valid_until=now + TRAVEL_SECONDS)
+            quote.skill = TRANSPORTING
+            legs = await self._table(self.port.travel)
+            return message.answer(QUOTE, [quote.element(), travel_element(legs)], quotes.PROVIDER)
         else:
             after, _, _ = timing_of(message.elements)
             times = {(t["fromStation"], t["toStation"]): t["seconds"] for t in self.port.travel()}
@@ -515,7 +521,7 @@ class TransportAgent(Agent):
 
     async def _learn(self, unit: str, station: str, took: float) -> None:
         """A leg from one station to another, not held up on its way: counted for that pair's travel time
-        (``TravelLearning``); the table's travel times published again when its factor has changed."""
+        (``TravelLearning``); quoted with the new factor once it has changed."""
         frm, self.last_station[unit] = self.last_station.get(unit), (station if station not in (WAIT, OUTFEED) else None)
         if self.learning is None or not hasattr(self.port, "factors") or frm is None or frm == station                 or unit in self.was_held:
             return
@@ -527,8 +533,6 @@ class TransportAgent(Agent):
         if found is None or abs(found - before) < 0.02:
             return
         self.port.factors[(frm, station)] = found
-        await self.runtime.transport.publish(f"transport/{self.address}/travel", json.dumps(self.port.travel()).encode(),
-                                             keep=True, history=1)
         if self.learned:
             self.learning.save(self.learned)
 

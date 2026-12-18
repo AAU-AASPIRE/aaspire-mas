@@ -238,3 +238,47 @@ def test_the_manager_puts_the_modules_on_the_table_without_an_agent_per_shuttle_
     assert len(units) == 3 and all(isinstance(u, PlannedProduct) for u in units)
     assert all(u.complete and [d.step for d in u.history] == STEPS for u in units), \
         [[(d.step, d.outcome, d.detail) for d in u.history] for u in units]
+    # the table moves as its AAS says, and quotes its travel by the AAS's formula; the units plan with the quotes
+    assert transport.port.travel_time == "Route * TravelSlack + TravelOverhead"
+    assert (transport.port.timing.speed, transport.port.timing.accel, transport.port.slack) == (0.5, 2.0, 1.3)
+    assert all(u.planner.travel.times and u.travel_until > 0 for u in units)
+
+
+def test_the_table_quotes_its_travel_by_the_formula_in_its_aas_when_asked():
+    """The user, 18 Dec: the travel times are the transport agent's quotes, asked over the agents' transport, made
+    by the formula in the table's AAS (TravelTime over the route graph's time, Route), as the stations quote their
+    skills by theirs (ExpectedDuration)."""
+    pytest.importorskip("aaspire_mas.baby.planar_port", reason="planar-controller is not beside aaspire-mas",
+                        exc_type=ImportError)
+    from aaspire_mas.baby.resource import requirement
+    from aaspire_mas.baby.transport_agent import TRANSPORTING
+    from aaspire_mas.line.table import motion, transport_agent
+    from aaspire_mas.message import I40Message, new_id
+    from aaspire_mas.protocols import quotes
+    from aaspire_mas.protocols.travel import ANY_STATION, legs_of
+    table = example_line.table()
+    entries = next(sm for sm in table["submodels"] if sm["idShort"] == "Parameters")["submodelElements"]
+    formula = next(e for e in entries if e["idShort"] == "TravelTime")
+    formula = next(v for v in formula["value"] if v["idShort"] == "Value")
+    formula["value"] = "Route * 2 + 1"                                     # the table's AAS changed
+    found = motion(table)
+    assert found["TravelTime"] == "Route * 2 + 1" and found["Speed"] == 500.0 and found["TravelSlack"] == 1.3
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()):
+            agent = transport_agent("transport", "lab", {}, moves=found)
+            await agent.start()
+            ask = I40Message(quotes.REQUEST, "vial-1", "transport", new_id(),
+                             [requirement(TRANSPORTING), {"modelType": "Property", "idShort": "To", "valueType": "xs:string",
+                                                          "value": ANY_STATION}],
+                             quotes.REQUESTER, quotes.PROVIDER, protocol=quotes.QUOTING)
+            answer = await agent.answer(ask)
+            route = agent.port.route_seconds()
+            await agent.stop()
+            return answer, route
+    answer, route = run(main(), SimClock())
+    quote = quotes.quotes_of([answer])[0]
+    legs = legs_of(answer.elements)
+    assert quote.doable and quote.valid_until > 0 and len(legs) == len(route) > 10
+    assert all(leg["seconds"] == pytest.approx(route[(leg["fromStation"], leg["toStation"])] * 2 + 1, abs=1e-3)
+               for leg in legs)

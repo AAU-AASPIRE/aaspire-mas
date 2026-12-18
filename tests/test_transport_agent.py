@@ -45,7 +45,7 @@ def test_the_units_negotiate_their_stations_and_the_table_carries_them_without_a
         # loaded at the Infeed and unloaded at the Outfeed by the robot's agents, steps like the others
         assert carried[0] == "infeed" and carried[-1] == "outfeed"
         assert [d.step for d in u.history] == ["load", "fill", "stopper", "cap", "inspect", "unload"]
-        # they cost their plans with the table's own travel times (published by the transport agent)
+        # they cost their plans with the table's own travel times (quoted by the transport agent when asked)
         assert isinstance(u.planner.travel, TableTravel) and u.planner.travel.times
         # they found the transport agent as they find a station: asked every resource agent for Transporting
         carrier = [e for e in tracer.where(agent=u.address, kind="decision") if e.get("what") == "carrier"]
@@ -57,7 +57,7 @@ def test_the_units_negotiate_their_stations_and_the_table_carries_them_without_a
     assert all(x["open"] > 0 and x["waiting filled open"] >= 0 for x in found["units"])
     # the two stoppering stations (the slowest step): both used
     assert {x["stopper"] for x in found["units"]} == {"stopper-1", "stopper-2"}
-    # the transport agent learned its travel times from the legs between two stations, and published them
+    # the transport agent learned its travel times from the legs between two stations, and quotes with them
     travel = [e for e in tracer.entries if e.get("kind") == "table" and e.get("event") == "travel"]
     assert any(e["counted"] for e in travel) and planned.port.factors
     assert all(1.0 <= f <= 1.6 for f in planned.port.factors.values())

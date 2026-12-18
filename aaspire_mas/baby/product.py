@@ -16,8 +16,9 @@ no bill of processes and no matching). Each round:
    step that fails is planned again without that resource (``retries`` times).
 
 **Carried by the planar table** (``Settings.transport``: its transport agent, ``transport_agent.py``), a
-resource like the stations: the unit costs its plans with the table's travel times (published by the
-transport agent, ``TableTravel``: the quickest way between two stations, with slack); it books each step's leg there beside the step (``Planner(carrier=...)``); when the
+resource like the stations: the unit costs its plans with the table's travel times (quoted by the transport
+agent when asked, ``TableTravel``: the quickest way between two stations, with slack by the table's AAS; asked
+again once the quote has expired); it books each step's leg there beside the step (``Planner(carrier=...)``); when the
 step is due it makes both firm, then **calls for proposals for the leg** (binding, to the station's agent),
 accepts the transport agent's proposal (its shuttle: a free one on the first leg) and waits for the
 result: docked at the station (the shuttle holds it there until its next leg is accepted), or a failure
@@ -50,8 +51,10 @@ from aaspire_mas.protocols.events import (DOWN, LATE, PLAN_CHANGED, RECONFIGURED
 from aaspire_mas.protocols.modules import MODULE_FAULT, MODULE_STATE
 from aaspire_mas.protocols.stock import RESTOCKED, STOCK_LOW
 from aaspire_mas.protocols.planning import Graph, Planner, Slot, Task, leg_of, priority
-from aaspire_mas.protocols.travel import Pose, TableTravel, TravelModel
-from aaspire_mas.protocols.quotes import QUOTING, REQUESTER as QUOTE_REQUESTER
+from aaspire_mas.message import I40Message, new_id
+from aaspire_mas.protocols.travel import ANY_STATION, Pose, TableTravel, TravelModel, legs_of
+from aaspire_mas.protocols.quotes import (PROVIDER as QUOTE_PROVIDER, QUOTING, REQUEST as QUOTE_REQUEST,
+                                          REQUESTER as QUOTE_REQUESTER, quotes_of)
 
 from .resource import required, requirement
 from .transport_agent import INFEED, LEG_HELD_UP, OUTFEED, SHUTTLE_FAULT, STATION_BLOCKED, TRANSPORTING, WAIT
@@ -142,6 +145,7 @@ class RecipeProduct(Agent):
         self.carrying: Slot | None = None                 # the step whose leg is under way
         self.held_up = False                              # and its shuttle waits to get into the station
         self.held_times: dict[str, float] = {}            # then, the table's travel from there to each station
+        self.travel_until = -1.0                          # until when the table's travel times quoted hold
         self.switched: set[str] = set()                   # the steps it switched station for (once per step)
         self.blocked: dict[str, set[str]] = {}            # station blocked: the steps it was left out of for it
         self._choosing = asyncio.Lock()
@@ -188,9 +192,7 @@ class RecipeProduct(Agent):
         if self.settings.transport:                       # who carries it: asked of every resource agent
             self.carrier = await self._find_carrier()
             self.planner.carrier = self.carrier
-            found = await self.runtime.transport.latest(f"transport/{self.carrier}/travel")
-            if found:                                     # the table's travel times, for its plans
-                self.planner.travel = TableTravel.from_json(found[0].payload, self.settings.travel)
+            await self._fresh_travel()                    # the table's travel times, for its plans
 
     async def setup(self) -> None:
         self._events = await self.events.subscribe(RECONFIGURED, RELOCATED, STEP_FAILED, DOWN, MODULE_FAULT, MODULE_STATE,
@@ -200,7 +202,6 @@ class RecipeProduct(Agent):
             self.add_behaviour(behaviour)
         if self.settings.transport:
             self._faults = await self.events.subscribe(SHUTTLE_FAULT, history=False)
-            self._travel = await self.runtime.transport.subscribe(f"transport/{self.carrier}/travel")
             self._held = await self.events.subscribe(LEG_HELD_UP, history=False)
             self.add_behaviour(HeldWatch())
             # a station blocked before this unit started counts too (the events' history)
@@ -562,14 +563,23 @@ class RecipeProduct(Agent):
             await self.planner.give_back(leg_of(slot.task.id))
 
     async def _fresh_travel(self) -> None:
-        """The table's travel times as its transport agent last published them (it learns them from its legs):
-        the latest one taken for the next plan."""
-        found = getattr(self, "_travel", None)
-        latest = None
-        while found is not None and (sample := await found.get(0)) is not None:
-            latest = sample
-        if latest is not None:
-            self.planner.travel = TableTravel.from_json(latest.payload, self.settings.travel)
+        """The table's travel times as its transport agent quotes them (asked for Transporting to any station: it
+        learns them from its legs), asked again for the next plan once the last quote has expired; kept as they
+        were if it does not answer."""
+        if not self.carrier or self.clock.now() < self.travel_until:
+            return
+        elements = [requirement(TRANSPORTING), _prop("To", ANY_STATION)]
+        request = I40Message(QUOTE_REQUEST, self.address, "", new_id(), elements, QUOTE_REQUESTER, QUOTE_PROVIDER,
+                             protocol=QUOTING)
+        async for answer in self.ask(f"cap/{TRANSPORTING}/{self.carrier}", request, self.settings.answer_seconds):
+            legs = legs_of(answer.elements)
+            quote = next(iter(quotes_of([answer])), None)
+            if legs is None or quote is None or not quote.doable:
+                continue
+            self.planner.travel = TableTravel.from_legs(legs, self.settings.travel)
+            self.travel_until = quote.valid_until
+            self.trace("transport", event="travel quoted", legs=len(legs), until=round(quote.valid_until, 3))
+            return
 
     async def _pickup(self) -> float:
         """On no shuttle yet: in how many seconds one can be on the Infeed's dock for it, as its carrier quotes
