@@ -69,7 +69,7 @@ aas, port = sys.argv[2], int(sys.argv[3])
 server = AasServer(aas)
 shells = server.shells()
 modules = [s["idShort"] for s in shells if is_module_type(s.get("assetInformation", {}).get("assetType") or "")]
-product = server.environment(next(s for s in shells if s["idShort"] == "Vial2mLAAS"))
+product = server.environment(next(s for s in shells if s["idShort"] == "Vial2mL"))
 
 async def order():
     agent = ProductAgent("remote-order@localhost", password("remote-order@localhost"), product, lambda: [m.lower() + "@localhost" for m in modules],
@@ -85,7 +85,7 @@ if __name__ == "__main__":
 
 
 # The line has two filling modules (since 23 Nov 2026): either may win the Filling step.
-FILLING = {"FillingModuleAAS", "Filling2ModuleAAS"}
+FILLING = {"FillingModule", "Filling2Module"}
 
 
 def test_a_product_agent_in_another_process_orders_over_xmpp(manager, tmp_path):
@@ -102,7 +102,7 @@ def test_a_product_agent_in_another_process_orders_over_xmpp(manager, tmp_path):
     steps = [h for h in history if h[0] not in HANDLING]
     assert [h[0] for h in steps] == ["Filling", "Stoppering", "Capping", "Inspection"], history
     assert all(h[2] == "done" for h in steps) and [h[1] for h in steps][1:] == [
-        "StopperingModuleAAS", "CappingModuleAAS", "InspectionModuleAAS"], history
+        "StopperingModule", "CappingModule", "InspectionModule"], history
     assert steps[0][1] in FILLING, history
     carried = [h for h in history if h[0] in HANDLING]
     assert carried and all(h[2] == "done" for h in carried) and len({h[1] for h in carried}) == 1, history
@@ -123,7 +123,7 @@ received = []
 
 class Order(OneShotBehaviour):
     async def run(self):
-        await self.send(order_message(str(self.agent.jid), "orders@localhost", "Vial2mLAAS", 2).to_spade())
+        await self.send(order_message(str(self.agent.jid), "orders@localhost", "Vial2mL", 2).to_spade())
         while len(received) < 3:                     # the confirmation, then one report per vial
             message = await self.receive(timeout=120)
             if message is None:
@@ -163,7 +163,7 @@ def test_an_order_from_another_process_gets_a_product_agent_per_vial(manager, tm
 
 def test_an_order_over_http(manager):
     _, _, http = manager
-    request = urllib.request.Request(f"http://localhost:{http}/orders", json.dumps({"product": "Vial2mLAAS"}).encode(),
+    request = urllib.request.Request(f"http://localhost:{http}/orders", json.dumps({"product": "Vial2mL"}).encode(),
                                      method="POST", headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(request, timeout=10) as answer:
         assert answer.status == 201
@@ -178,9 +178,9 @@ def test_an_order_over_http(manager):
         time.sleep(1)
     assert mine["done"], mine
     resources = [s["resource"] for s in mine["steps"] if s["step"] not in HANDLING]
-    assert resources[0] in FILLING and resources[1:] == ["StopperingModuleAAS", "CappingModuleAAS", "InspectionModuleAAS"]
+    assert resources[0] in FILLING and resources[1:] == ["StopperingModule", "CappingModule", "InspectionModule"]
     assert {s["resource"] for s in mine["steps"] if s["step"] in HANDLING} <= {
-        "PlanarShuttle1AAS", "PlanarShuttle2AAS", "PlanarShuttle3AAS"}
+        "PlanarShuttle1", "PlanarShuttle2", "PlanarShuttle3"}
     request = urllib.request.Request(f"http://localhost:{http}/orders", json.dumps({"product": "NoSuchProduct"}).encode(),
                                      method="POST", headers={"Content-Type": "application/json"})
     with pytest.raises(urllib.error.HTTPError) as refused:

@@ -96,7 +96,7 @@ async def take_orders(orders: list[tuple[str, int]]):
 
 
 def test_an_order_of_three_vials_gets_a_product_agent_for_each():
-    received, started, executors = run(take_orders([("Vial2mLAAS", 3)]))
+    received, started, executors = run(take_orders([("Vial2mL", 3)]))
     confirm = [m for m in received if m.type == CONFIRM]
     assert len(confirm) == 1 and len(confirm[0].elements[0]["value"]) == 3
     reports = [m for m in received if m.type in (i40.DONE, i40.FAILED)]
@@ -104,7 +104,7 @@ def test_an_order_of_three_vials_gets_a_product_agent_for_each():
     assert {m.sender for m in reports} == {str(a.jid) for a in started}
     assert all(m.conversation == confirm[0].conversation for m in reports)      # the order's conversation
     assert all([d.outcome for d in a.history] == ["done"] * 4 for a in started)
-    assert executors["FillingModuleAAS"].ran == [("Filling", {"Volume": 2.0})] * 3
+    assert executors["FillingModule"].ran == [("Filling", {"Volume": 2.0})] * 3
     assert all(e.most == 1 for e in executors.values())                       # one step at a time on a module
     # The three shared the line: the vials overlapped (one filled while another was stoppered).
     assert any(d.outcome == "done" and d.seconds > 0.3 for a in started for d in a.history)

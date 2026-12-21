@@ -55,7 +55,7 @@ def filling(request):
 async def order(module: dict, components: list[dict], product: dict, reconfigurer=None):
     """The product's steps: the filling module's agent on FORTE, the others simulated."""
     resources, _ = example_line.build()
-    modules = {k: v for k, v in resources.items() if is_module(v) and k != "FillingModuleAAS"}
+    modules = {k: v for k, v in resources.items() if is_module(v) and k != "FillingModule"}
     async with embedded_server(DOMAIN, port=0) as port:
         agents = [ResourceAgent(f"fillingmoduleaas@{DOMAIN}", "secret", module,
                                 lambda env: OpcUaExecutor(env, components), reconfigurer=reconfigurer, port=port)]
@@ -74,10 +74,10 @@ async def order(module: dict, components: list[dict], product: dict, reconfigure
 def test_the_filling_modules_agent_runs_its_skill_on_the_module(filling):
     module, components, _ = filling
     _, products = example_line.build()
-    history, _ = run(order(module, components, products["Vial2mLAAS"]))
+    history, _ = run(order(module, components, products["Vial2mL"]))
     assert [(d.step, d.resource, d.outcome) for d in history] == [
-        ("Filling", "FillingModuleAAS", "done"), ("Stoppering", "StopperingModuleAAS", "done"),
-        ("Capping", "CappingModuleAAS", "done"), ("Inspection", "InspectionModuleAAS", "done")], history
+        ("Filling", "FillingModule", "done"), ("Stoppering", "StopperingModule", "done"),
+        ("Capping", "CappingModule", "done"), ("Inspection", "InspectionModule", "done")], history
     assert float(history[0].results["Weight"]) == pytest.approx(2.0)          # the simulated scale's weight
 
 
@@ -98,7 +98,7 @@ def test_the_filling_modules_agent_creates_bottom_up_filling_for_a_syringe(filli
         agent.executor = agent.executor_for(agent.module)
         return done
 
-    history, agent = run(order(module, components, bottom_up(products["PrefilledSyringe1mLAAS"]), reconfigurer))
+    history, agent = run(order(module, components, bottom_up(products["PrefilledSyringe1mL"]), reconfigurer))
     assert [(d.step, d.skill, d.outcome, d.reconfigured) for d in history] == [
         ("Filling", "BottomUpFilling", "done", True), ("Stoppering", "Stoppering", "done", False),
         ("Inspection", "Inspection", "done", False)], [d.detail for d in history]

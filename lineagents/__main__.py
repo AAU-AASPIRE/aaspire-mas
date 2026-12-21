@@ -1,7 +1,7 @@
 """python -m lineagents: the line's agents.
 
     python -m lineagents --aas http://localhost:8081 --embedded                 # a resource agent per module
-    python -m lineagents --aas http://localhost:8081 --embedded --order Vial2mLAAS:3   # ... and three vials
+    python -m lineagents --aas http://localhost:8081 --embedded --order Vial2mL:3   # ... and three vials
     python -m lineagents --aas http://localhost:8081 --mqtt localhost:1883 --http 8095   # the lab stack
 
 The manager starts a resource agent for every module the AAS server holds and keeps them in step with
@@ -9,7 +9,7 @@ it, and the order agent, which starts a product agent for every product ordered 
 lineagents.orders). ``--embedded`` runs SPADE's own XMPP server in this process. Skills run on the
 modules over OPC UA (``--executor opcua``), through the AAS server and the DMP (``--executor dmp``), or
 are only simulated (``--executor simulated``). ``--http``: orders over HTTP as well (``POST /orders``
-``{"product": "Vial2mLAAS", "quantity": 3}``, ``GET /orders``).
+``{"product": "Vial2mL", "quantity": 3}``, ``GET /orders``).
 """
 from __future__ import annotations
 

@@ -16,7 +16,7 @@ Orders come to the order agent (``orders@<domain>``, lineagents.orders) over XMP
 
     manager = Manager("http://localhost:8081", domain="localhost", executor="opcua")
     await manager.start()                    # watches until stopped
-    vials = await manager.place("Vial2mLAAS", 3)
+    vials = await manager.place("Vial2mL", 3)
     await vials[0].finished.wait(); vials[0].history
 """
 from __future__ import annotations

@@ -98,7 +98,7 @@ def is_type(shell: dict) -> bool:
 
 
 def is_module_type(asset_type: str) -> bool:
-    """Resource/Module, or a class below it (a station type, e.g. Resource/Module/FillingStation)."""
+    """Resource/Module, or a class below it (a station type, e.g. Resource/Module/FillingModule)."""
     return re.search(r"/Resource/Module(/|$)", asset_type) is not None
 
 

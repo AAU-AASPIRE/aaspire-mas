@@ -13,7 +13,7 @@ The messages are the I4.0 language's (lineagents.i40) under a protocol of the la
 | ``informConfirm`` / ``failure`` | each product agent → orderer | Product: its steps, who did each, the results / where it stopped |
 
 All in the conversation the order opened. Over HTTP the same (``--http`` on the manager): ``POST
-/orders`` with ``{"product": "Vial2mLAAS", "quantity": 3}`` answers the product agents; ``GET
+/orders`` with ``{"product": "Vial2mL", "quantity": 3}`` answers the product agents; ``GET
 /orders`` each product agent's steps so far.
 """
 from __future__ import annotations

@@ -24,10 +24,10 @@ from lineagents.xmpp import run                                                 
 
 def test_a_skill_runs_through_the_aas_and_the_dmp(stack, request, tmp_path):      # noqa: F811
     with filling(request, tmp_path, UA_PORT) as (spec, ua):
-        env = published(spec, UA_PORT)["FillingModuleAAS"]
+        env = published(spec, UA_PORT)["FillingModule"]
         installed(env)
         executor = DmpExecutor(env, REPOSITORY, timeout=90)
-        offer = Offer("FillingModuleAAS", "Filling", "Filling", True, {"Volume": 1.5})
+        offer = Offer("FillingModule", "Filling", "Filling", True, {"Volume": 1.5})
         result = run(executor.run(offer, f"agent-{uuid.uuid4()}"))
         assert result.skill == "Filling"
         assert result.results.get("Weight") == pytest.approx(2.0)                # the simulated scale

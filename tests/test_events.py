@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT / "AAS-MAS"))
 from lineagents.aas import AasServer                                         # noqa: E402
 
 AAS = os.environ.get("AAS_SERVER", "http://localhost:8081")
-NAME = "FillingModuleEventProbeAAS"
+NAME = "FillingModuleEventProbe"
 
 
 def b64(identifier: str) -> str:
@@ -54,10 +54,10 @@ def reachable(port: int) -> bool:
 def copy_of_filling() -> dict:
     """The filling module's AAS from the server, every id made its own."""
     server = AasServer(AAS)
-    shell = next(s for s in server.shells() if s["idShort"] == "FillingModuleAAS")
+    shell = next(s for s in server.shells() if s["idShort"] == "FillingModule")
     env = copy.deepcopy(server.environment(shell))
     old = env["assetAdministrationShells"][0]["id"]
-    text = json.dumps(env).replace(old, old + "EventProbe").replace('"FillingModuleAAS"', f'"{NAME}"')
+    text = json.dumps(env).replace(old, old + "EventProbe").replace('"FillingModule"', f'"{NAME}"')
     return json.loads(text)
 
 
