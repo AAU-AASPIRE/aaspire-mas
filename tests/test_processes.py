@@ -60,7 +60,7 @@ def manager(tmp_path):
 ORDER = """
 import asyncio, json, sys
 sys.path.insert(0, sys.argv[1])
-from lineagents.aas import AasServer
+from lineagents.aas import AasServer, is_module_type
 from lineagents.manager import password
 from lineagents.product import ProductAgent
 from lineagents.xmpp import run
@@ -68,7 +68,7 @@ from lineagents.xmpp import run
 aas, port = sys.argv[2], int(sys.argv[3])
 server = AasServer(aas)
 shells = server.shells()
-modules = [s["idShort"] for s in shells if (s.get("assetInformation", {}).get("assetType") or "").endswith("Resource/Module")]
+modules = [s["idShort"] for s in shells if is_module_type(s.get("assetInformation", {}).get("assetType") or "")]
 product = server.environment(next(s for s in shells if s["idShort"] == "Vial2mLAAS"))
 
 async def order():

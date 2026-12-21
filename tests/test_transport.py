@@ -111,5 +111,5 @@ def test_three_vials_at_once_go_on_three_shuttles(line):
     assert all(a.done for a in made), [[(d.step, d.outcome, d.detail) for d in a.history] for a in made]
     carriers = [{d.resource for d in a.history if d.step in (RECEIVE, TRANSPORT, RELEASE)} for a in made]
     assert all(len(c) == 1 for c in carriers) and len(set.union(*carriers)) == 3
-    assert executors["FillingModuleAAS"].ran == [("Dispensing", {"Volume": 2.0})] * 3
+    assert executors["FillingModuleAAS"].ran == [("Filling", {"Volume": 2.0})] * 3
     assert holding == {name: set() for name in holding}

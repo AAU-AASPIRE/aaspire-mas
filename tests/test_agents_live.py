@@ -1,5 +1,5 @@
 """The agents with a module that runs: the filling module on FORTE with its simulator (pc target), its
-resource agent running Dispensing over OPC UA (modlink) for a vial order, and creating BottomUpFilling
+resource agent running Filling over OPC UA (modlink) for a vial order, and creating BottomUpFilling
 online in the running program for a syringe filled bottom-up before it runs it; the other modules'
 agents simulate their skills.
 

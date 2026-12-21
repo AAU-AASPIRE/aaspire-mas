@@ -29,7 +29,7 @@ import os
 from pathlib import Path
 import secrets
 
-from .aas import SYSTEM_TYPE, AasServer, is_module, is_type, station
+from .aas import SYSTEM_TYPE, AasServer, is_module, is_module_type, is_type, station
 from .execute import DmpExecutor, OpcUaExecutor, SimulatedExecutor, simulated_reconfigure
 from .orders import OrderAgent
 from .product import ProductAgent
@@ -188,7 +188,7 @@ class Manager:
             kind = shell.get("assetInformation", {}).get("assetType") or ""
             if kind.endswith(SYSTEM_TYPE):
                 placed.append(await asyncio.to_thread(self.server.environment, shell))
-            if not kind.endswith("Resource/Module"):
+            if not is_module_type(kind):
                 continue
             present.add(shell["id"])
             env = await asyncio.to_thread(self.server.environment, shell)

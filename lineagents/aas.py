@@ -30,6 +30,7 @@ whoever built it, with the helpers of the plan check (``modreg.plancheck``) and 
   realizes whose Posts are about custody only (Receiving, Releasing) the agent carries out itself.
 """
 from __future__ import annotations
+import re
 
 from dataclasses import dataclass, field
 import base64
@@ -96,10 +97,15 @@ def is_type(shell: dict) -> bool:
     return shell.get("assetInformation", {}).get("assetKind") == "Type"
 
 
+def is_module_type(asset_type: str) -> bool:
+    """Resource/Module, or a class below it (a station type, e.g. Resource/Module/FillingStation)."""
+    return re.search(r"/Resource/Module(/|$)", asset_type) is not None
+
+
 def is_module(env: dict) -> bool:
     """A module's AAS (not a component's, the line's, a product's, nor the Module type's)."""
     shell = shell_of(env)
-    return not is_type(shell) and (shell.get("assetInformation", {}).get("assetType") or "").endswith(MODULE_TYPE)
+    return not is_type(shell) and is_module_type(shell.get("assetInformation", {}).get("assetType") or "")
 
 
 def submodel(env: dict, id_short: str) -> dict | None:

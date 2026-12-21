@@ -58,12 +58,12 @@ def test_each_step_of_the_vial_goes_to_the_module_that_offers_it(line):
     modules, products = line
     history, executors, _ = run(run_order(modules, products["Vial2mLAAS"]))
     assert [(d.step, d.resource, d.skill, d.outcome) for d in history] == [
-        ("Filling", "FillingModuleAAS", "Dispensing", "done"),
+        ("Filling", "FillingModuleAAS", "Filling", "done"),
         ("Stoppering", "StopperingModuleAAS", "Stoppering", "done"),
         ("Capping", "CappingModuleAAS", "Capping", "done"),
         ("Inspection", "InspectionModuleAAS", "Inspection", "done")]
     assert all(d.proposals == 1 and d.refusals == 3 for d in history)
-    assert executors["FillingModuleAAS"].ran == [("Dispensing", {"Volume": 2.0})]   # the vial's 2.0 mL
+    assert executors["FillingModuleAAS"].ran == [("Filling", {"Volume": 2.0})]   # the vial's 2.0 mL
 
 
 def test_a_step_that_fails_everywhere_ends_the_order(line):
@@ -84,7 +84,7 @@ def second_filling_module(env: dict) -> dict:
 def test_a_step_that_fails_is_carried_out_by_another_module(line):
     modules, products = line
     modules = {**modules, "FillingModule2AAS": second_filling_module(modules["FillingModuleAAS"])}
-    history, executors, _ = run(run_order(modules, products["Vial2mLAAS"], fail=("Dispensing",),
+    history, executors, _ = run(run_order(modules, products["Vial2mLAAS"], fail=("Filling",),
                                           failing=("FillingModuleAAS",)))
     filling = [(d.resource, d.outcome, d.proposals) for d in history if d.step == "Filling"]
     assert filling in ([("FillingModuleAAS", "failed", 2), ("FillingModule2AAS", "done", 1)],
@@ -114,7 +114,7 @@ def bottom_up(product: dict) -> dict:
 def test_a_syringe_filled_bottom_up_gets_the_skill_created_first():
     """The syringe asks for BottomUpFilling; only the filling module offers it, after a reconfiguration
     (the skill is described, not built); its agent creates the skill (simulated here) and runs it.
-    A vial asks for Filling: Dispensing, built, before BottomUpFilling."""
+    A vial asks for Filling: Filling, built, before BottomUpFilling."""
     resources, products = example_line.build()
     modules = {k: v for k, v in resources.items() if is_module(v)}
     modules["FillingModuleAAS"] = with_bottom_up_filling(resources)
@@ -129,7 +129,7 @@ def test_a_syringe_filled_bottom_up_gets_the_skill_created_first():
     assert any(line.startswith("reconfigured for BottomUpFilling: built BottomUpFilling") for line in filling.log)
 
     history, executors, _ = run(run_order(modules, products["Vial2mLAAS"], reconfigurer=simulated_reconfigure))
-    assert history[0].skill == "Dispensing" and not history[0].reconfigured
+    assert history[0].skill == "Filling" and not history[0].reconfigured
 
 
 def test_without_a_way_to_reconfigure_the_step_fails():

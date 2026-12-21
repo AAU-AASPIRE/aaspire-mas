@@ -104,7 +104,7 @@ def test_an_order_of_three_vials_gets_a_product_agent_for_each():
     assert {m.sender for m in reports} == {str(a.jid) for a in started}
     assert all(m.conversation == confirm[0].conversation for m in reports)      # the order's conversation
     assert all([d.outcome for d in a.history] == ["done"] * 4 for a in started)
-    assert executors["FillingModuleAAS"].ran == [("Dispensing", {"Volume": 2.0})] * 3
+    assert executors["FillingModuleAAS"].ran == [("Filling", {"Volume": 2.0})] * 3
     assert all(e.most == 1 for e in executors.values())                       # one step at a time on a module
     # The three shared the line: the vials overlapped (one filled while another was stoppered).
     assert any(d.outcome == "done" and d.seconds > 0.3 for a in started for d in a.history)
