@@ -50,6 +50,7 @@ from aaspire_mas.trace import JsonLinesTracer
 from .manager import Manager, seconds
 
 LISTEN = "tcp/0.0.0.0:7447"
+SIMULATED_SHUTTLES = 3                    # planar's simulated table, unless --shuttles says
 
 
 def transport(args):
@@ -84,12 +85,15 @@ def stop_on_terminate() -> None:
 
 def table_driver(args):
     """With ``--driver pmc``: Planar Motor's PMC, connected (the route layout checked against its table, or chosen by
-    it with ``--table auto``); once ``--shuttles`` of them are on the table and ``--hands-off`` seconds have passed
-    (an operator putting them on takes their hands away), the first of them turned to face the first station and
-    brought to the Infeed's dock and queue, as a live planned run starts; else None (planar's simulated table)."""
+    it with ``--table auto``); once its shuttles are on the table (every one it has, or ``--shuttles``) and
+    ``--hands-off`` seconds have passed (an operator putting them on takes their hands away), they are turned to face
+    the first station and brought to the Infeed's dock and queue, as a live planned run starts, and the table as the
+    PMC has it described on the AAS server (``describe_table``); else None (planar's simulated table)."""
     if not args.table or args.driver != "pmc":
         if args.table == "auto":
             args.table = "lab"
+        if args.shuttles is None:
+            args.shuttles = SIMULATED_SHUTTLES
         return None
     from aaspire_mas.baby.planar_port import RouteGraph  # noqa: F401  (finds planar-controller)
     from aaspire_mas.baby.planned_line import arrange, routes, routes_for, wait_for_shuttles
@@ -103,11 +107,22 @@ def table_driver(args):
         driver.close()
         raise SystemExit(f"the route layout {args.table} is not for the table the PMC has; the one for it: {routes_for(found)}")
     try:
-        arrange(driver, routes(args.table), wait_for_shuttles(driver, args.shuttles, args.hands_off,
-                                                              say=lambda text: print(text, flush=True)))
+        ids = wait_for_shuttles(driver, args.shuttles, args.hands_off, say=lambda text: print(text, flush=True))
+        arrange(driver, routes(args.table), ids)
     except BaseException:
         driver.close()
         raise
+    args.shuttles = len(ids)
+    try:
+        from modreg.service import AasServer
+        from .table import describe_table
+        done = describe_table(AasServer(args.aas, timeout=30), found.cols, found.rows, found.holes, ids,
+                              found.flyway_size * 1000)
+        print(f"the table on the AAS server: {found.cols} x {found.rows} flyways, shuttles {', '.join(map(str, ids))} "
+              f"({sum(d.startswith(('PUT', 'POST')) for d in done)} written, "
+              f"{sum(d.startswith('DELETE') for d in done)} deleted)", flush=True)
+    except Exception as e:                    # the run goes on with the AASs the server has
+        print(f"the table not described on the AAS server: {e}", flush=True)
     return driver
 
 
@@ -198,8 +213,8 @@ def main(argv=None) -> int:
     parser.add_argument("--driver", choices=("sim", "pmc"), default="sim",
                         help="with --table: planar's simulated table, or Planar Motor's PMC (--pmc-ip)")
     parser.add_argument("--pmc-ip", default="127.0.0.1", help="the PMC's address (--driver pmc)")
-    parser.add_argument("--shuttles", type=int, default=3, help="with --table: the shuttles (simulated; on the PMC, "
-                                                                 "its first ones, brought to the Infeed at the start)")
+    parser.add_argument("--shuttles", type=int, help="with --table: the shuttles (simulated: 3 by default; on the PMC, "
+                                                      "every one it has by default, brought to the Infeed at the start)")
     parser.add_argument("--hands-off", type=float, default=5.0,
                         help="with --driver pmc: s from the last shuttle detected (or one back in service) to its "
                              "first move, the operator's hands off the table")

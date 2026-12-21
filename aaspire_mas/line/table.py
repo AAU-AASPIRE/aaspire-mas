@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import math
+import re
 
 from aaspire_mas.protocols.planning import CLOSED, FILLED_OPEN, OPEN
 from aaspire_mas.protocols.travel import MANHATTAN, TravelModel
@@ -74,6 +75,44 @@ def motion(env: dict | None) -> dict:
         except (TypeError, ValueError):
             found[entry["idShort"]] = str(value)
     return found
+
+
+TABLE_AAS = "PlanarTableAAS"
+SHUTTLE_AAS = re.compile(r"PlanarShuttle(\d+)AAS")
+
+
+def describe_table(server, columns: int, rows: int, holes, shuttles, flyway: float = 240.0) -> list[str]:
+    """The table as its PMC has it, on the AAS server (a modreg ``AasServer``) as soon as the agents have connected
+    (the user, 21 Dec: the UI and the agents know from the AAS how many shuttles there are, so how many units can be
+    under way): the table's AAS (its flyways, columns by rows without the holes; its shuttles) and a
+    ``PlanarShuttle<N>AAS`` for each shuttle, as modreg describes the planar controller's (``planar.describe_all``);
+    the AAS of a shuttle it no longer has deleted. How the shuttles move stays as the table's AAS said it (``motion``).
+    What was done, as ``AasServer`` says it."""
+    from modreg import model
+    from modreg.planar import Table, describe_all
+    from .aas import AasServer as Reader                 # noqa: F401  (the same server, read as the agents read it)
+    shells = server.listing("shells")
+    table = next((s for s in shells if s.get("idShort") == TABLE_AAS), None)
+    moves = motion(environment(server, table) if table else None)
+    described = Table(columns=columns, rows=rows, shuttles=tuple(sorted(shuttles)), holes=frozenset(holes),
+                      flyway=flyway, speed=moves["Speed"], accel=moves["Acceleration"], turn_speed=moves["TurnSpeed"],
+                      turn_accel=moves["TurnAcceleration"], slack=moves["TravelSlack"], overhead=moves["TravelOverhead"],
+                      **({"travel_time": moves["TravelTime"]} if isinstance(moves.get("TravelTime"), str) else {}))
+    done = []
+    for profile in describe_all(described):
+        done += server.publish(model.build(profile))
+    for shell in shells:
+        found = SHUTTLE_AAS.fullmatch(shell.get("idShort", ""))
+        if found and int(found.group(1)) not in described.shuttles:
+            done += server.remove(environment(server, shell))
+    return done
+
+
+def environment(server, shell: dict) -> dict:
+    """A shell with its submodels, as an environment (what ``motion`` reads and ``AasServer.remove`` deletes)."""
+    from modreg.service import b64
+    submodels = [server.get(f"submodels/{b64(ref['keys'][0]['value'])}") for ref in shell.get("submodels") or []]
+    return {"assetAdministrationShells": [shell], "submodels": [s for s in submodels if s]}
 
 
 def port_options(found: dict) -> dict:

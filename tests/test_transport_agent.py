@@ -557,6 +557,33 @@ def test_nothing_moves_until_every_shuttle_is_on_the_table_and_the_operator_s_ha
     assert sum("hands off" in s for s in said) == 2     # once at 3 s, again at 4.5 s
 
 
+def test_with_no_count_every_shuttle_on_the_table_is_taken_and_one_too_many_is_refused():
+    """The user, 21 Dec: how many shuttles there are is the table's to say. With no count, every shuttle at rest
+    on it, the same ones through the hands-off time (one put on meanwhile starts the wait again); with a count,
+    one more on the table than it is refused, since a shuttle left standing blocks the PMC's routing."""
+    from types import SimpleNamespace
+    from aaspire_mas.baby.planned_line import wait_for_shuttles
+    now = [0.0]
+    on = {1: "idle", 2: "idle"}
+
+    class Pmc:
+        def read(self):
+            if now[0] >= 2.0:
+                on[3] = "idle"                              # a third put on during the hands-off time
+            return {i: SimpleNamespace(state=s) for i, s in on.items()}
+
+    def sleep(s):
+        now[0] += s
+
+    said = []
+    assert wait_for_shuttles(Pmc(), None, hands_off=5.0, every=0.5, say=said.append, clock=lambda: now[0],
+                             sleep=sleep) == [1, 2, 3]
+    assert now[0] == 7.0 and said == ["2 shuttles on the table: hands off, the first move in 5 s",
+                                      "3 shuttles on the table: hands off, the first move in 5 s"]
+    with pytest.raises(SystemExit, match="3 shuttles on the table, the run takes 2"):
+        wait_for_shuttles(Pmc(), 2, hands_off=5.0, say=said.append, clock=lambda: now[0], sleep=sleep)
+
+
 def test_a_leg_whose_booking_its_unit_gives_back_is_stopped_where_its_shuttle_is():
     """The user, 3 Dec: a unit whose shuttle waits for the station it booked (Filling2 then, taken) while another
     that can do the step is free chooses again. It gives its leg's booking back: the transport agent stops

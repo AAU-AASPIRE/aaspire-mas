@@ -247,6 +247,54 @@ def test_the_manager_puts_the_modules_on_the_table_without_an_agent_per_shuttle_
     assert all(u.planner.travel.times and u.travel_until > 0 for u in units)
 
 
+def test_the_table_as_its_pmc_has_it_is_described_on_the_aas_server():
+    """The user, 21 Dec: the table's configuration and its shuttles from the controller into the AAS as soon as the
+    agents connect, so the UI and the agents know how many there are. The server had the lab table with six
+    shuttles and a TravelSlack of its own; the PMC has 3 x 4 flyways and three shuttles: the table's AAS says so,
+    the three shuttles have their AASs, the other three's are deleted, and how the shuttles move stays as it was."""
+    from modreg import model
+    from modreg.planar import Table, describe_all
+    from modreg.plancheck import at, children
+    from modreg.service import b64
+    from aaspire_mas.line.aas import submodel
+    from aaspire_mas.line.table import describe_table, motion
+
+    before = [model.build(p) for p in describe_all(Table(columns=4, rows=3, shuttles=(1, 2, 3, 4, 5, 6), slack=1.5))]
+
+    class Server:
+        def __init__(self, envs):
+            self.shells = {e["assetAdministrationShells"][0]["id"]: e["assetAdministrationShells"][0] for e in envs}
+            self.submodels = {sm["id"]: sm for e in envs for sm in e["submodels"]}
+
+        def listing(self, kind):
+            return list(self.shells.values())
+
+        def get(self, path):
+            return next((sm for i, sm in self.submodels.items() if path == f"submodels/{b64(i)}"), None)
+
+        def publish(self, env):
+            self.submodels.update({sm["id"]: sm for sm in env["submodels"]})
+            self.shells.update({s["id"]: s for s in env["assetAdministrationShells"]})
+            return [f"PUT shells {s['id']}" for s in env["assetAdministrationShells"]]
+
+        def remove(self, env):
+            for s in env["assetAdministrationShells"]:
+                del self.shells[s["id"]]
+            return [f"DELETE shells {s['id']}" for s in env["assetAdministrationShells"]]
+
+    server = Server(before)
+    done = describe_table(server, 3, 4, (), [3, 1, 2])
+    names = sorted(s["idShort"] for s in server.shells.values())
+    assert names == ["PlanarShuttle1AAS", "PlanarShuttle2AAS", "PlanarShuttle3AAS", "PlanarTableAAS"], names
+    assert sum(d.startswith("DELETE") for d in done) == 3
+    table = next(s for s in server.shells.values() if s["idShort"] == "PlanarTableAAS")
+    env = {"assetAdministrationShells": [table],
+           "submodels": [server.submodels[r["keys"][0]["value"]] for r in table["submodels"]]}
+    entries = {e["idShort"]: (at(e, "Value") or {}).get("value") for e in children(submodel(env, "Parameters"))}
+    assert (entries["Columns"], entries["Rows"]) == ("3", "4")
+    assert motion(env)["TravelSlack"] == 1.5
+
+
 def test_the_table_quotes_its_travel_by_the_formula_in_its_aas_when_asked():
     """The user, 18 Dec: the travel times are the transport agent's quotes, asked over the agents' transport, made
     by the formula in the table's AAS (TravelTime over the route graph's time, Route), as the stations quote their

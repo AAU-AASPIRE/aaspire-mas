@@ -136,32 +136,37 @@ def start_heading(spec: dict) -> float | None:
 HANDS_OFF_S = 5.0                     # s between the last shuttle detected and the first move (the user, 18 Dec)
 
 
-def wait_for_shuttles(driver, count: int, hands_off: float = HANDS_OFF_S, every: float = 0.5, say=print,
-                      clock=None, sleep=None) -> list[int]:
-    """Before anything moves: until ``count`` shuttles are on the table, levitated and at rest (``idle``), and
-    then ``hands_off`` seconds more with all of them still there, so that an operator who has just put them
-    on can take their hands away (the user, 18 Dec). A shuttle lifted off meanwhile starts the wait again.
-    Said as it goes (``say``); the first ``count`` of them by id."""
+def wait_for_shuttles(driver, count: int | None = None, hands_off: float = HANDS_OFF_S, every: float = 0.5,
+                      say=print, clock=None, sleep=None) -> list[int]:
+    """Before anything moves: until the shuttles are on the table, levitated and at rest (``idle``), and then
+    ``hands_off`` seconds more with the same ones still there, so that an operator who has just put them on can
+    take their hands away (the user, 18 Dec). A shuttle lifted off or put on meanwhile starts the wait again.
+    ``count``: that many; None: every one the PMC has (the user, 21 Dec: the table says how many, not the
+    command line), at least one. Said as it goes (``say``); their ids. More on the table than ``count`` is
+    refused: one left standing is in the way of every route, and the PMC's routing finds none past it."""
     import time
     clock, sleep = clock or time.monotonic, sleep or time.sleep
-    since, last = None, None
+    since, last, held = None, None, None
     while True:
         r = driver.read()
         ready = sorted(i for i, x in r.items() if x.state == "idle")
-        if len(ready) < count:
+        if count is not None and len(r) > count:
+            raise SystemExit(f"{len(r)} shuttles on the table, the run takes {count}: take the others off, "
+                             f"or leave the count out to take every one")
+        others = ", ".join(f"{i} {x.state}" for i, x in sorted(r.items()) if x.state != "idle")
+        if not ready or (count is not None and len(ready) < count) or (count is None and others):
             since = None
-            others = ", ".join(f"{i} {x.state}" for i, x in sorted(r.items()) if x.state != "idle")
             seen = (len(ready), others)
             if seen != last:
-                say(f"waiting for the shuttles: {len(ready)} of {count} on the table"
-                    f"{f' (not ready: {others})' if others else ''}")
+                say(f"waiting for the shuttles: {len(ready)}{f' of {count}' if count is not None else ''} on the "
+                    f"table{f' (not ready: {others})' if others else ''}")
                 last = seen
-        elif since is None:
-            since = clock()
+        elif since is None or ready != held:
+            since, held = clock(), ready
             say(f"{len(ready)} shuttles on the table: hands off, the first move in {hands_off:g} s")
             last = None
         if since is not None and clock() - since >= hands_off:
-            return ready[:count]
+            return ready
         sleep(every)
 
 
