@@ -149,14 +149,14 @@ AT = {"LoadingModuleAAS": "Infeed", "FillingModuleAAS": "Filling", "StopperingMo
       "CappingModuleAAS": "Capping", "InspectionModuleAAS": "Inspection", "UnloadingModuleAAS": "Outfeed"}
 
 
-def on_the_table(line, results: dict, units: int = 3, shuttles: int = 3):
+def on_the_table(line, results: dict, units: int = 3, shuttles: int = 3, table: str = "lab"):
     pytest.importorskip("aaspire_mas.baby.planar_port", reason="planar-controller is not beside aaspire-mas",
                         exc_type=ImportError)
     from aaspire_mas.line.table import docks, route, settings, stations_by_pose, transport_agent
     modules, _ = line
     async def main():
         async with Runtime(tracer=MemoryTracer()) as runtime:
-            at = docks(route("lab"))
+            at = docks(route(table))
             agents = []
             for name, env in modules.items():
                 agent = ResourceAgent(name.lower(), env, lambda env: SimulatedExecutor(1.0, results=results))
@@ -164,10 +164,10 @@ def on_the_table(line, results: dict, units: int = 3, shuttles: int = 3):
                 agents.append(agent)
             for agent in agents:
                 await agent.start()
-            stations = stations_by_pose(route("lab"), {a.address: a.station for a in agents})
-            transport = transport_agent("transport", "lab", stations, shuttles=shuttles)
+            stations = stations_by_pose(route(table), {a.address: a.station for a in agents})
+            transport = transport_agent("transport", table, stations, shuttles=shuttles)
             await transport.start()
-            given = settings("lab", "transport")
+            given = settings(table, "transport")
             vials = [RecipeProduct(f"vial-{n}", [], replace(given, answer_seconds=1.0, again_seconds=0.5),
                                    graph=WalkGraph(GraphWalk(read(PROCESS, VIAL)))) for n in range(1, units + 1)]
             for vial in vials:
@@ -189,6 +189,20 @@ def test_the_aas_lines_vials_ride_the_table_s_shuttles_from_station_to_station(l
         assert vial.shuttle in transport.port.shuttles
     assert transport.port.driver.collisions == []
     assert len({v.shuttle for v in vials}) == 3                                           # each on a shuttle
+
+
+def test_on_the_lab_s_layout_of_today_six_vials_take_turns_on_three_shuttles_and_no_queue_blocks(line):
+    """The user, 21 Dec: the docks where the modules' points are (planar-controller lab-places.json, deploy
+    places.yaml of 15 Dec) and queues that block no way (lab.json's Infeed queue round the corner did). Six
+    vials, three shuttles: each vial through every station, the shuttles round again, none in another's way."""
+    from aaspire_mas.baby.planned_line import _routes_dir
+    if not (_routes_dir() / "lab-places.json").exists():
+        pytest.skip("planar-controller has no lab-places.json")
+    vials, transport, _, _ = on_the_table(line, GOOD, units=6, shuttles=3, table="lab-places")
+    for vial in vials:
+        assert vial.complete, [(d.step, d.outcome, d.detail) for d in vial.history]
+        assert [d.step for d in vial.history] == STEPS
+    assert transport.port.driver.collisions == []
 
 
 class Server:
