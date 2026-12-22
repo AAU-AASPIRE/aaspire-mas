@@ -138,6 +138,8 @@ class SimulatedExecutor(Executor):
         if self.module.state != MODULE_EXECUTE:
             raise Failed(f"the module is not in Execute ({self.module.state})")
         await clock.current().sleep(self.seconds)
+        if self.module.state != MODULE_EXECUTE:              # aborted or unplugged meanwhile, as over OPC UA
+            raise Failed(f"the module left Execute during {offer.skill} ({self.module.state})")
         self.ran.append((offer.skill, dict(offer.arguments)))
         if offer.skill in self.fail:
             raise Failed(f"{offer.skill} failed (simulated)")
