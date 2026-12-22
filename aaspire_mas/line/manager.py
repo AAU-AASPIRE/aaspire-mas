@@ -17,6 +17,11 @@ agent, with its stock and timings: told at once, busy or not (``Moduled.connecti
 it is back, where its AAS then places it. An agent whose module was not ready yet is taken in once its supervisor
 has it running.
 
+With the table ``auto`` the route layout is the manager's: made from where the AASs place the modules, and made again
+when a module stands where the table has no dock (moved, or new). The transport agent takes the new one while the line
+runs (``TransportAgent.lay_out``); until then that module stands at no station. A module unplugged changes nothing: its
+dock is taken off when the layout is next made.
+
 Orders come to the order agent (``orders``, aaspire_mas.line.orders) as messages, over HTTP with
 ``http`` (a port: ``POST /orders``, ``GET /orders``), or as Order AASs on the AAS server (the web UI's order
 manager: ``OrderInformation`` of schema ``production-order/1.0``) once released (its ``Status`` ``Released``):
@@ -83,15 +88,21 @@ class Manager:
                  mqtt: str | None = None, http: int | None = None, runtime: Runtime | None = None,
                  supervisor: Supervisor | None = None, stocks: dict[str, dict[str, Stock]] | None = None,
                  table: str | None = None, shuttles: int = 3, driver=None, at: dict[str, str] | None = None,
-                 threaded: bool = False, hands_off: float = 0.0):
+                 threaded: bool = False, hands_off: float = 0.0, layout: dict | None = None):
         """``stocks``: what each module's skills use up or fill, by its AAS's idShort (``--stock``). ``table``: the
         planar table's route layout (planar-controller's): one transport agent carries the units on its shuttles
         (``driver``: the PMC, connected; else planar's simulated table with ``shuttles``), the modules at the
         stations their points are nearest (``at``: by agent, given), and the units plan (``PlannedProduct``); a shuttle back
-        in service takes no leg for ``hands_off`` seconds."""
+        in service takes no leg for ``hands_off`` seconds. ``table`` ``auto``: the layout made from the AASs (``layout``:
+        one made already, which the shuttles were brought to)."""
         self.server, self.runtime, self.supervisor = AasServer(server), runtime, supervisor
         self.table, self.shuttle_count, self.driver, self.at, self.threaded = table, shuttles, driver, dict(at or {}), threaded
         self.hands_off = hands_off
+        self.auto = table == "auto"
+        self.layout = layout                              # with ``auto``: the route layout the table has, or starts with
+        self.placed: dict[str, tuple[str, tuple]] = {}    # with ``auto``: agent -> (its station, its dock), as wanted
+        self.asked: str | None = None                     # with ``auto``: the stations a layout was last made for
+        self.not_good: list[str] = []                     # with ``auto``: what a person is told of the layout
         self.transport = None                             # the table's transport agent
         self.table_id = ""                                # the table's AAS ID, which it speaks as
         self.table_env: dict | None = None                # the table's AAS: how its shuttles move, its travel formula
@@ -285,6 +296,8 @@ class Manager:
             if child is not None and child.agent is not None:
                 self.agents[shell_id] = agent = child.agent
             self.points[agent.address] = station(placed, agent.name)     # where its AAS places its point
+        if self.auto and self.agents and self.table_env is not None:
+            changed += await self._lay_out(placed)
         at = self._docks() if self.table else None
         for agent in self.agents.values():                 # where a shuttle hands it the product
             place = self.points.get(agent.address) if at is None else at.get(agent.address)
@@ -304,19 +317,70 @@ class Manager:
     async def _start_table(self) -> None:
         """The table's transport agent, the modules at their stations."""
         from .table import TRANSPORT, motion, transport_agent
+        if self.auto and self.layout is None:
+            raise ValueError("the table has no route layout: " + ("; ".join(self.not_good) or
+                             "the AAS server has no planar table's AAS, or no module placed on it"))
         stations = self._stations()
         moves = motion(self.table_env)
         def make(previous):
-            agent = transport_agent(TRANSPORT, self.table, stations, driver=self.driver, shuttles=self.shuttle_count,
-                                    previous=previous, threaded=self.threaded, hands_off=self.hands_off, moves=moves)
+            agent = transport_agent(TRANSPORT, self.layout if self.auto else self.table, stations, driver=self.driver,
+                                    shuttles=self.shuttle_count, previous=previous, threaded=self.threaded,
+                                    hands_off=self.hands_off, moves=moves)
             agent.aas_id = self.table_id
+            agent.on_layout = self._on_layout
             return agent
         self.transport = await self.supervisor.supervise(Child(TRANSPORT, make, restart=PERMANENT))
         print(f"agent manager: the table {self.table}: {TRANSPORT} carries for "
               f"{', '.join(f'{a} at {s}' for a, s in sorted(stations.items())) or 'no module'}", flush=True)
 
+    async def _lay_out(self, placed: list[dict]) -> list[str]:
+        """With ``auto``: the route layout made from where the modules stand, when one of them stands where the table has
+        no dock; the first at once, one while the table runs handed to the transport agent. What changed."""
+        from .table import docked, flyways, lay_out, stations_of
+        here = {a.address: a.module for a in self.agents.values() if a.connected is not False}
+        named, docks, assumed = stations_of(placed, here, self.at)
+        self.placed = {agent: (s, docks[s]) for agent, s in named.items()}
+        has = self._has()
+        wanted = json.dumps(docks, sort_keys=True)
+        if wanted == self.asked or (docks and all(docked(has, s, d) for s, d in docks.items())):
+            return []
+        if self.layout is not None and self.transport is None:     # the shuttles were brought to the one given
+            return []                                     # (made anew once they run)
+        self.asked = wanted
+        shuttles = len(self.transport.port.shuttles) if self.transport is not None else self.shuttle_count
+        try:
+            spec, say = await asyncio.to_thread(lay_out, flyways(self.table_env), docks, shuttles, list(has))
+            same = {name: tuple(st["dock"]) for name, st in spec["stations"].items()} == has
+            if self.transport is not None and not same:
+                await self.transport.lay_out(spec)
+        except ValueError as e:
+            self.not_good = [*assumed, f"no route layout: {e}"]
+            return [f"the table: {line}" for line in self.not_good]
+        self.not_good = [*assumed, *say]
+        if self.transport is None:
+            self.layout = spec
+        return [*([] if same else [f"a route layout: {', '.join(spec['stations'])}"]), *(f"the table: {line}" for line in self.not_good)]
+
+    def _has(self) -> dict[str, tuple]:
+        """With ``auto``: the docks of the route layout the table has now."""
+        spec = self.transport.port.graph.spec if self.transport is not None else self.layout
+        return {name: tuple(st["dock"]) for name, st in spec["stations"].items()} if spec else {}
+
+    def _on_layout(self, taken: bool, why: str) -> None:
+        """The transport agent: the table has the new layout, or could not take it (then it is made and asked again)."""
+        if not taken:
+            self.asked = None
+            print(f"agent manager: the table kept its layout: {why}", flush=True)
+        else:
+            self.layout = self.transport.port.graph.spec
+        if self._poke is not None:
+            self._poke.set()
+
     def _stations(self) -> dict[str, str]:
-        from .table import route, stations_by_pose
+        from .table import docked, route, stations_by_pose
+        if self.auto:
+            has = self._has()
+            return {a: s for a, (s, dock) in self.placed.items() if docked(has, s, dock)}
         away = {a.address for a in self.agents.values() if a.connected is False}   # its place is free for another
         return stations_by_pose(route(self.table), {a.address: self.points.get(a.address) for a in self.agents.values()
                                                     if a.address not in away},
@@ -326,8 +390,16 @@ class Manager:
         """On the table, each agent's station is its dock (the poses the transport agent's travel times are between);
         an agent at no station of the table has none, and no unit plans with it."""
         from .table import docks, route
-        poses = docks(route(self.table))
+        if self.auto and self._has() == {}:
+            return {}
+        poses = docks(route(self._table()))
         return {agent: poses[name] for agent, name in self._stations().items()}
+
+    def _table(self) -> str | dict:
+        """The table's route layout: its name, or with ``auto`` the one it has."""
+        if not self.auto:
+            return self.table
+        return self.transport.port.graph.spec if self.transport is not None else self.layout
 
     def _place_on_table(self) -> None:
         """Modules come and move: the transport agent told where each stands now (a station once taken stays the
@@ -346,7 +418,7 @@ class Manager:
         from .planned import PlannedProduct
         from .table import TRANSPORT, settings
         shell = env["assetAdministrationShells"][0]
-        given = settings(self.table, TRANSPORT, product_id=shell["id"])
+        given = settings(self._table(), TRANSPORT, product_id=shell["id"])
 
         def make(n: int, name: str, previous):
             return PlannedProduct(name, env, given, process=process, count=n, report_to=report_to, previous=previous,

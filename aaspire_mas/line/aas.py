@@ -360,6 +360,22 @@ def station(envs: list[dict], module: str) -> tuple[float, float, float] | None:
     return tuple(round(v, 3) + 0.0 for v in (x, y, rz))
 
 
+def coordinate_on_table(envs: list[dict], name: str) -> tuple[float, float] | None:
+    """The coordinate of this name, of the line's AAS (its Infeed, its Outfeed), in the planar table's frame (mm)."""
+    from modreg.frames import coordinates, relative
+    root = next(((shell_of(e)["idShort"], n) for e in envs for n, c in coordinates(e).items()
+                 if f"{MEANS}/TableBase" in meanings(c)), None)
+    for env in envs:
+        kind = shell_of(env).get("assetInformation", {}).get("assetType") or ""
+        if root is not None and kind.endswith(SYSTEM_TYPE) and name in coordinates(env):
+            try:
+                x, y, _ = relative(envs, root, (shell_of(env)["idShort"], name)).position
+            except (KeyError, ValueError, StopIteration):
+                continue
+            return round(x, 3) + 0.0, round(y, 3) + 0.0
+    return None
+
+
 def _ref(value: str) -> dict:
     return {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": value}]}
 

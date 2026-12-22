@@ -23,8 +23,9 @@ The start-up sequence of a process (docs: aaspire-internal docs/mas-startup.md):
 
 **On the planar table** (``--table``; mas-review.md 8, step 1): one transport agent for the table (the PMC with
 ``--driver pmc``, else planar's simulated table) carries the units on its shuttles, which get no resource agent of
-their own, nor does the table (the transport agent speaks as its AAS); each module stands at the station of the
-route layout its point is nearest (``--at`` to say it); the units are planned product agents (quotes, bookings by
+their own, nor does the table (the transport agent speaks as its AAS); with
+``--table auto`` the route layout is made from where the modules' AASs place them, and made again when one moves, else
+each module stands at the station of the named layout its point is nearest (``--at`` to say it); the units are planned product agents (quotes, bookings by
 priority, travel: ``aaspire_mas.line.planned``).
 
 Skills run over the module's OPC UA (``--executor opcua``), through the AAS server and the DMP
@@ -84,14 +85,13 @@ def stop_on_terminate() -> None:
 
 
 def table_driver(args):
-    """With ``--driver pmc``: Planar Motor's PMC, connected (the route layout checked against its table, or chosen by
-    it with ``--table auto``); once its shuttles are on the table (every one it has, or ``--shuttles``) and
+    """With ``--driver pmc``: Planar Motor's PMC, connected (a route layout by name checked against its table); once its shuttles are on the table (every one it has, or ``--shuttles``) and
     ``--hands-off`` seconds have passed (an operator putting them on takes their hands away), they are turned to face
     the first station and brought to the Infeed's dock and queue, as a live planned run starts, and the table as the
-    PMC has it described on the AAS server (``describe_table``); else None (planar's simulated table)."""
+    PMC has it described on the AAS server (``describe_table``). With ``--table auto`` the route layout is made here from
+    where the AASs place the modules (``args.layout``). Else None (planar's simulated table)."""
+    args.layout = None
     if not args.table or args.driver != "pmc":
-        if args.table == "auto":
-            args.table = "lab"
         if args.shuttles is None:
             args.shuttles = SIMULATED_SHUTTLES
         return None
@@ -101,18 +101,31 @@ def table_driver(args):
     from planar.pmc_driver import PmcDriver
     driver = PmcDriver(args.pmc_ip)
     found = driver.connect()
-    if args.table == "auto":
-        args.table = routes_for(found)
-    elif table_of(routes(args.table)) != (found.cols, found.rows, frozenset(found.holes)):
+    if args.table != "auto" and table_of(routes(args.table)) != (found.cols, found.rows, frozenset(found.holes)):
         driver.close()
         raise SystemExit(f"the route layout {args.table} is not for the table the PMC has; the one for it: {routes_for(found)}")
     try:
         ids = wait_for_shuttles(driver, args.shuttles, args.hands_off, say=lambda text: print(text, flush=True))
-        arrange(driver, routes(args.table), ids)
+        args.shuttles = len(ids)
+        _describe(args, found, ids)
+        if args.table == "auto":
+            from .aas import AasServer
+            from .table import from_server
+            try:
+                args.layout, say = from_server(AasServer(args.aas), len(ids), found, dict(a.split("=", 1) for a in args.at))
+            except (ValueError, OSError) as e:
+                raise SystemExit(f"no route layout from the AASs on {args.aas}: {e}") from e
+            for line in say:
+                print(f"the table: {line}", flush=True)
+        arrange(driver, args.layout or routes(args.table), ids)
     except BaseException:
         driver.close()
         raise
-    args.shuttles = len(ids)
+    return driver
+
+
+def _describe(args, found, ids) -> None:
+    """The table as the PMC has it, on the AAS server."""
     try:
         from modreg.service import AasServer
         from .table import describe_table
@@ -123,7 +136,6 @@ def table_driver(args):
               f"{sum(d.startswith('DELETE') for d in done)} deleted)", flush=True)
     except Exception as e:                    # the run goes on with the AASs the server has
         print(f"the table not described on the AAS server: {e}", flush=True)
-    return driver
 
 
 async def main_async(args) -> int:
@@ -149,13 +161,13 @@ async def _main(args, driver) -> int:
                           supervisor=supervisor, stocks=load_stock(args.stock) if args.stock else None,
                           table=args.table, shuttles=args.shuttles, driver=driver,
                           at=dict(a.split("=", 1) for a in args.at), threaded=driver is not None,
-                          hands_off=args.hands_off if driver is not None else 0.0)
+                          hands_off=args.hands_off if driver is not None else 0.0, layout=args.layout)
         await manager.start()                                         # 4. resource agents, the order agent
         streaming = None
         if args.table_mqtt and manager.transport is not None:         # the table for the web UI's live view
             from .table import stream_table
             streaming = asyncio.get_running_loop().create_task(stream_table(
-                manager.transport, args.table, args.table_mqtt, f"aaspire/{args.line}/table"))
+                manager.transport, args.table_mqtt, f"aaspire/{args.line}/table"))
         print(f"agents: {', '.join(sorted(runtime.agents))}; orders to {manager.taker.address if manager.taker else '-'}"
               f"{f' and http://localhost:{args.http}/orders' if args.http else ''}; watching {args.aas}", flush=True)
         try:
@@ -207,9 +219,10 @@ def main(argv=None) -> int:
     parser.add_argument("--policy", help="the line's policy, a JSON file (mode, qualified, validated, approved, ranges)")
     parser.add_argument("--no-line-watch", action="store_true", help="another process's supervisor watches the line")
     parser.add_argument("--stay", action="store_true", help="keep running after the orders")
-    parser.add_argument("--table", help="the planar table's route layout (planar-controller's config/routes; auto: the one "
-                                        "for the PMC's table): one transport agent carries the units on its shuttles, "
-                                        "no agent per shuttle, and the units plan (quotes, bookings, travel)")
+    parser.add_argument("--table", help="the planar table's route layout: auto, made from where the modules' AASs place "
+                                        "them (docks, queue, waiting places; again when one moves), or one by name "
+                                        "(planar-controller's config/routes). One transport agent carries the units "
+                                        "on its shuttles, no agent per shuttle, and the units plan (quotes, bookings, travel)")
     parser.add_argument("--driver", choices=("sim", "pmc"), default="sim",
                         help="with --table: planar's simulated table, or Planar Motor's PMC (--pmc-ip)")
     parser.add_argument("--pmc-ip", default="127.0.0.1", help="the PMC's address (--driver pmc)")

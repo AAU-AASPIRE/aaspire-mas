@@ -50,6 +50,15 @@ line, it takes work after a person's `recover` (`python -m aaspire_mas.governanc
 since a Reset homes its axes. The rules are in `aaspire_mas/protocols/modules.py`, a batch with a module
 unplugged in `tests/test_disconnected.py`.
 
+With `--table auto` the table's route layout (the docks, the Infeed's queue, the waiting places) is made from where
+the modules' AASs place them, and made again while the line runs when a module stands somewhere new: the steps at the
+docks end, the shuttles stop for a moment and go on in the new layout. To see the layout for the modules as they stand
+now, and what is not good about it (reads only):
+
+```powershell
+python -m aaspire_mas.line.table --aas http://localhost:8081 --shuttles 3
+```
+
 A live run is stopped by a file named `stop` in its `--out` folder, never by killing it (the PMC would keep
 its connection open).
 One package, `aaspire_mas`: the runtime, `aaspire_mas.protocols` and the line's agents in `aaspire_mas.line`. Part of [AASPIRE](https://github.com/AAU-AASPIRE/aaspire).

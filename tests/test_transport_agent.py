@@ -720,7 +720,7 @@ def test_the_table_is_streamed_for_the_live_view_as_the_planar_controller_stream
             planned = await start_planned("lab", 3)
             client = Client()
             task = asyncio.get_running_loop().create_task(
-                stream_table(planned.transport, "lab", "mqtt://x", "aaspire/lab/table", client=client))
+                stream_table(planned.transport, "mqtt://x", "aaspire/lab/table", client=client))
             await runtime.clock.sleep(1.0)
             planned.transport.out.add(2)
             await runtime.clock.sleep(1.0)
@@ -728,7 +728,9 @@ def test_the_table_is_streamed_for_the_live_view_as_the_planar_controller_stream
             return client.sent
     sent = run(main(), SimClock())
     (topic, layout, retained), *states = sent
-    assert topic == "aaspire/lab/table/layout" and retained and layout == {"columns": 3, "rows": 4, "flyway": 240.0, "holes": []}
+    assert topic == "aaspire/lab/table/layout" and retained
+    assert {k: layout[k] for k in ("columns", "rows", "flyway", "holes")} == {"columns": 3, "rows": 4, "flyway": 240.0, "holes": []}
+    assert layout["docks"]["Filling"] == [60, 420, 90] and set(layout["queues"]) >= {"Infeed"}   # what the agents add
     first, last = states[0][1], states[-1][1]
     assert first["table"] == {"name": "PlanarTable", "state": "Execute"}
     assert [(s["id"], s["state"]) for s in first["shuttles"]] == [(1, "Idle"), (2, "Idle"), (3, "Idle")]

@@ -3,10 +3,12 @@ agent per unit riding on them (the user, 17 Dec 2026: no resource agent per shut
 transport agent (``aaspire_mas.baby.transport_agent``) and its port on planar-controller's table, here for the
 modules the AAS server holds:
 
-- **Where each module stands** on the table is the station of the route layout (planar-controller
-  ``config/routes/<table>.json``) whose dock is nearest the point its AAS places it at (``station`` in
-  ``aas.py``), within ``TOLERANCE``; a module placed nowhere near a dock is not served by the table. Given
-  names (``stations``) come first.
+- **The route layout** (docks, the Infeed's queue, waiting places) is made from where the modules' AASs place
+  them (``auto``: ``stations_of`` and planar-controller's ``planar.autolayout``), again whenever a module stands
+  somewhere new (``Manager``); or it is one made by hand, by name (planar-controller ``config/routes/<table>.json``).
+- **Where each module stands**, on a layout by name, is the station whose dock is nearest the point its AAS places
+  it at (``station`` in ``aas.py``), within ``TOLERANCE``; a module placed nowhere near a dock is not served by the
+  table. Given names (``stations``) come first.
 - **How the shuttles move** (``motion``): from the table's AAS (its Parameters: Speed, Acceleration, TurnSpeed,
   TurnAcceleration, TravelSlack, TravelOverhead and TravelTime, the formula a leg's time is quoted by, over the
   route graph's time ``Route``; modreg ``planar.py``); the controller's defaults where it says nothing.
@@ -30,10 +32,17 @@ STATES = {"Filling": FILLED_OPEN, "Dispensing": FILLED_OPEN, "Stoppering": CLOSE
 UNLOADING = "Unloading"
 
 
-def route(table: str) -> dict:
-    """The route layout by name (planar-controller's)."""
+def route(table: str | dict) -> dict:
+    """The route layout by name (planar-controller's), or the layout itself."""
     from aaspire_mas.baby.planned_line import routes
-    return routes(table)
+    return table if isinstance(table, dict) else routes(table)
+
+
+def layout(table: str | dict):
+    """The table a route layout is for."""
+    from aaspire_mas.baby import planar_port  # noqa: F401  (finds planar-controller)
+    from planar.planned import layout_of
+    return layout_of(route(table))
 
 
 def docks(spec: dict) -> dict[str, tuple[float, float, float]]:
@@ -54,6 +63,118 @@ def stations_by_pose(spec: dict, placed: dict[str, tuple[float, float, float] | 
         if name is not None and distance <= tolerance and name not in found.values():
             found[agent] = name
     return {a: s for a, s in found.items() if s in at}
+
+
+# The layout from the AASs ------------------------------------------------------------------------------------
+
+AUTO = "auto"                     # the route layout made from where the modules stand
+ENDS = {"Loading": "Infeed", "Unloading": "Outfeed"}     # the stations where units come onto the table and leave it
+
+
+def flyways(env: dict):
+    """The table's flyways (planar's ``Layout``) as its AAS gives them: a coordinate at each one's centre,
+    ``Flyway_<column>_<row>``."""
+    from aaspire_mas.baby import planar_port  # noqa: F401  (finds planar-controller)
+    from modreg.frames import coordinates
+    from planar.layout import Layout
+    there = {(int(m[1]), int(m[2])) for name in coordinates(env) if (m := re.fullmatch(r"Flyway_(\d+)_(\d+)", name))}
+    if not there:
+        raise ValueError("the table's AAS gives no flyways")
+    columns, rows = (1 + max(f[k] for f in there) for k in (0, 1))
+    return Layout(columns, rows, frozenset((c, r) for c in range(columns) for r in range(rows)) - there)
+
+
+def facing(envs: list[dict], module: str) -> float | None:
+    """How a shuttle is turned at a module: facing the side of the table it stands on (west 90, north 0, east -90,
+    south 180), which its base says (X towards the table, deploy's places.yaml). None: any way (a robot's corner,
+    a base that is not square to the table)."""
+    from modreg.frames import coordinates, relative
+    from .aas import MEANS, meanings, shell_of
+    root = next(((shell_of(e)["idShort"], name) for e in envs for name, c in coordinates(e).items()
+                 if f"{MEANS}/TableBase" in meanings(c)), None)
+    try:
+        heading = relative(envs, root, (module, "ModuleBase")).heading + 90.0
+    except (KeyError, ValueError, StopIteration, TypeError):
+        return None
+    turned = (heading + 180.0) % 360.0 - 180.0
+    return next((rz for rz in (0.0, 90.0, 180.0, -90.0) if abs((turned - rz + 180.0) % 360.0 - 180.0) < 1.0), None)
+
+
+def stations_of(envs: list[dict], modules: dict[str, dict], given: dict[str, str] | None = None) -> tuple[dict, dict, list]:
+    """Where the modules stand on the table, by their AASs (``envs``: theirs, the table's, the line's; ``modules``:
+    agent -> its AAS): ({agent: its station's name}, {station: its dock (x, y, rz)}, what was assumed). A station is
+    named as its module (``FillingModuleAAS``: Filling), the one that loads Infeed and the one that unloads Outfeed
+    (``given`` names come first). Where nobody loads or unloads, or that module's point is off the table, the end is where
+    the line's AAS has it (its coordinates Infeed and Outfeed)."""
+    from .aas import coordinate_on_table, shell_of, station
+    from .resource import capability_keys
+    named, docks, assumed = {}, {}, []
+    columns = next((flyways(e) for e in envs if _is_table(e)), None)
+    for agent, env in sorted(modules.items()):
+        name = shell_of(env)["idShort"]
+        point = station(envs, name)
+        end = next((s for what, s in ENDS.items() if any(f"/{what}/" in k for k in capability_keys(env, "x"))), None)
+        at = (given or {}).get(agent) or end or re.sub(r"(Module)?(AAS)?$", "", name) or name
+        if at in docks or at in named.values():          # a second loading module, say: a station of its own
+            at = name
+        if at in ENDS.values():
+            named[agent] = at
+        if point is None:
+            continue
+        if at in ENDS.values() and columns is not None and not columns.on_table(point[0] / 1000, point[1] / 1000):
+            assumed.append(f"{name}'s point ({point[0]:g}, {point[1]:g}) mm is not on the table: {at} is where the line has it")
+            continue
+        named[agent] = at
+        docks[at] = (point[0], point[1], None if at in ENDS.values() else facing(envs, name))
+    for at in ENDS.values():
+        if at not in docks and (point := coordinate_on_table(envs, at)) is not None:
+            docks[at] = (*point, None)
+    return {a: s for a, s in named.items() if s in docks}, docks, assumed
+
+
+def docked(has: dict, name: str, dock: tuple) -> bool:
+    """Whether the docks ``has`` (a route layout's) hold this station where ``dock`` puts it (rz None: any way)."""
+    there = has.get(name)
+    return (there is not None and math.dist(there[:2], dock[:2]) < 1.0
+            and (dock[2] is None or there[2] is None or abs(there[2] - dock[2]) < 1.0))
+
+
+def _is_table(env: dict) -> bool:
+    from modreg.frames import coordinates
+    from .aas import MEANS, meanings
+    return any(f"{MEANS}/TableBase" in meanings(c) for c in coordinates(env).values())
+
+
+def lay_out(table, docks: dict, shuttles: int, first=()) -> tuple[dict, list[str]]:
+    """(The route layout for these stations, what to tell a person): the ``first`` stations keep their place where two
+    are in each other's way, before them the two ends. ValueError if there is none."""
+    from aaspire_mas.baby import planar_port  # noqa: F401  (finds planar-controller)
+    from planar.autolayout import lay_out as laid_out
+    order = sorted(docks, key=lambda s: (s not in ENDS.values(), s not in first, s))
+    found = laid_out(table, {s: docks[s] for s in order}, shuttles, "Laid out from where the modules' AASs place them.")
+    return found.spec, [f"{s} is not served: {why}" for s, why in found.left_out.items()] + found.problems
+
+
+def from_server(server, shuttles: int, columns=None, given: dict[str, str] | None = None) -> tuple[dict, list[str]]:
+    """(The route layout for the modules connected now, what to tell a person), from the AAS server (``AasServer``).
+    ``columns``: the table's flyways where they are known better than from its AAS (the PMC's)."""
+    from .aas import SYSTEM_TYPE, connected, is_module, shell_of
+    from .manager import carries, is_table
+    envs, modules = [], {}
+    for shell in server.shells():
+        kind = shell.get("assetInformation", {}).get("assetType") or ""
+        if not kind.endswith((SYSTEM_TYPE, "Resource/Module")):
+            continue
+        env = server.environment(shell)
+        envs.append(env)
+        if is_module(env) and not carries(env) and not is_table(env) and connected(env) is not False:
+            modules[shell_of(env)["idShort"].lower()] = env
+    columns = columns or next((flyways(e) for e in envs if _is_table(e)), None)
+    if columns is None:
+        raise ValueError("the AAS server has no planar table")
+    _, there, assumed = stations_of(envs, modules, given)
+    spec, say = lay_out(columns, there, shuttles)
+    return spec, assumed + say
 
 
 MOTION = {"Speed": 500.0, "Acceleration": 2000.0, "TurnSpeed": 171.9, "TurnAcceleration": 573.0,
@@ -125,14 +246,13 @@ def port_options(found: dict) -> dict:
             "parameters": number}
 
 
-def transport_agent(name: str, table: str, stations: dict[str, str], driver=None, shuttles: int = 3,
+def transport_agent(name: str, table: str | dict, stations: dict[str, str], driver=None, shuttles: int = 3,
                     period: float = 0.05, threaded: bool = False, previous=None, learned: str | None = None,
                     hands_off: float = 0.0, moves: dict | None = None):
     """The table's transport agent (its port: the coordinated table on ``driver``, planar's simulated one with
     ``shuttles`` in the Infeed's queue by default; ``moves``: how the shuttles move, ``motion`` of the table's
     AAS)."""
     from aaspire_mas.baby.planar_port import CoordinatedTablePort
-    from aaspire_mas.baby.planned_line import layout
     from aaspire_mas.baby.transport_agent import TransportAgent
     from aaspire_mas.protocols.travel import TravelLearning
     spec = route(table)
@@ -150,7 +270,7 @@ def transport_agent(name: str, table: str, stations: dict[str, str], driver=None
                           learning=learning, learned=learned, hands_off=hands_off)
 
 
-def settings(table: str, transport: str, product_id: str = "", base=None):
+def settings(table: str | dict, transport: str, product_id: str = "", base=None):
     """The units' settings on the table (see the module's description)."""
     from aaspire_mas.baby.product import Settings
     at = docks(route(table))
@@ -176,30 +296,34 @@ def table_message(transport, readings: dict, name: str = "PlanarTable") -> dict:
     return {"table": {"name": name, "state": transport.table_state}, "shuttles": shuttles}
 
 
-def layout_message(table: str) -> dict:
-    """The route layout's table as planar-controller publishes the PMC's (``<topic>/layout``)."""
-    from aaspire_mas.baby.planar_port import RouteGraph  # noqa: F401  (finds planar-controller)
-    from aaspire_mas.baby.planned_line import layout
-    found = layout(table)
+def layout_message(table: str | dict) -> dict:
+    """The route layout's table as planar-controller publishes the PMC's (``<topic>/layout``), with where the shuttles
+    dock, queue and wait (mm)."""
+    found, spec = layout(table), route(table)
     return {"columns": found.cols, "rows": found.rows, "flyway": round(found.flyway_size * 1000.0, 3),
-            "holes": sorted([c, r] for c, r in found.holes)}
+            "holes": sorted([c, r] for c, r in found.holes),
+            "docks": {name: st["dock"] for name, st in spec["stations"].items()},
+            "queues": {name: st["queue"] for name, st in spec["stations"].items() if st.get("queue")},
+            "waiting": spec.get("buffers", [])}
 
 
-async def stream_table(transport, table: str, url: str, topic: str, period: float = 0.2, heartbeat: float = 5.0,
+async def stream_table(transport, url: str, topic: str, period: float = 0.2, heartbeat: float = 5.0,
                        client=None) -> None:
     """The table on MQTT (retained, as planar-controller's publisher: ``topic`` and ``<topic>/layout``) while the
     agents drive it themselves (no planar controller runs), until cancelled: when it changed, at most every
-    ``period`` s, at least every ``heartbeat`` s."""
+    ``period`` s, at least every ``heartbeat`` s; its layout once, and when it is laid out anew."""
     import asyncio
     import json
     import time
     if client is None:
         from planar.mqtt_publisher import connect
         client = connect(url, client_id=f"aaspire-mas-{transport.address}")
-    client.publish(f"{topic}/layout", json.dumps(layout_message(table), separators=(",", ":")), qos=1, retain=True)
-    last, sent = None, -math.inf
+    last, sent, laid = None, -math.inf, None
     while True:
         port = transport.port
+        if port.graph is not laid:
+            laid = port.graph
+            client.publish(f"{topic}/layout", json.dumps(layout_message(laid.spec), separators=(",", ":")), qos=1, retain=True)
         readings = await transport._table(port.driver.read)
         found = table_message(transport, readings)
         now = time.monotonic()
@@ -207,3 +331,36 @@ async def stream_table(transport, table: str, url: str, topic: str, period: floa
             last, sent = found, now
             client.publish(topic, json.dumps({"at": time.time(), **found}, separators=(",", ":")), qos=0, retain=True)
         await asyncio.sleep(period)
+
+
+def main(argv=None) -> int:
+    """For a person: the route layout for the modules as they stand now, and whether it is a good one (reads only)."""
+    import argparse
+    import json
+    from aaspire_mas.baby.planar_port import RouteGraph
+    from planar.autolayout import picture
+    from .aas import AasServer
+    parser = argparse.ArgumentParser(prog="python -m aaspire_mas.line.table", description=main.__doc__)
+    parser.add_argument("--aas", required=True, help="the AAS server, e.g. http://localhost:8081")
+    parser.add_argument("--shuttles", type=int, default=3)
+    parser.add_argument("--out", help="write the route layout here (JSON)")
+    args = parser.parse_args(argv)
+    try:
+        spec, say = from_server(AasServer(args.aas), args.shuttles)
+    except ValueError as e:
+        print(f"no layout: {e}")
+        return 1
+    print(picture(RouteGraph(layout(spec), spec)))
+    for name, st in spec["stations"].items():
+        x, y, rz = st["dock"]
+        print(f"{name}: dock ({x:g}, {y:g}) mm, {'any way' if rz is None else f'turned {rz:g}'}")
+    print("\n".join(f"note: {line}" for line in say) or "good: every station can be reached with every other place taken")
+    if args.out:
+        with open(args.out, "w", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps(spec, indent=1) + "\n")
+    return 2 if say else 0
+
+
+if __name__ == "__main__":
+    import sys
+    sys.exit(main())
