@@ -170,6 +170,7 @@ class TransportAgent(Agent):
         if previous is not None:                                      # restarted: as the line had left it
             self.table_state = getattr(previous, "table_state", self.table_state)
             self.unit_mode = getattr(previous, "unit_mode", self.unit_mode)
+        self.on_layout = None                              # told once a new route layout is taken (or not): ``lay_out``
         self.last_station: dict[str, str | None] = {}     # unit -> the station its shuttle left (its leg's start)
         self.was_held: set[str] = set()                    # units held up on their leg under way
         if learning is not None and hasattr(port, "factors"):
@@ -206,6 +207,23 @@ class TransportAgent(Agent):
         for unit, (accept, station, step) in self._resume.items():   # the table carries them on meanwhile
             self.spawn(self._answer_when_there(unit, accept, station, step), f"leg of {unit}")
         self._resume = {}
+
+    async def lay_out(self, spec: dict) -> None:
+        """The stations stand elsewhere now: the table takes this route layout as soon as it can (the port's
+        ``lay_out``); ``on_layout(taken, why)`` then."""
+        await self._table(self.port.lay_out, spec)
+
+    async def _laid_out(self, taken: bool, why: str) -> None:
+        self.trace("table", event="laid out" if taken else "layout refused", detail=why)
+        if taken:
+            moved = {s for s in why.split(", ") if s}
+            if self.learning is not None:                 # learned of the way to where it stood
+                self.learning.samples = {k: v for k, v in self.learning.samples.items() if not moved & set(k)}
+            for unit, (station, _) in list(self.legs.items()):
+                if station != WAIT and station not in self.port.graph.stations:
+                    self._end(unit, error=f"{self.agents.get(station, station)} is no longer on the table")
+        if self.on_layout is not None:
+            self.on_layout(taken, why)
 
     async def _table(self, call, *args):
         """A call on the table: here, or on its thread (one at a time)."""
@@ -564,7 +582,9 @@ class TransportAgent(Agent):
             return                                        # the table busy (a plan): this tick passed over
         for when, shuttle, what, station in await self._table(self.port.tick, self.clock.now()):
             unit = self._owner(shuttle)
-            if what == "arrived":
+            if what in ("laid out", "layout refused"):
+                await self._laid_out(what == "laid out", str(station))
+            elif what == "arrived":
                 self.trace("table", event="docked", shuttle=shuttle, station=station, unit=unit)
                 if station != OUTFEED or unit not in self.unloading:     # (unloaded by it: once it has left)
                     self._end(unit, station)

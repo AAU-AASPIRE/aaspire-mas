@@ -41,6 +41,7 @@ except ImportError as e:                                       # pragma: no cove
 IDLE = (math.inf,)                    # a shuttle carrying no unit: below every unit
 WAIT = "wait"                         # a leg to a waiting place (a buffer), off the stations' way
 HELD_S = 1.0                          # sent to a station with no route there this long: held up (``held_up``)
+LAY_OUT_S = 20.0                      # stopped for a new route layout this long at most
 OUT_AFTER_S = 3.0                     # a shuttle in a fault (not an obstacle stop) this long: out of service
 
 
@@ -269,6 +270,17 @@ class CoordinatedTablePort:
         self.out: set[int] = set()             # shuttles out of service (switched off, a fault not cleared)
         self._faulted: dict[int, float] = {}   # since when a shuttle reads in a fault
         self.blocks: dict[int, list[str]] = {}  # the stations a shuttle out of service blocks (on their dock)
+        self.buffers = self._waiting_places()  # name: (x, y) m
+        self.new: RouteGraph | None = None     # another route layout, taken as soon as the shuttles stand (``lay_out``)
+        self._halted: float | None = None      # since when they are stopped for it
+        self.gone: set[int] = set()            # its product agent said go
+        self.waiting: dict[int, bool] = {}     # at a waiting place, said so (a leg to ``wait``)
+        self._times = None
+        self.table = self                      # what the live window reads (events, replans, log)
+        self._coord_seen = 0                   # the planner's own events passed on so far
+        self.timelines, self.executor = {}, _NoTracks()
+
+    def _waiting_places(self) -> dict[str, tuple[float, float]]:
         g = self.graph
         lay = getattr(g, "routing", g.layout)       # the xbot-sized slots (the graph's cells may be finer)
         fine_of = getattr(g, "_fine_of", lambda c: frozenset([c]))
@@ -278,13 +290,78 @@ class CoordinatedTablePort:
             owned = {c for p in g.places.values() if p.kind != "spot" for c in p.cells}
             unused = getattr(g, "unused_cells", frozenset())
             cells = sorted(c for c in lay.cells if not fine_of(c) & owned and not fine_of(c) & unused)
-        self.buffers = {f"B:{c[0]},{c[1]}": tuple(v * 1.0 for v in lay.center(c)) for c in cells}   # name: (x, y) m
-        self.gone: set[int] = set()            # its product agent said go
-        self.waiting: dict[int, bool] = {}     # at a waiting place, said so (a leg to ``wait``)
-        self._times = None
-        self.table = self                      # what the live window reads (events, replans, log)
-        self._coord_seen = 0                   # the planner's own events passed on so far
-        self.timelines, self.executor = {}, _NoTracks()
+        return {f"B:{c[0]},{c[1]}": tuple(v * 1.0 for v in lay.center(c)) for c in cells}
+
+    # another route layout ------------------------------------------------------------------------------
+
+    def lay_out(self, spec: dict) -> None:
+        """The stations stand elsewhere now (a module moved round the table, a new one): this route layout from as
+        soon as the table can take it. The steps under way go on; once no shuttle is held at a dock that is not there
+        any more, every shuttle stops at the end of its move, one standing where the new layout has no place moves to
+        one, and all go on in the new layout (``laid out``). Not possible within ``LAY_OUT_S``: the table goes on as it
+        was (``layout refused``). LineError if the layout is not one for this table."""
+        if self.paths != "windowed":
+            raise ValueError("another route layout while the table runs: with the windowed planner only")
+        self.new = RouteGraph(self.graph.routing, spec)
+
+    def _lay_out(self, t) -> bool:
+        """The change to the new layout, a step each tick: whether the table stands still for it now."""
+        new = self.new
+        if self._halted is None:
+            for x in self.docked:
+                here, there = self.graph.places.get(self.at.get(x)), new.places.get(self.at.get(x))
+                if here is None or there is None or math.dist((here.x, here.y), (there.x, there.y)) > 0.001:
+                    return False                              # its step first
+            for x in list(self.moving):
+                self._cancel(x)
+            self.coord.halt(t)
+            self._halted = t
+            return True
+        if t - self._halted > LAY_OUT_S:
+            self.new = self._halted = None
+            self.events.append((t, 0, "layout refused", "the shuttles do not come to stand on places of it"))
+            return False
+        if self.moving or not self.coord.still:
+            return True
+        readings, taken = self.driver.read(), set()
+        off = []
+        for x, r in readings.items():
+            place = new.place_at(r.x, r.y)
+            if place is None and r.state != "off":
+                off.append(x)
+            elif place is not None:
+                taken |= new.places[place].cells
+        for x in off:                                         # to the nearest place of both layouts
+            if x in self.out or t < self.retry_at.get(x, 0.0):
+                continue
+            r = readings[x]
+            both = [p for p in self.graph.places.values() if p.kind in ("slot", "lane")
+                    and (n := new.place_at(p.x, p.y)) is not None and new.places[n].kind in ("slot", "lane")
+                    and not new.places[n].cells & taken]
+            if both:
+                to = min(both, key=lambda p: (math.hypot(p.x - r.x, p.y - r.y), p.name))
+                taken |= new.places[new.place_at(to.x, to.y)].cells
+                self._send(x, to.name, None, t)
+        if not off:
+            self._take(new, t)
+            return False
+        return True
+
+    def _take(self, new, t) -> None:
+        """The new layout from now on; what was learned of a station that moved is forgotten."""
+        old, self.new, self._halted = self.graph, None, None
+        self.coord.lay_out(new)
+        where = lambda g, s: (g.places[g.stations[s].dock].x, g.places[g.stations[s].dock].y)       # noqa: E731
+        moved = {s for s in {*old.stations, *new.stations} if s not in old.stations or s not in new.stations
+                 or math.dist(where(old, s), where(new, s)) > 0.001}
+        self.graph, self.buffers = new, self._waiting_places()
+        self.factors = {k: f for k, f in self.factors.items() if not moved & set(k)}
+        self._route_legs = self._times = None
+        self._held_since.clear()
+        for x, r in self.driver.read().items():
+            if x not in self.out:
+                self.at[x] = self._where(r.x, r.y)
+        self.events.append((t, 0, "laid out", ", ".join(sorted(moved))))
 
     # the port ------------------------------------------------------------------------------------------
 
@@ -475,6 +552,10 @@ class CoordinatedTablePort:
             else:
                 self._held_since.pop(x, None)
         self._out_of_service(t)
+        if self.new is not None and self._lay_out(t):  # standing still for a new route layout: nobody sent on
+            for x in list(self.docked):                # (a step that ends meanwhile, ends)
+                self._dwell(x, t)
+            return [((when if when is not None else t) + self.t0, x, what, d) for when, x, what, d in self.events[seen:]]
         for x in sorted(self.shuttles, key=lambda s: (self._due(s), self.priority[s], s)):
             if x in self.moving or x in self.out:
                 continue
@@ -584,6 +665,8 @@ class CoordinatedTablePort:
             self._wait_off(x, t)
             return
         chain = self._chain(station)
+        if not chain:                              # no such station (any more): its unit chooses again
+            return
         dock, here = chain[0], self.at.get(x)
         if here == dock:
             self.docked[x] = (t, tuple(self.legs[x][0]))
@@ -648,7 +731,7 @@ class CoordinatedTablePort:
                      for s in self.shuttles)
         if station == self.end:
             wanted = wanted or any(s != x and not self.legs[s] for s in self.shuttles)
-        if not wanted or not self.buffers:
+        if not wanted or not self.buffers or self.legs[x][0][1] not in self.graph.stations:
             return
         nxt = self.graph.places[self.graph.stations[self.legs[x][0][1]].dock]
         free = [b for b in self.buffers if not self._taken(b, x)]
