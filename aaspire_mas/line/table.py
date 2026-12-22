@@ -120,6 +120,8 @@ def stations_of(envs: list[dict], modules: dict[str, dict], given: dict[str, str
         if at in ENDS.values():
             named[agent] = at
         if point is None:
+            if at not in ENDS.values():
+                assumed.append(f"{name} is not served: its AAS does not place it at the table")
             continue
         if at in ENDS.values() and columns is not None and not columns.on_table(point[0] / 1000, point[1] / 1000):
             assumed.append(f"{name}'s point ({point[0]:g}, {point[1]:g}) mm is not on the table: {at} is where the line has it")

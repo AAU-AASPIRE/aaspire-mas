@@ -81,6 +81,13 @@ def test_a_station_for_each_module_named_as_it_turned_to_its_side_and_the_ends_a
     assert all(0 < x < COLUMNS * FLYWAY and 0 < y < ROWS * FLYWAY for x, y, _ in docks.values())
 
 
+def test_a_module_whose_aas_places_it_nowhere_is_said_to_have_no_station(modules):
+    env = place(modules["FillingModuleAAS"], "ModuleBase", None, Location(x=0.0, y=0.0, rz=0.0))
+    named, docks, assumed = stations({**modules, "FillingModuleAAS": env})
+    assert "fillingmoduleaas" not in named and "Filling" not in docks
+    assert assumed == ["FillingModuleAAS is not served: its AAS does not place it at the table"]
+
+
 def test_the_layout_has_each_dock_at_its_module_s_point_and_no_station_is_shut_in(modules):
     lab = {k: v for k, v in modules.items() if not k.startswith("Inspection")}
     _, docks, _ = stations(lab)
