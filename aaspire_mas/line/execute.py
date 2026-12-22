@@ -131,6 +131,9 @@ class SimulatedExecutor(Executor):
     async def set_mode(self, session: str, mode: int, timeout: float) -> int:
         return await self.module.set_mode(session, mode, timeout)
 
+    def connection(self, connected: bool) -> None:
+        self.module.connection(connected)
+
     def watch(self):
         return self.module.watch()
 
@@ -287,6 +290,8 @@ class DmpExecutor(Executor):
     (``<Skill>_State``, ``<Skill>_Result_<name>``); the Variables submodel says which (to be read from
     there). InfluxDB is ``influx``, else ``INFLUX_URL`` (the lab stack's container sets it), else this
     computer's."""
+
+    sees_loss = False                    # a module unplugged keeps its last state in the series
 
     def __init__(self, module: dict, server: str, influx: str | None = None, token: str | None = None,
                  org: str = "ap2030", bucket: str = "ap2030", timeout: float = 180.0, poll: float = 0.5):

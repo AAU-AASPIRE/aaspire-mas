@@ -44,6 +44,12 @@ does the same for the table, and their states come back on `resource/<agent>/sta
 line is Stopped only once every machine shows Stopped, else it is aborted. The commands and their orders are
 in `aaspire_mas/gateway.py`.
 
+A module unplugged from the line (its AAS's `Registration`, written by deploy's registration service) keeps its
+resource agent, which quotes Unavailable and stands nowhere on the table. Plugged in again, or new to a running
+line, it takes work after a person's `recover` (`python -m aaspire_mas.governance <agent> recover --by <name>`),
+since a Reset homes its axes. The rules are in `aaspire_mas/protocols/modules.py`, a batch with a module
+unplugged in `tests/test_disconnected.py`.
+
 A live run is stopped by a file named `stop` in its `--out` folder, never by killing it (the PMC would keep
 its connection open).
 One package, `aaspire_mas`: the runtime, `aaspire_mas.protocols` and the line's agents in `aaspire_mas.line`. Part of [AASPIRE](https://github.com/AAU-AASPIRE/aaspire).

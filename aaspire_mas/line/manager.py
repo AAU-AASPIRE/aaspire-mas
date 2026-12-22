@@ -12,6 +12,11 @@ broker the AAS server publishes its events to) it reads the server as soon as a 
 created, changed or deleted, and every ``every`` seconds anyway. It also answers who the resource
 agents are, so a product agent knows whom to call.
 
+A module unplugged from the line keeps its AAS, marked disconnected by the registration (``connected``), and so its
+agent, with its stock and timings: told at once, busy or not (``Moduled.connection``), it stands at no station until
+it is back, where its AAS then places it. An agent whose module was not ready yet is taken in once its supervisor
+has it running.
+
 Orders come to the order agent (``orders``, aaspire_mas.line.orders) as messages, over HTTP with
 ``http`` (a port: ``POST /orders``, ``GET /orders``), or as Order AASs on the AAS server (the web UI's order
 manager: ``OrderInformation`` of schema ``production-order/1.0``) once released (its ``Status`` ``Released``):
@@ -40,7 +45,7 @@ from aaspire_mas.protocols.stock import Stock
 from aaspire_mas.runtime import Runtime
 from aaspire_mas.supervisor import PERMANENT, TEMPORARY, Child, Supervisor
 
-from .aas import PROCESS_TYPE, PRODUCT_TYPE, SYSTEM_TYPE, AasServer, is_module, station, submodel
+from .aas import PROCESS_TYPE, PRODUCT_TYPE, SYSTEM_TYPE, AasServer, connected, is_module, station, submodel
 from .batch import BatchAgent
 from .execute import DmpExecutor, OpcUaExecutor, SimulatedExecutor, simulated_reconfigure
 from .orders import OrderAgent
@@ -66,6 +71,10 @@ def executor_kind(kind: str, server: str | None = None):
 
 
 def digest(env: dict) -> str:
+    """What the AAS says of the module, without its Registration (whether and where it is connected now)."""
+    env = {**env, "submodels": [
+        {**s, "submodelElements": [e for e in s.get("submodelElements") or [] if e.get("idShort") != "Registration"]}
+        if s.get("idShort") == "Variables" else s for s in env.get("submodels") or []]}
     return hashlib.sha256(json.dumps(env, sort_keys=True).encode()).hexdigest()
 
 
@@ -95,6 +104,8 @@ class Manager:
         self._web = None
         self.agents: dict[str, ResourceAgent] = {}       # by the module's AAS id
         self.seen: dict[str, str] = {}                    # by AAS id: the digest of the AAS last read
+        self.starting: dict[str, str] = {}                # by AAS id: the agents not ready yet, their supervisor's to try
+        self._running = False                             # read once: a module that comes now is new to a running line
         self.orders: list[ProductAgent] = []              # every product agent, in the order admitted
         self.batches: list[BatchAgent] = []
         self._counted = 0                                 # units ordered while the manager runs
@@ -228,15 +239,29 @@ class Manager:
                 self.table_env = env
             if not is_module(env) or (self.table and (carries(env) or is_table(env))):   # the transport agent's
                 continue
+            here = connected(env)
+            if shell["id"] in self.starting:
+                name = self.starting[shell["id"]]
+                agent = self.supervisor.children[name].agent
+                if not agent.running:                      # the next try is with the AAS as it is now
+                    agent.module = env
+                    await agent.connection(here)
+                    continue
+                self.agents[shell["id"]] = agent
+                del self.starting[shell["id"]]
+                changed.append(f"started {name}")
+            agent = self.agents.get(shell["id"])
+            if agent is not None and await agent.connection(here):     # at once, busy or not
+                changed.append(f"{agent.address} {'disconnected' if here is False else 'connected'}")
             found = digest(env)
             if self.seen.get(shell["id"]) == found:
                 continue
             self.seen[shell["id"]] = found
-            agent = self.agents.get(shell["id"])
             if agent is None:
                 name = self.address(shell["idShort"])
-                agent = await self.supervisor.supervise(Child(name, self._resource(name, env), restart=PERMANENT))
+                agent = await self.supervisor.supervise(Child(name, self._resource(name, env, here), restart=PERMANENT))
                 if agent is None:
+                    self.starting[shell["id"]] = name
                     changed.append(f"not ready yet: {name}")
                     continue
                 self.agents[shell["id"]] = agent
@@ -251,6 +276,10 @@ class Manager:
             self.seen.pop(gone, None)
             await self.supervisor.end(agent.address, "its AAS was deleted")
             changed.append(f"stopped {agent.address}")
+        for gone in set(self.starting) - present:
+            self.seen.pop(gone, None)
+            await self.supervisor.end(self.starting.pop(gone), "its AAS was deleted")
+        self._running = True
         for shell_id, agent in list(self.agents.items()):  # a restarted agent replaces the one before
             child = self.supervisor.children.get(agent.address)
             if child is not None and child.agent is not None:
@@ -258,7 +287,8 @@ class Manager:
             self.points[agent.address] = station(placed, agent.name)     # where its AAS places its point
         at = self._docks() if self.table else None
         for agent in self.agents.values():                 # where a shuttle hands it the product
-            if await agent.relocate(self.points.get(agent.address) if at is None else at.get(agent.address)):
+            place = self.points.get(agent.address) if at is None else at.get(agent.address)
+            if await agent.relocate(None if agent.connected is False else place):
                 changed.append(f"{agent.address} at {agent.station}")
         if self.transport is not None:
             self._place_on_table()
@@ -287,8 +317,10 @@ class Manager:
 
     def _stations(self) -> dict[str, str]:
         from .table import route, stations_by_pose
-        return stations_by_pose(route(self.table), {a.address: self.points.get(a.address) for a in self.agents.values()},
-                                self.at)
+        away = {a.address for a in self.agents.values() if a.connected is False}   # its place is free for another
+        return stations_by_pose(route(self.table), {a.address: self.points.get(a.address) for a in self.agents.values()
+                                                    if a.address not in away},
+                                {a: s for a, s in self.at.items() if a not in away})
 
     def _docks(self) -> dict[str, tuple[float, float, float]]:
         """On the table, each agent's station is its dock (the poses the transport agent's travel times are between);
@@ -321,8 +353,11 @@ class Manager:
                                   runtime=self.runtime)
         return make
 
-    def _resource(self, name: str, env: dict):
-        """How the supervisor makes (and remakes) the resource agent of a module."""
+    def _resource(self, name: str, env: dict, here: bool | None = None):
+        """How the supervisor makes (and remakes) the resource agent of a module (``here``: connected, as
+        registered; one that connects while the line runs waits for a person's reset)."""
+        new_to_the_line = self._running and here is True
+
         def make(previous):
             agent = ResourceAgent(name, previous.module if previous is not None else env, self.executor_for,
                                   server=self.server.url if self.reconfigure else None,
@@ -332,8 +367,10 @@ class Manager:
             if previous is not None:                      # what it held: custody, bookings, stock and timing go on
                 agent.custody, agent.bookings, agent.station = previous.custody, previous.bookings, previous.station
                 agent.stocks, agent.timing = previous.stocks, previous.timing
+                agent.connected, agent.waits_for_reset = previous.connected, previous.waits_for_reset
             else:
                 agent.stocks = {k: replace(v) for k, v in self.stocks.get(agent.name, {}).items()}
+                agent.connected, agent.waits_for_reset = here, here is False or new_to_the_line
             return agent
         return make
 

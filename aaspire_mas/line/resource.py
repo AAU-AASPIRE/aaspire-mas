@@ -237,6 +237,7 @@ class ResourceAgent(Stocked, Moduled, Stationed, Agent):
         state = {"resource": self.name, "available": self.available, "busy": self.busy, "time": now,
                  "module": state_name(self.module_state) if self.module_port() else None,
                  "mode": self.unit_mode, "taken_out": self.taken_out,
+                 "connected": self.connected, "waits_for_reset": self.waits_for_reset,
                  "station": list(self.station) if self.station else None, "stock": self.stock_state(),
                  "holds": sorted(self.holds()), "bookings": [b.__dict__ for b in self.bookings.live(now)],
                  "timing": self.timing.state()}
@@ -277,8 +278,11 @@ class ResourceAgent(Stocked, Moduled, Stationed, Agent):
     async def assess(self, required: dict, product: str, given: dict) -> Assessment:
         if not self.available or self.paused:
             return Assessment(UNAVAILABLE, reasons=[f"{self.name} is {'paused' if self.paused else 'unavailable'}"])
+        if self.connected is False:
+            return Assessment(UNAVAILABLE, reasons=[f"{self.name}'s module is disconnected from the line"])
         if not self.module_ok:
-            return Assessment(UNAVAILABLE, reasons=[f"{self.name}'s module is {state_name(self.module_state)}"])
+            waits = ", it waits for a person's reset" if self.waits_for_reset else ""
+            return Assessment(UNAVAILABLE, reasons=[f"{self.name}'s module is {state_name(self.module_state)}{waits}"])
         found = offer(self.module, required, self.state(product, given), frozenset({OCCUPANCY}))
         if isinstance(found, Offer):
             found.station = self.station

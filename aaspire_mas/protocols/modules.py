@@ -33,6 +33,14 @@ aborts the module once more after the call, in case it got further. **Started wh
 (``line/state``, kept by the gateway): Stopped or Aborted, the module is not brought up; outside Production,
 it is put in the line's mode and released.
 
+**Disconnected and back** (``connection``, from what the registration writes in the module's AAS: its
+``Registration``, ``Connected``): a module unplugged from the line keeps its agent, which quotes Unavailable, stands
+nowhere, and is left out of the line's reset and stop; units that booked it are told by ``ModuleFault`` (state
+``Disconnected``). Plugged in again, here or at another place, it is **not** brought to Execute by itself: someone
+stands at it, and Reset homes its axes. It waits for a person's reset, as after a fault (``waits_for_reset``); so
+does one that is new to a running line. One seen in Execute all the while (only its service was away) is usable at
+once; a port that cannot see the module go (``sees_loss`` False: the DMP's series keep the last state) never says so.
+
 What reads and commands the module is the agent's executor (``ModulePort``): over OPC UA with modlink,
 through the AAS server and the DMP, or simulated (``SimulatedModule``).
 """
@@ -129,6 +137,13 @@ class SimulatedModule:
         self.fault(ABORTED, why or "aborted by an order")
         return None
 
+    def connection(self, connected: bool) -> None:
+        """Its module unplugged (Unreachable), or plugged in again (powered up: Stopped)."""
+        if not connected:
+            self.fault(UNREACHABLE, "disconnected (simulated)")
+        elif not self.reachable:
+            self.back()
+
     def back(self) -> None:
         """Reachable again (as it was before it went away)."""
         self.reachable = True
@@ -207,6 +222,8 @@ class Moduled:
     start_seconds: float = 60.0
     module_state: int | None = None
     unit_mode: str = PRODUCTION                       # the line's unit mode, as the last ``set mode`` gave it
+    connected: bool | None = None                      # as the registration last found it; None: nobody registers it
+    waits_for_reset = False                            # connected while the line runs: brought up by a person's reset
     _bringing_up = False
     _stopped_by_order = False                          # Stopping, Stopped: the agent's order, not a fault
     _aborts = 0                                        # aborts ordered so far: one wins over what runs meanwhile
@@ -221,7 +238,38 @@ class Moduled:
     @property
     def module_ok(self) -> bool:
         """The module can run skills now (in Execute; no module: yes)."""
-        return self.module_port() is None or (self.module_state == EXECUTE and self.unit_mode == PRODUCTION)
+        return self.connected is not False and not self.waits_for_reset and (
+            self.module_port() is None or (self.module_state == EXECUTE and self.unit_mode == PRODUCTION))
+
+    @property
+    def away(self) -> bool:
+        """Disconnected and out of reach: nothing there to command (one whose service alone is away still is)."""
+        return self.connected is False and self.module_state in (None, UNREACHABLE)
+
+    async def connection(self, connected: bool | None, why: str = "") -> bool:
+        """The registration found the module connected or disconnected (see the module's description); whether
+        that is news."""
+        before, usable = self.connected, self.module_ok
+        if connected == before:
+            return False
+        self.connected = connected
+        if connected is False:
+            self.waits_for_reset = self.module_port() is not None
+        elif self.module_state == EXECUTE and getattr(self.module_port(), "sees_loss", True):
+            self.waits_for_reset = False                      # it never left Execute, or someone brought it there
+        self.trace("module", event="disconnected" if connected is False else "connected", why=why or None)
+        port = self.module_port()
+        if hasattr(port, "connection"):                       # a simulated module goes and comes with it
+            port.connection(connected is not False)
+        if not self.running:
+            return True
+        if connected is False and usable:
+            await self.events.publish(MODULE_FAULT, state="Disconnected", before=name(self.module_state),
+                                      why=why or "the module was disconnected from the line")
+        if hasattr(self, "publish_state"):
+            await self.publish_state()
+        await self._announce(self.lifecycle)
+        return True
 
     async def abort_module(self, why: str = "") -> str | None:
         """A person's order (the line aborted): the module aborted at once, its skill with it; None, or why
@@ -259,6 +307,14 @@ class Moduled:
             return
         line = await kept_line(self)
         mode = line.get("mode")
+        if self.connected is False or self.waits_for_reset:
+            self.unit_mode = mode if mode in UNIT_MODES else self.unit_mode
+            self.waits_for_reset = self._stopped_by_order = True      # Stopped, it is no fault
+            if self.connected is False and hasattr(port, "connection"):
+                port.connection(False)
+            self.trace("module", event="not brought up: " + ("disconnected" if self.connected is False
+                                                            else "it waits for a person's reset"))
+            return
         if mode in UNIT_MODES and mode != PRODUCTION:
             self.unit_mode, self._stopped_by_order = mode, True
             if hasattr(port, "set_mode"):
@@ -297,7 +353,7 @@ class Moduled:
             raise ModuleError(why, state) from e
         finally:
             self._bringing_up = False
-        self.module_state, self._stopped_by_order = state, False
+        self.module_state, self._stopped_by_order, self.waits_for_reset = state, False, False
         self.trace("module", event="in Execute", when=when)
         await self.events.publish(MODULE_STATE, state=name(state), before=name(before) if before is not None else "",
                                   when=when)
@@ -307,6 +363,8 @@ class Moduled:
         before, self.module_state = self.module_state, state
         if state == before:
             return
+        if state == EXECUTE and (before is not None or getattr(self.module_port(), "sees_loss", True)):
+            self.waits_for_reset = False                      # brought there by someone (the HMI)
         self.trace("module", event="state", state=name(state), before=name(before), why=why or None)
         await self.events.publish(MODULE_STATE, state=name(state), before=name(before) if before is not None else "",
                                   why=why)
@@ -323,6 +381,8 @@ class Moduled:
         port = self.module_port()
         if port is None:
             return "it has no module"
+        if self.connected is False:
+            return "its module is disconnected"
         if self.unit_mode != PRODUCTION:
             return f"the line is in {self.unit_mode}: the module is brought to Execute only in Production"
         try:
@@ -338,7 +398,7 @@ class Moduled:
     async def stop_module(self) -> str | None:
         """The line's order: the module to Stopped (its Stopping procedure runs); None, or why not."""
         port = self.module_port()
-        if port is None or self.taken_out:
+        if port is None or self.taken_out or self.away:
             return None                                   # nothing to stop; taken out: the operator's
         if not hasattr(port, "stop"):
             return f"its module ({type(port).__name__}) cannot be stopped from here"
@@ -369,6 +429,8 @@ class Moduled:
         if port is not None and not hasattr(port, "set_mode"):
             return f"its module ({type(port).__name__}) takes no unit mode from here"
         before = self.unit_mode
+        if self.away:
+            port = None                                   # back, it is in the line's mode for its agent
         if port is not None:
             self._stopped_by_order, aborts = True, self._aborts
             try:

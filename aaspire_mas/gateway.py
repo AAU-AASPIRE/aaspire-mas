@@ -313,14 +313,15 @@ class Gateway:
     async def _not_stopped(self, orders: list[dict]) -> list[str]:
         """The machines that did not stop, and why: refused the order at once; Aborted at once; any other
         state still shown ``stop_seconds`` after the answers, or no state shown at all. Not a machine taken
-        out of the line (an operator's meanwhile)."""
+        out of the line (an operator's meanwhile), nor one disconnected from it."""
         refused = [f"{o['agent']} refused: {o.get('why', '')}" for o in orders if not o["accepted"]]
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self.stop_seconds
         ordered = {o["agent"] for o in orders}               # a machine's agent gone keeps its last state
         while True:
             machines = {m["agent"]: m for m in await self.machines() if m["agent"] in ordered}
-            shown = {a: m["state"] for a, m in machines.items() if not m["taken_out"]}
+            shown = {a: m["state"] for a, m in machines.items() if not m["taken_out"]
+                     and not (m.get("connected") is False and m["state"] in (None, "Unreachable"))}   # unplugged
             aborted = [f"{a} is Aborted" for a, s in shown.items() if s == "Aborted"]
             other = ([f"{a} is {s}" for a, s in shown.items() if s not in (None, "Stopped", "Aborted")]
                      + [f"{a} shows no state" for a in sorted(ordered - set(machines))])
@@ -361,10 +362,13 @@ class Gateway:
                 continue
             machine, mode = state.get("module"), state.get("mode")
             # It takes work: not taken out, its machine in Execute (none: always), the line's mode Production.
-            working = state.get("available") is not False and machine in (None, "Execute") and mode in (None, PRODUCTION)
+            working = (state.get("available") is not False and state.get("connected") is not False
+                       and machine in (None, "Execute") and mode in (None, PRODUCTION))
             found.append({"agent": str(sample.key).rsplit("/", 2)[-2], "kind": state.get("kind", RESOURCE),
                           "state": machine, "mode": mode, "available": working,
                           "taken_out": bool(state.get("taken_out")), "stock": state.get("stock") or {},
+                          # as the registration found it (absent: nobody registers it)
+                          **{k: state[k] for k in ("connected", "waits_for_reset") if state.get(k) is not None},
                           # the table's: its shuttles, those out of service and those just back (hands off)
                           **{k: state[k] for k in ("shuttles", "out", "resting") if k in state}})
         return sorted(found, key=lambda m: m["agent"])

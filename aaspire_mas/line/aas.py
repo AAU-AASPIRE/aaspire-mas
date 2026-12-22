@@ -112,6 +112,13 @@ def submodel(env: dict, id_short: str) -> dict | None:
     return next((s for s in env["submodels"] if s.get("idShort") == id_short), None)
 
 
+def connected(env: dict) -> bool | None:
+    """Whether the module is connected to the line, as the registration service last wrote in its AAS (Variables,
+    ``Registration``: ``Connected``; deploy/reconcile.py). None: nobody registers it (a simulated or planned one)."""
+    value = (at(submodel(env, "Variables"), "Registration", "Connected") or {}).get("value")
+    return None if value in (None, "") else str(value).lower() == "true"
+
+
 def meanings(element: dict | None) -> set[str]:
     """What an element means: its supplemental semantic ids."""
     return set(semantic_ids(element or {})[1:])
