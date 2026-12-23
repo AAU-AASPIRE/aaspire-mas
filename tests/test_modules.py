@@ -172,6 +172,28 @@ def test_through_the_dmp_the_line_stops_the_module_and_sets_its_mode_occupied_fo
     assert refusing == [("Occupy", None), ("SetMode", 2), ("Release", None)]
 
 
+def test_through_the_dmp_a_skill_s_start_is_given_as_long_as_its_run():
+    """A Start answers when the run has ended: the AAS server must not give up on it before the executor does."""
+    from aaspire_mas.line.execute import DmpExecutor
+
+    class Stand(DmpExecutor):
+        def _post(self, url, body, headers=None):
+            self.sent = url, body
+            return b'{"outputArguments": [{"value": {"idShort": "Accepted", "value": "true"}}]}'
+
+    session = {"value": {"modelType": "Property", "idShort": "Session", "valueType": "xs:string"}}
+    start = {"idShort": "Start", "value": [{"idShort": "Start", "inputVariables": [session]}]}
+    module = {"assetAdministrationShells": [{"idShort": "FillingModule"}],
+              "submodels": [{"idShort": "Skills", "id": "urn:skills",
+                             "submodelElements": [{"idShort": "Filling", "value": [start]}]}]}
+    stand = Stand(module, "http://aas", influx="http://influx", token="t", timeout=240)
+    assert stand.invoke("Filling.Start.Start", Session="unit-1") == {"Accepted": "true"}
+    url, body = stand.sent
+    assert url.endswith("/submodel-elements/Filling.Start.Start/invoke")
+    assert body["clientTimeoutDuration"] == "PT240S"
+    assert body["inputArguments"][0]["value"]["value"] == "unit-1"
+
+
 def test_through_the_dmp_the_module_state_is_read_by_name_or_by_number():
     """The module's state and mode are written by name (modreg, as the stations' are), rows from before by
     number: the executor reads both as the module's number."""

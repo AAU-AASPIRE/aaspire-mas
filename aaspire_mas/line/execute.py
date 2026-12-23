@@ -378,7 +378,8 @@ class DmpExecutor(Executor):
             return answer.read()
 
     def invoke(self, path: str, **inputs) -> dict:
-        """An Operation of the Skills submodel (``Skill.Start.Start``) with ``inputs``; its outputs."""
+        """An Operation of the Skills submodel (``Skill.Start.Start``) with ``inputs``; its outputs. A skill's Start
+        answers when its run has ended, so the AAS server is given as long for it as the run itself."""
         operation = self.skills
         for step in path.split("."):
             operation = next(e for e in (operation.get("submodelElements") or operation.get("value") or [])
@@ -386,7 +387,7 @@ class DmpExecutor(Executor):
         types = {v["value"]["idShort"]: v["value"]["valueType"] for v in operation.get("inputVariables") or []}
         body = {"inputArguments": [{"value": {"modelType": "Property", "idShort": k, "valueType": types[k],
                                               "value": str(v)}} for k, v in inputs.items() if k in types],
-                "inoutputArguments": [], "clientTimeoutDuration": "PT60S"}
+                "inoutputArguments": [], "clientTimeoutDuration": f"PT{self.timeout:.0f}S"}
         sm = base64.urlsafe_b64encode(self.skills["id"].encode()).decode().rstrip("=")
         found = json.loads(self._post(f"{self.server}/submodels/{sm}/submodel-elements/{path}/invoke", body))
         return {v["value"]["idShort"]: v["value"].get("value") for v in found.get("outputArguments") or []}
