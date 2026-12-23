@@ -237,7 +237,7 @@ def one(line: dict, seed: int, log: bool = False, wall: float | None = None) -> 
     from aaspire_mas.governance import order as give_order
     from aaspire_mas.line.planned import PlannedProduct
     from aaspire_mas.protocols.modules import ABORTED, RECOVER
-    from aaspire_mas.trace import MemoryTracer
+    from aaspire_mas.trace import Chain, MemoryTracer
 
     from . import RecipeProduct, Settings, Skill, Step, order, planar_port, planned_line  # noqa: F401  (planar_port finds planar)
     from .resource import StepFailed
@@ -248,6 +248,9 @@ def one(line: dict, seed: int, log: bool = False, wall: float | None = None) -> 
     ids = streams("ids")
     uuid.uuid4 = lambda: uuid.UUID(int=ids.getrandbits(128), version=4)          # (ids break ties)
     random.seed(seed)
+    # The journal is read once and thrown away: its entries as they are, not copied, hashed and chained (a third of a
+    # run's computing).
+    Chain.link = lambda chain, entry: entry
     modules, shuttles, vials = line["modules"], line["shuttles"], line["vials"]
     load, unload, reject = line.get("load", 2), line.get("unload", 2), line.get("reject", 0)
     motion = {**MOTION, **line.get("motion", {})}

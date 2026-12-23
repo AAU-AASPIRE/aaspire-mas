@@ -23,6 +23,7 @@ are left as they are.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import functools
 import json
 import re
 import sys
@@ -193,10 +194,14 @@ def reference(id_: str) -> dict:
 
 def concept_of(element: dict, parent: str | None = None) -> Concept | None:
     """The concept an element is, None if the vocabulary does not name it."""
-    name = str(element.get("idShort") or "")
+    return _concept(str(element.get("idShort") or ""), element.get("modelType"), parent)
+
+
+@functools.lru_cache(maxsize=4096)                     # (looked up for every element of every message)
+def _concept(name: str, model_type: str | None, parent: str | None) -> Concept | None:
     bare = re.sub(r"\d+$", "", name)
     found = (PARENTS.get(parent or "", {}).get(name) or PARENTS.get(parent or "", {}).get(bare)
-             or NAMES.get((name, element.get("modelType"))) or NAMES.get(name) or NAMES.get(bare))
+             or NAMES.get((name, model_type)) or NAMES.get(name) or NAMES.get(bare))
     return CONCEPTS.get(found) if found else None
 
 
