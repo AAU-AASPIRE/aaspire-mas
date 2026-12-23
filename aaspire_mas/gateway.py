@@ -66,12 +66,15 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import logging
 import sys
 import time
 
 from .governance import PAUSE, QUARANTINE, RESUME, order
 from .protocols.modules import ABORT, PRODUCTION, RECOVER, SET_MODE, STOP_MODULE, UNIT_MODES
 from .protocols.stock import REFILL, SET_STOCK
+
+log = logging.getLogger("aaspire_mas")
 
 IDLE, EXECUTE, HELD, STOPPING, STOPPED, ABORTED = "Idle", "Execute", "Held", "Stopping", "Stopped", "Aborted"
 RESETTING = "Resetting"
@@ -286,7 +289,12 @@ class Gateway:
         """Stopping until no unit is left on the line; then every machine stopped, and Stopped once every
         one shows it; if one does not, Aborted. Ended by an abort (cancelled, or ``_aborts`` changed)."""
         while self.state == STOPPING and self._aborts == aborts:
-            found = await self.interfaces()
+            try:
+                found = await self.interfaces()
+            except Exception as e:  # noqa: BLE001 (the network away for a moment: Stopping goes on)
+                log.warning("the gateway: the agents were not read while the line stops: %s: %s", type(e).__name__, e)
+                await asyncio.sleep(1.0)
+                continue
             if not (await self.agents(found)).get(PRODUCT):
                 why = "the line stopped: no unit left on it"
                 orders = await self._orders(MACHINES, STOP_MODULE, by, why, found, only_taking=True,
@@ -387,18 +395,22 @@ class Gateway:
         from aiohttp import web
 
         async def line(request):
-            return web.json_response({**self.view(), "agents": await self.agents(), "machines": await self.machines()})
+            agents = await self.agents()
+            alive = {name for names in agents.values() for name in names}   # (one that is gone left its last state)
+            return web.json_response({**self.view(), "agents": agents,
+                                      "machines": [m for m in await self.machines() if m["agent"] in alive]})
 
         async def body(request) -> dict:
             try:
-                return await request.json()
+                data = await request.json()
             except ValueError:
                 return {}
+            return data if isinstance(data, dict) else {}
 
         async def command(request):
             data = await body(request)
             answer = await self.command(str(data.get("command", "")), str(data.get("by", "")), str(data.get("why", "")),
-                                        mode=data.get("mode"))
+                                        mode=str(data.get("mode") or ""))
             return web.json_response(answer, status=200 if answer["accepted"] else 409)
 
         async def orchestrator(request):
