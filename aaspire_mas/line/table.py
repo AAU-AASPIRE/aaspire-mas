@@ -127,7 +127,8 @@ def stations_of(envs: list[dict], modules: dict[str, dict], given: dict[str, str
             assumed.append(f"{name}'s point ({point[0]:g}, {point[1]:g}) mm is not on the table: {at} is where the line has it")
             continue
         named[agent] = at
-        docks[at] = (point[0], point[1], None if at in ENDS.values() else facing(envs, name))
+        any_way = at in ENDS.values() or any("/Rejecting/" in k for k in capability_keys(env, "x"))     # a robot's
+        docks[at] = (point[0], point[1], None if any_way else facing(envs, name))
     for at in ENDS.values():
         if at not in docks and (point := coordinate_on_table(envs, at)) is not None:
             docks[at] = (*point, None)

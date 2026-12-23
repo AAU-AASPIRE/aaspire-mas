@@ -53,7 +53,7 @@ from aaspire_mas.supervisor import PERMANENT, TEMPORARY, Child, Supervisor
 
 from .aas import PROCESS_TYPE, PRODUCT_TYPE, SYSTEM_TYPE, AasServer, connected, is_module, is_module_type, is_type, station, submodel
 from .batch import BatchAgent
-from .execute import DmpExecutor, OpcUaExecutor, SimulatedExecutor, simulated_reconfigure
+from .execute import DmpExecutor, OpcUaExecutor, SimulatedExecutor, SimulatedInspection, simulated_reconfigure
 from .orders import OrderAgent
 from .product import ProductAgent
 from .resource import ResourceAgent, plan_skill
@@ -64,15 +64,15 @@ ORDER_SCHEMA = "production-order/1.0"
 RELEASED, IN_PRODUCTION, COMPLETED, FAILED = "Released", "InProduction", "Completed", "Failed"
 
 
-def executor_kind(kind: str, server: str | None = None):
+def executor_kind(kind: str, server: str | None = None, reject_every: int = 0):
     """How the resource agents run their skills: ``opcua`` (modlink), ``dmp`` (through the AAS server
-    ``server`` and the DMP), or ``simulated``."""
+    ``server`` and the DMP), or ``simulated`` (its inspection rejects every ``reject_every``th unit, 0: none)."""
     if kind == "opcua":
         return lambda env: OpcUaExecutor(env)
     if kind == "dmp":
         return lambda env: DmpExecutor(env, server)
     if kind == "simulated":
-        return lambda env: SimulatedExecutor()
+        return lambda env: SimulatedExecutor(results=SimulatedInspection(reject_every).results)
     raise ValueError(f"no executor {kind!r}: opcua, dmp or simulated")
 
 
@@ -89,13 +89,15 @@ class Manager:
                  mqtt: str | None = None, http: int | None = None, runtime: Runtime | None = None,
                  supervisor: Supervisor | None = None, stocks: dict[str, dict[str, Stock]] | None = None,
                  table: str | None = None, shuttles: int = 3, driver=None, at: dict[str, str] | None = None,
-                 threaded: bool = False, hands_off: float = 0.0, layout: dict | None = None):
+                 threaded: bool = False, hands_off: float = 0.0, layout: dict | None = None,
+                 reject_every: int = 0):
         """``stocks``: what each module's skills use up or fill, by its AAS's idShort (``--stock``). ``table``: the
         planar table's route layout (planar-controller's): one transport agent carries the units on its shuttles
         (``driver``: the PMC, connected; else planar's simulated table with ``shuttles``), the modules at the
         stations their points are nearest (``at``: by agent, given), and the units plan (``PlannedProduct``); a shuttle back
         in service takes no leg for ``hands_off`` seconds. ``table`` ``auto``: the layout made from the AASs (``layout``:
-        one made already, which the shuttles were brought to)."""
+        one made already, which the shuttles were brought to). ``reject_every``: with the simulated executor, every
+        nth unit does not pass its inspection."""
         self.server, self.runtime, self.supervisor = AasServer(server), runtime, supervisor
         self.table, self.shuttle_count, self.driver, self.at, self.threaded = table, shuttles, driver, dict(at or {}), threaded
         self.hands_off = hands_off
@@ -108,7 +110,7 @@ class Manager:
         self.table_id = ""                                # the table's AAS ID, which it speaks as
         self.table_env: dict | None = None                # the table's AAS: how its shuttles move, its travel formula
         self.stocks = stocks or {}
-        self.executor_for = executor_kind(executor, server)
+        self.executor_for = executor_kind(executor, server, reject_every)
         self.simulated = executor == "simulated"          # then a reconfiguration is simulated too
         self.every, self.reconfigure, self.mqtt, self.http = every, reconfigure, mqtt, http
         self._poke: asyncio.Event | None = None

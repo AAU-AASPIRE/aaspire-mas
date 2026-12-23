@@ -64,7 +64,8 @@ from aaspire_mas.protocols.modules import follow_line
 from ..protocols import bidding as i40
 from .aas import HELD_BY, Offer, request, state_element, state_of, steps, transport_request
 from .bop import CALL, DECISION, Node, Walk, read as read_bop
-from .graph import GraphWalk, read as read_graph
+from .graph import REJECTING, GraphWalk, passed, read as read_graph
+from .tasks import REJECT
 from .orders import FAILURE, FULFILLER, INFORM, ORDERING
 from aaspire_mas.protocols import bookings, quotes
 from aaspire_mas.protocols.bookings import BOOKING
@@ -119,9 +120,11 @@ class ProductAgent(Agent):
         self.initiator = Initiator(self)
         self.current: str | None = None                          # the step accepted, its result not in
         self.in_question: str | None = None                      # restarted with a step in question
+        self.rejected = ""                                       # why, if a step's results say it did not pass
         if previous is not None:
             self.unit, self.history, self.state, self.at = previous.unit, previous.history, previous.state, previous.at
             self.walk, self.in_question, self.graph = previous.walk, previous.current, previous.graph
+            self.rejected = previous.rejected
             self.context.update(unit=self.unit)
         elif journal:
             self.restore(journal)
@@ -154,10 +157,18 @@ class ProductAgent(Agent):
 
     @property
     def complete(self) -> bool:
-        """Every step of the product was carried out (of its bill of processes: on the branches taken)."""
+        """Every step of the product was carried out (of its bill of processes: on the branches taken); a unit that
+        did not pass: it was taken out of the line."""
+        if self.rejected:
+            return any(d.outcome == "done" and self.rejects(d.step) for d in self.history)
         if self.walk is not None:
             return self.walk.finished
         return {s.name for s in steps(self.product)} <= {d.step for d in self.history if d.outcome == "done"}
+
+    def rejects(self, step: str) -> bool:
+        """Whether a step takes a unit that did not pass out of the line."""
+        process = self.graph.processes.get(step) if self.graph is not None else None
+        return step == REJECT or (process is not None and process.name in REJECTING)
 
     @property
     def held_by(self) -> str:
@@ -221,8 +232,11 @@ class Order(OneShot):
                 for step in steps(agent.product):
                     with agent.correlated(step=step.name):
                         done = await self.attempt(step.name, step.required)
-                    if done.outcome != "done":
+                    if done.outcome != "done" or agent.rejected:
                         break
+            if agent.rejected and agent.running and not any(agent.rejects(d.step) for d in agent.history):
+                with agent.correlated(step=REJECT):             # its product has no way of its own for it
+                    await self.attempt(REJECT, request(REJECT))
         except Exception:
             crashed = True                     # its supervisor restarts it: the unit is not finished
             raise
@@ -237,7 +251,8 @@ class Order(OneShot):
             with agent.correlated(step=RELEASE):
                 agent.history.append(await self.custody(RELEASE))
         quarantined = any(d.outcome == "quarantine" for d in agent.history)
-        units.record(agent, units.RELEASED, outcome="done" if agent.complete else "quarantine" if quarantined else "failed")
+        units.record(agent, units.RELEASED, outcome="quarantine" if quarantined and not agent.complete else "rejected" if agent.rejected
+                     else "done" if agent.complete else "failed")
         if agent.report_to:
             orderer, conversation = agent.report_to
             await self.send(i40.I40Message(INFORM if agent.complete else FAILURE, agent.address, orderer,
@@ -257,7 +272,7 @@ class Order(OneShot):
                                  if condition.type == "comparison" else f"every {condition.every}th product",
                                  value=walk.outputs.get(condition.step, {}).get(condition.output), why=taken.why or None)
             ready = walk.ready()
-            if not ready:
+            if not ready or agent.rejected:
                 return
             if agent.paused:                                    # an order (the line held): the next step waits
                 agent.trace("plan", event="paused", step=ready[0].id)
@@ -282,6 +297,8 @@ class Order(OneShot):
                             detail="made true when the next work needs it: the unit received, carried to the station "
                                    "chosen and released; nothing where it already holds")
             ready = walk.ready()
+            if agent.rejected and not any(p.name in REJECTING for p in ready):
+                return
             if not ready:
                 if not walk.finished:
                     detail = (f"the process graph {walk.graph.name} ended without every product step carried out: "
@@ -328,6 +345,9 @@ class Order(OneShot):
             if done.outcome != "failed" or done.agent is None:
                 break
             left_out.add(done.agent)
+        if done.outcome == "done" and not agent.rejected and passed(done.results) is False:
+            agent.rejected = f"{done.agent} did not pass it"
+            units.record(agent, units.DEVIATION, what="rejected", node=name, detail=agent.rejected)
         return done
 
     def keys(self, required: dict, planning: bool = False) -> list[str]:

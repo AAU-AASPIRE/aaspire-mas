@@ -54,9 +54,16 @@ The line's state is published (kept) on ``line/state`` for the web UI (zenoh-ts)
     POST /line/stock                 {"agent": "stoppering", "action": "refill", "arguments": {"count": 7}, "by": ..., "why": ...}
                                      a module's stock refilled or changed ("stock": capacity, low, nest, level), in
                                      any state of the line: its agent's order (aaspire_mas.protocols.stock)
+    POST /line/skill                 {"agent": "inspectionmodule", "skill": "FailNext", "arguments": {}, "by": ..., "why": ...}
+                                     a skill run on demand between two units' steps: FailNext (the next vial is
+                                     rejected), FailEvery ({"Vials": 5}: every fifth, 0: none), no other
     POST /line/shuttle               {"shuttle": 2, "by": ..., "why": ...}
                                      a shuttle out of service back in service, a person having cleared it: the
                                      table's transport agent's order (``agent``, default transport), in any state
+    POST /simulate/check             a line tried on the agents' own code in simulated time, a JSON line per run as
+                                     it ends (aaspire_mas.baby.check has what it takes); nothing reaches the line.
+                                     Not while units are on the line, and one at a time (409); 501 without
+                                     planar-controller
 
     python -m aaspire_mas.gateway --connect tcp/localhost:7447 --http 8096      # where the line was left
     python -m aaspire_mas.gateway --connect tcp/localhost:7447 --state Idle      # a fresh line, Idle
@@ -65,6 +72,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import logging
 import sys
@@ -94,6 +102,8 @@ PRODUCTION_ONLY = ("start", "reset")             # refused outside Production
 ORCHESTRATORS = ("mas", "bt")
 PRODUCT, BATCH, RESOURCE, TRANSPORT = "product", "batch", "resource", "transport"
 MACHINES = (RESOURCE, TRANSPORT)                  # the agents with a machine of their own: a module, the table
+ANY_ORIGIN = {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "Content-Type",
+              "Access-Control-Allow-Methods": "GET, POST, OPTIONS"}      # the web UI is served from another origin
 
 
 class Gateway:
@@ -114,6 +124,7 @@ class Gateway:
         # command whose orders were under way when it came ends without entering its state.
         self._lock = asyncio.Lock()
         self._aborts = 0
+        self._checking = False
 
     # The agents -------------------------------------------------------------------------------------------
 
@@ -265,6 +276,18 @@ class Gateway:
             return self._answer(what, by, why, False, f"one of {REFILL}, {SET_STOCK}")
         answer = await order(self.transport, agent, action, by, why, **dict(arguments or {}))
         answer = {"agent": agent, "action": action, **answer}
+        return self._answer(what, by, why, bool(answer.get("accepted")), "" if answer.get("accepted")
+                            else str(answer.get("why", "")), [answer])
+
+    async def skill(self, agent: str, skill: str, by: str, why: str, arguments: dict | None = None) -> dict:
+        """A skill of a module's run on demand (an inspection's FailNext, FailEvery): its agent's order."""
+        from .line.resource import RUN_SKILL
+        what = f"{skill} {agent}"
+        if not by or not why:
+            return self._answer(what, by, why, False, "it says who gives it and why")
+        answer = await order(self.transport, agent, RUN_SKILL, by, why, seconds=15.0, skill=skill,
+                             arguments=dict(arguments or {}))
+        answer = {"agent": agent, "action": what, **answer}
         return self._answer(what, by, why, bool(answer.get("accepted")), "" if answer.get("accepted")
                             else str(answer.get("why", "")), [answer])
 
@@ -424,24 +447,55 @@ class Gateway:
                                       str(data.get("why", "")), data.get("arguments") if isinstance(data.get("arguments"), dict) else {})
             return web.json_response(answer, status=200 if answer["accepted"] else 409)
 
+        async def skill(request):
+            data = await body(request)
+            answer = await self.skill(str(data.get("agent", "")), str(data.get("skill", "")), str(data.get("by", "")),
+                                      str(data.get("why", "")), data.get("arguments") if isinstance(data.get("arguments"), dict) else {})
+            return web.json_response(answer, status=200 if answer["accepted"] else 409)
+
         async def shuttle(request):
             data = await body(request)
             answer = await self.shuttle(data.get("shuttle"), str(data.get("by", "")), str(data.get("why", "")),
                                         str(data.get("agent") or "transport"))
             return web.json_response(answer, status=200 if answer["accepted"] else 409)
 
+        async def check(request):
+            try:
+                from .baby import check as checks, planar_port  # noqa: F401  (planar-controller, an optional link)
+            except ImportError:
+                return web.json_response({"error": "this gateway has no planar-controller to try a line on"}, status=501)
+            data = await body(request)
+            if why := checks.problem(data):
+                return web.json_response({"error": why}, status=400)
+            if self._checking:
+                return web.json_response({"error": "another line is being checked"}, status=409)
+            self._checking = True
+            try:
+                if (await self.agents()).get(PRODUCT):
+                    return web.json_response({"error": "units are on the line: its agents need the computer"}, status=409)
+                response = web.StreamResponse(headers={"Content-Type": "application/x-ndjson", **ANY_ORIGIN})
+                await response.prepare(request)
+                async with contextlib.aclosing(checks.runs(data)) as runs:
+                    async for ended in runs:
+                        await response.write(json.dumps(ended).encode() + b"\n")
+                await response.write_eof()
+                return response
+            finally:
+                self._checking = False
+
         @web.middleware
-        async def cors(request, handler):                # the web UI is served from another origin
+        async def cors(request, handler):
             response = web.Response() if request.method == "OPTIONS" else await handler(request)
-            response.headers.update({"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "Content-Type",
-                                     "Access-Control-Allow-Methods": "GET, POST, OPTIONS"})
+            if not response.prepared:                     # (one sent as it comes has them already)
+                response.headers.update(ANY_ORIGIN)
             return response
         app = web.Application(middlewares=[cors])
         app.add_routes([web.get("/line", line), web.post("/line/command", command),
                         web.post("/line/orchestrator", orchestrator), web.post("/line/stock", stock),
-                        web.post("/line/shuttle", shuttle),
+                        web.post("/line/skill", skill), web.post("/line/shuttle", shuttle),
                         web.options("/line/command", command), web.options("/line/orchestrator", orchestrator),
-                        web.options("/line/stock", stock), web.options("/line/shuttle", shuttle)])
+                        web.options("/line/stock", stock), web.options("/line/shuttle", shuttle),
+                        web.post("/simulate/check", check), web.options("/simulate/check", check)])
         runner = web.AppRunner(app)
         await runner.setup()
         await web.TCPSite(runner, host, port).start()

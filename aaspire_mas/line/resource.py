@@ -66,8 +66,8 @@ from aaspire_mas.protocols.travel import Stationed
 from aaspire_mas.protocols.quotes import (AFTER_RECONFIGURATION, BUSY, CANNOT_DO, QUOTE, QUOTING, READY,
                                           REQUEST as REQUEST_QUOTE, UNAVAILABLE, Quote)
 
-from .aas import (HELD_BY, HOLDING, OCCUPANCY, AasServer, Offer, expected_duration, is_module, meanings, offer,
-                  start_inputs, state_element, state_of, submodel)
+from .aas import (HELD_BY, HOLDING, OCCUPANCY, AasServer, Offer, expected_duration, images, is_module, meanings, offer,
+                  skill_element, start_inputs, state_element, state_of, submodel)
 from .execute import Executor, Failed, rebuild, reconfigure
 
 ROLE = i40.PROVIDER
@@ -79,6 +79,9 @@ CUSTODY_SECONDS = 3600.0
 SETUP_SECONDS = 30.0              # a reconfiguration's time, until measured (D11)
 QUOTE_SECONDS = 60.0              # how long a quote is valid
 LAB = "https://smartproductionlab.aau.dk/semantics/"
+RUN_SKILL = "run skill"           # a person's order: one of these run between the units' steps, arguments {skill, arguments}
+ON_DEMAND = ("FailNext", "FailEvery")   # an inspection module's, that make it reject; no other (they move nothing)
+ON_DEMAND_SECONDS = 5.0           # how long such an order waits for the step under way
 HANDLING = ("Receiving", "Releasing", "Transporting", "Buffering")     # carrying a unit, not a process
 
 # A planner: (module, components, required capability container) -> the module's AAS with the planned
@@ -137,7 +140,8 @@ class Assessment:
 class ResourceAgent(Stocked, Moduled, Stationed, Agent):
     kind = "resource"
     protocols = ((i40.BIDDING, ROLE), (QUOTING, quotes.PROVIDER), (BOOKING, bookings.PROVIDER))
-    controls = Agent.controls + (TAKE_OUT, PUT_BACK, RECOVER, ABORT, STOP_MODULE, SET_MODE, REFILL, SET_STOCK)
+    controls = Agent.controls + (TAKE_OUT, PUT_BACK, RECOVER, ABORT, STOP_MODULE, SET_MODE, REFILL, SET_STOCK,
+                                 RUN_SKILL)
 
     def __init__(self, address: str, module: dict, executor_for: Callable[[dict], Executor],
                  server: str | None = None, management_host: str | None = None,
@@ -156,6 +160,7 @@ class ResourceAgent(Stocked, Moduled, Stationed, Agent):
         self._planning: dict[str, asyncio.Task] = {}          # by requirement: being planned
         self._planner_lock = asyncio.Lock()                   # one plan at a time
         self.busy = False
+        self._skill = asyncio.Lock()                         # one skill at a time: a step's, or one on demand
         self.available = True                                # the module can be used (else: Unavailable)
         self.station: tuple[float, float, float] | None = None   # where a shuttle hands it the product
         self.custody: dict[str, float] = {}    # the product agents whose products it has: until when
@@ -425,7 +430,9 @@ class ResourceAgent(Stocked, Moduled, Stationed, Agent):
                 self.bookings.mark(unit, step, STARTED)
                 proposed.arguments.update(self.stock_arguments(proposed.skill, start_inputs(self.module, proposed.skill)))
                 began = self.clock.monotonic()
-                results = (await self.executor.run(proposed, session=accept.conversation)).results
+                async with self._skill:
+                    results = (await self.executor.run(proposed, session=accept.conversation)).results
+                results = {**results, **images(self.module, results)}    # and where the image it judged by is read
                 self.timing.measured(proposed.skill, self.clock.monotonic() - began,
                                      expected_duration(self.module, proposed.skill, proposed.arguments))
                 await self.stock_taken(proposed.skill)
@@ -506,10 +513,36 @@ class ResourceAgent(Stocked, Moduled, Stationed, Agent):
             if refused := self.stock_order(action, arguments):
                 return refused
             await self.events.publish(RESTOCKED, stocks=self.stock_state())
+        elif action == RUN_SKILL:
+            return await self.on_demand(str(arguments.get("skill", "")), dict(arguments.get("arguments") or {}))
         else:
             return await super().control(action, arguments)
         await self._announce(self.lifecycle)
         await self.publish_state()
+        return None
+
+    async def on_demand(self, skill: str, arguments: dict) -> str | None:
+        """A skill of ``ON_DEMAND`` run for a person, between two units' steps; None, or why not."""
+        if skill not in ON_DEMAND:
+            return f"only {' and '.join(ON_DEMAND)} are run on demand, not {skill or 'nothing'}"
+        if skill_element(self.module, skill) is None:
+            return f"{self.name} has no skill {skill}"
+        if self.executor is None or not self.module_ok:
+            return f"{self.name}'s module is {state_name(self.module_state)}"
+        try:
+            given = {k: float(v) for k, v in arguments.items()}
+            await asyncio.wait_for(self._skill.acquire(), ON_DEMAND_SECONDS)
+        except (TypeError, ValueError):
+            return f"{skill}'s arguments are numbers, not {arguments}"
+        except asyncio.TimeoutError:
+            return f"{self.name} is busy with a step: try again"
+        try:
+            await self.executor.run(Offer(self.name, "", skill, True, given), session=f"{self.address}-on-demand")
+        except Exception as e:                           # noqa: BLE001 (why it did not run is the answer)
+            return f"{skill} did not run: {type(e).__name__}: {e}"
+        finally:
+            self._skill.release()
+        self.note(f"{skill} {given or ''} run on demand")
         return None
 
     async def reconfigure(self, skill: str) -> list[str]:

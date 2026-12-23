@@ -113,6 +113,7 @@ class Settings:
     product_id: str = ""                  # the product type's AAS ID: a unit speaks as <it>#<unit>, its own AAS's ID
     batch_id: str = ""                    # the batch's AAS ID (its unit's AAS refers to it)
     unloads: str = "Unload"               # a step of this skill takes the unit off the line (the Outfeed's)
+    rejects: tuple[str, ...] = ("Rejecting", "Scrap")    # and of these, a unit that did not pass (the scrap bin's)
 
 
 class RecipeProduct(Agent):
@@ -135,6 +136,7 @@ class RecipeProduct(Agent):
         self.history: list[Done] = []
         self.finished = asyncio.Event()
         self.quarantined = ""                             # why, if it goes to quarantine
+        self.rejected = ""                                # why, if it did not pass (the AAS line's inspection)
         self.current: str | None = None                   # the step accepted, its result not in
         self.in_question: str | None = None
         self.at: Pose | None = self.settings.enter      # where the unit is on the table
@@ -163,7 +165,7 @@ class RecipeProduct(Agent):
             self.at, self.moves = previous.at, previous.moves
             self.released_at, self.in_question = previous.released_at, previous.current
             self.planner.booked, self.planner.left_out = previous.planner.booked, previous.planner.left_out
-            self.blocked = previous.blocked
+            self.blocked, self.rejected = previous.blocked, previous.rejected
         self.context.update(unit=self.unit, product=address.rsplit("-", 1)[0])
 
     @property
@@ -341,6 +343,7 @@ class RecipeProduct(Agent):
                                  resource_id=self.runtime.directory.id_of(head.agent), start=done.start, end=done.end,
                                  detail=f"done with {head.task.id}")
                     self.trace("step", event="covered", step=step, resource=head.agent, by=head.task.id)
+                await self.judged(head.task, done)
             else:
                 left_out = self.planner.left_out.setdefault(head.task.id, set())
                 left_out.add(head.agent)
@@ -349,6 +352,9 @@ class RecipeProduct(Agent):
                     if hasattr(self.graph, "fail"):
                         self.graph.fail(head.task.id)
                     return
+
+    async def judged(self, task: Task, done: Done) -> None:
+        """A step done: what its results say of the unit (the AAS line's: whether it passed)."""
 
     def _advance(self) -> None:
         """Its graph taken on as far as it goes by itself (a process graph's handling, a bill of processes'
@@ -452,9 +458,10 @@ class RecipeProduct(Agent):
 
     @property
     def unloaded(self) -> bool:
-        """Taken off the line by a step of its recipe (``Settings.unloads``, the Outfeed's robot)."""
+        """Taken off the line by a step of its recipe (``Settings.unloads``, the Outfeed's robot; ``rejects``)."""
         skills = {t.id: t.skill for t in self.graph.tasks.values()}
-        return any(d.outcome == "done" and skills.get(d.step) == self.settings.unloads for d in self.history)
+        ends = (self.settings.unloads, *self.settings.rejects)
+        return any(d.outcome == "done" and skills.get(d.step) in ends for d in self.history)
 
     async def finish(self) -> None:
         await self.planner.release()
@@ -465,7 +472,8 @@ class RecipeProduct(Agent):
             await self.move("exit", self.settings.exit)
         if self.quarantined and not any(d.outcome == "quarantine" for d in self.history):
             self.history.append(Done(self.current or "", "quarantine", detail=self.quarantined))
-        outcome = "done" if self.complete else "quarantine" if self.quarantined else "failed"
+        outcome = "quarantine" if self.quarantined and not self.complete else "rejected" if self.rejected \
+            else "done" if self.complete else "failed"
         for d in self.history:                            # what kept it from its steps: deviations of its own
             if d.outcome in ("nobody", "quarantine"):
                 units.record(self, units.DEVIATION, what=d.outcome, node=d.step, detail=d.detail)
@@ -475,7 +483,7 @@ class RecipeProduct(Agent):
         self.finished.set()
 
     async def ended(self, outcome: str) -> None:
-        """Its unit released (done, failed or quarantine): told to whoever needs to know (the AAS line's orderer)."""
+        """Its unit released (done, rejected, failed or quarantine): told to whoever needs to know (the AAS line's orderer)."""
 
 
     # Carried by the planar table ----------------------------------------------------------------------

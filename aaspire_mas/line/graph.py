@@ -31,6 +31,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from ..units import passed
 from .aas import at, children, meanings, resolve, semantic_ids, submodel
 from .bop import _required
 
@@ -160,8 +161,11 @@ def _acyclic(graph: ProcessGraph) -> None:
 
 
 def reported(outputs: dict, outcome: str) -> bool:
-    """Whether a process's results report ``outcome`` (by its IRI or its name)."""
+    """Whether a process's results report ``outcome`` (by its IRI or its name; Passed and Failed also as the
+    Boolean an inspection module reports, ``passed``)."""
     name = outcome.rsplit("/", 1)[-1]
+    if name in ("Passed", "Failed") and (said := passed(outputs)) is not None:
+        return said == (name == "Passed")
     return any(str(v) in (outcome, name) or str(v).rsplit("/", 1)[-1] == name for v in outputs.values())
 
 

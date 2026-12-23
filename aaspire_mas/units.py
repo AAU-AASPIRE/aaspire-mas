@@ -4,7 +4,7 @@ Three descriptions, nothing in two of them:
 
 - the **product type AAS** (``.../aas/Vial2mL``): what every unit of the product is and needs (its
   capabilities, processes, parameters, bill of processes);
-- the **batch AAS** (``.../aas/Vial2mLBatch0001AAS``): the order (the product type, the quantity, the goal);
+- the **batch AAS** (``.../aas/Vial2mLBatch0001``): the order (the product type, the quantity, the goal);
 - the **unit's AAS**, here: only what this one unit has of its own. ``derivedFrom`` its product type, its
   ``Batch`` a reference to the batch; one submodel, ``UnitRecord``: admitted, released, its verdict (OK, NOK,
   Quarantined), each step carried out on it (step, resource, skill, shuttle, times, OK or NOK, the skill's
@@ -24,13 +24,14 @@ entries are not projected.
 from __future__ import annotations
 
 import copy
+import mimetypes
 from typing import Any, Iterable
 
 from .vocabulary import CONCEPTS, reference
 
 RECORD = "UnitRecord"
 IN_PROCESS, OK, NOK, QUARANTINED = "InProcess", "OK", "NOK", "Quarantined"
-VERDICTS = {"done": OK, "failed": NOK, "quarantine": QUARANTINED}      # a released unit's outcome
+VERDICTS = {"done": OK, "failed": NOK, "rejected": NOK, "quarantine": QUARANTINED}      # a released unit's outcome
 KIND = "unit"                                                            # the trace entries' kind
 ADMITTED, STEP, DEVIATION, RELEASED = "admitted", "step", "deviation", "released"
 
@@ -98,8 +99,15 @@ def elements(name: str, each: str) -> dict:
 
 
 def results(values: dict) -> dict:
-    """The skill's results: described by the skill, not by the agents' vocabulary."""
-    return collection("Results", [{"modelType": "Property", "idShort": str(k), **_typed(v)} for k, v in values.items()])
+    """The skill's results: described by the skill, not by the agents' vocabulary; the address of a file (the image an
+    inspection judged by) as a File."""
+    return collection("Results", [_file(str(k), v) or {"modelType": "Property", "idShort": str(k), **_typed(v)}
+                                  for k, v in values.items()])
+
+
+def _file(name: str, value: Any) -> dict | None:
+    kind = mimetypes.guess_type(value)[0] if str(value).startswith(("http://", "https://")) else None
+    return {"modelType": "File", "idShort": name, "contentType": kind, "value": value} if kind else None
 
 
 def _typed(value: Any) -> dict:
@@ -161,9 +169,25 @@ def _set(environment: dict, new_element: dict) -> None:
     record.insert(at, new_element)
 
 
+def passed(outputs: dict) -> bool | None:
+    """Whether results say the unit passed: an outcome Passed or Failed (by its IRI or its name), or the Boolean
+    ``Passed`` an inspection module reports (as text in a message's results). False if any says it did not, None
+    if none says anything of it."""
+    said = []
+    for name, value in outputs.items():
+        text = str(value).rsplit("/", 1)[-1]
+        if text in ("Passed", "Failed"):
+            said.append(text == "Passed")
+        elif name == "Passed" and text.lower() in ("true", "false"):
+            said.append(text.lower() == "true")
+    return all(said) if said else None
+
+
 def step_record(entry: dict) -> dict:
-    """A step carried out on the unit, from its ``step`` entry."""
-    found = [prop("Step", entry.get("node", "")), prop("Verdict", OK if entry.get("outcome") == "done" else NOK)]
+    """A step carried out on the unit, from its ``step`` entry. NOK too when it went well and says the unit did not
+    pass (an inspection)."""
+    good = entry.get("outcome") == "done" and passed(entry.get("results") or {}) is not False
+    found = [prop("Step", entry.get("node", "")), prop("Verdict", OK if good else NOK)]
     if entry.get("refines"):                       # the product step it carried out (a process of the process graph)
         found.append(prop("Refines", entry["refines"]))
     if entry.get("resource"):
