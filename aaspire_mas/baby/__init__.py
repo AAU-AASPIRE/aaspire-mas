@@ -159,12 +159,12 @@ def speaking_as(agent, aas_id: str):
 
 
 async def order(line: Line, units: int, wip: int = 3, steps: list[Step] | None = None, name: str = "vial",
-                settings: Settings | None = None, batch: str = "batch-1") -> BatchAgent:
-    """A batch of ``units`` vials, admitted up to ``wip`` at once (each a product agent)."""
+                settings: Settings | None = None, batch: str = "batch-1", product=RecipeProduct) -> BatchAgent:
+    """A batch of ``units`` vials, admitted up to ``wip`` at once (each a product agent, a ``product``)."""
     steps = steps or VIAL
 
     def make_unit(n: int, unit_name: str, previous):
-        return RecipeProduct(unit_name, steps, settings, previous=previous)
+        return product(unit_name, steps, settings, previous=previous)
     agent = BatchAgent(batch, name, units, line.supervisor, [f"{name}-{n}" for n in range(1, units + 1)], wip=wip,
                        make_unit=make_unit)
     await agent.start()

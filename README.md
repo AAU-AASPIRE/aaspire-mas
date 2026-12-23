@@ -48,8 +48,9 @@ does the same for the table, and their states come back on `resource/<agent>/sta
 line is Stopped only once every machine shows Stopped, else it is aborted. The commands and their orders are
 in `aaspire_mas/gateway.py`.
 
-The web UI's simulation asks the gateway to try a line it found on these agents (`POST /simulate/check`): three runs in
-simulated time on planar-controller's simulated table (`aaspire_mas/baby/check.py`), refused while units are on the line.
+The web UI's simulation runs its lines on these agents: `python -m aaspire_mas.simulation --http 8097` takes a line and
+gives its runs back (`POST /simulate/runs`), each in simulated time on planar-controller's simulated table
+(`aaspire_mas/baby/simulate.py`). It is a program of its own: it joins no router and reaches no module.
 
 A module unplugged from the line (its AAS's `Registration`, written by deploy's registration service) keeps its
 resource agent, which quotes Unavailable and stands nowhere on the table. Plugged in again, or new to a running
