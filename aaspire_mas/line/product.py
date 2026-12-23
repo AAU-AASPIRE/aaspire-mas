@@ -6,7 +6,7 @@ branch taken and why, the step chosen among the ready set, with the frontier and
 A product with only the Production Sequence 2.0 has its steps asked for in their order. A call (a
 part made on the line, a child unit) is not run yet: it ends the product.
 
-**With its Process AAS** (``process``: the AAS environment holding the ProcessStructure 2.0 that pddl-planner
+**With its Process AAS** (``process``: the AAS environment holding the ProcessStructures that pddl-planner
 writes, ``graph``) it walks the process graph instead, its bill of processes the fallback (aaspire-internal
 ppr-planning.md 10.6): each round the handling reached (Occupying, Releasing, the moves) is taken as done, as
 this agent makes it true when the next work is asked for (below), and the first ready work is asked for by its

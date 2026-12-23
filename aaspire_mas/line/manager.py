@@ -548,20 +548,31 @@ class Manager:
 
     async def process_for(self, product_id: str, shells: list[dict] | None = None) -> dict | None:
         """The product's Process AAS: one whose ProcessInformation names the product's AAS and that has a
-        process graph (ProcessStructure); one no longer a draft before a draft. None: the units walk the
-        product's bill of processes."""
+        process graph (in ProcessStructures); one no longer a draft before a draft. One whose graph the agents
+        cannot take is said and passed over; a ``ValueError`` if no other is there. None: the product has no
+        process graph, the units walk its bill of processes."""
         from modreg.plancheck import at
         from .graph import structure
-        found = []
+        found, refused = [], []
         for shell in shells if shells is not None else await asyncio.to_thread(self.server.shells):
             if not _type(shell).endswith(PROCESS_TYPE):
                 continue
             env = await asyncio.to_thread(self.server.environment, shell)
             information = submodel(env, "ProcessInformation")
             names = [k["value"] for k in ((at(information, "Product") or {}).get("value") or {}).get("keys") or []]
-            if product_id in names and structure(env) is not None:
+            if product_id not in names:
+                continue
+            try:
+                graph = structure(env)
+            except ValueError as e:
+                print(f"agent manager: a Process AAS of {product_id} is not used: {e}", flush=True)
+                refused.append(str(e))
+                continue
+            if graph is not None:
                 status = (at(information, "Status") or {}).get("value", "")
                 found.append((status == "Draft", shell["idShort"], env))
+        if refused and not found:                       # not the bill of processes instead: it has no guards
+            raise ValueError("; ".join(refused))
         return min(found, key=lambda f: f[:2])[2] if found else None
 
     async def _follow(self, batch: BatchAgent) -> None:

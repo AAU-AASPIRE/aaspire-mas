@@ -33,13 +33,13 @@ class Server:
 
 
 def renamed(env: dict, name: str, status: str | None = None, structure: bool = True) -> dict:
-    """``env`` under another id (and status; without its ProcessStructure: a Process AAS of bindings only)."""
+    """``env`` under another id (and status; without its ProcessStructures: a Process AAS of bindings only)."""
     found = json.loads(json.dumps(env).replace("Vial2mLProcess", name))
     if status is not None:
         info = next(s for s in found["submodels"] if s["idShort"] == "ProcessInformation")
         next(e for e in info["submodelElements"] if e["idShort"] == "Status")["value"] = status
     if not structure:
-        found["submodels"] = [s for s in found["submodels"] if s["idShort"] != "ProcessStructure"]
+        found["submodels"] = [s for s in found["submodels"] if s["idShort"] != "ProcessStructures"]
     return found
 
 
@@ -79,6 +79,15 @@ def test_without_a_process_aas_the_units_walk_the_bill_of_processes_and_only_a_p
     other = renamed(PROCESS, "SomeProcessAAS")
     refused = placed([PRODUCT, other], product="SomeProcessAAS")           # a Process AAS is no product
     assert isinstance(refused, KeyError)
+
+
+def test_a_process_aas_of_the_form_before_is_said_and_passed_over(capsys):
+    old = json.loads(json.dumps(renamed(PROCESS, "OldProcess", status="Released")).replace('"ProcessStructures"', '"ProcessStructure"'))
+    batch, _ = placed([PRODUCT, old, renamed(PROCESS, "NewProcess", status="Draft")])
+    assert batch.product_options["process"]["assetAdministrationShells"][0]["idShort"] == "NewProcess"
+    assert "OldProcess: its process graph is of the form before D77" in capsys.readouterr().out
+    with pytest.raises(ValueError, match="planned anew"):       # the only one: refused, not the bill of processes instead
+        placed([PRODUCT, old])
 
 
 def test_the_wip_limit_is_the_shuttles_that_can_carry_now():

@@ -109,12 +109,23 @@ def test_after_two_branches_what_they_share_runs_once_with_no_join_stated(result
 
 def test_a_join_is_read_from_the_process_aas():
     environment = json.loads(json.dumps(PROCESS))
-    structure = next(s for s in environment["submodels"] if s["idShort"] == "ProcessStructure")
-    processes = next(e for e in structure["submodelElements"] if e["idShort"] == "Processes")
+    structures = next(s for s in environment["submodels"] if s["idShort"] == "ProcessStructures")
+    processes = next(e for e in structures["submodelElements"][0]["value"] if e["idShort"] == "Processes")
     next(p for p in processes["value"] if p["idShort"] == "Unloading")["value"].append(
         {"modelType": "Property", "idShort": "Join", "valueType": "xs:string", "value": "All"})
     joins = {p.id: p.join for p in read(environment, VIAL).processes.values()}
     assert joins["Unloading"] == ALL and joins["Loading"] == "Any"
+
+
+@pytest.mark.parametrize("change, said", [
+    (lambda s: s.update(idShort="ProcessStructure"), "planned anew"),
+    (lambda s: s["submodelElements"].append({**s["submodelElements"][0], "idShort": "Other"}), "holds 2 structures"),
+    (lambda s: s.update(submodelElements=[]), "holds 0 structures")])
+def test_a_process_graph_the_agents_cannot_take_is_refused_not_taken_for_none(change, said):
+    environment = json.loads(json.dumps(PROCESS))
+    change(next(s for s in environment["submodels"] if s["idShort"] == "ProcessStructures"))
+    with pytest.raises(ValueError, match=said):
+        read(environment, VIAL)
 
 
 def test_an_outcome_not_reported_stops_the_unit_and_a_cycle_is_refused():
@@ -130,7 +141,7 @@ def test_an_outcome_not_reported_stops_the_unit_and_a_cycle_is_refused():
     looped = inspections()
     looped.edges.append(Edge("Rejecting", "Capping"))
     environment = {"assetAdministrationShells": [{"idShort": "Looped"}], "submodels": []}
-    assert read(environment) is None                                   # no ProcessStructure: no graph
+    assert read(environment) is None                                   # no ProcessStructures: no graph
     with pytest.raises(ValueError, match="cycle"):
         from aaspire_mas.line.graph import _acyclic
         _acyclic(looped)
