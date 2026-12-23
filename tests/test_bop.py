@@ -25,7 +25,7 @@ def ids(nodes) -> list[str]:
 
 @pytest.fixture(scope="module")
 def vial():
-    return read(product("Vial2mLAAS"))
+    return read(product("Vial2mL"))
 
 
 def test_the_vials_bill_of_processes_as_read(vial):
@@ -86,7 +86,7 @@ def test_a_missing_result_takes_the_other_branch_and_says_why(vial):
 
 
 def test_a_battery_module_graded_on_its_cells_state_of_health():
-    module = read(product("BatteryModule1AAS"), "Disassembly")
+    module = read(product("BatteryModule1"), "Disassembly")
     for soh, branch, sort in ((92.5, "Reuse", "SortForReuse"), (80.0, "Reuse", "SortForReuse"), (61, "Recycle", "SortForRecycling")):
         walk = Walk(module)
         walk.complete("RemoveLid")
@@ -97,7 +97,7 @@ def test_a_battery_module_graded_on_its_cells_state_of_health():
 
 
 def test_the_battery_pack_calls_its_modules_after_the_busbars():
-    pack = read(product("BatteryPackAAS"), "Disassembly")
+    pack = read(product("BatteryPack"), "Disassembly")
     walk = Walk(pack)
     assert ids(walk.ready()) == ["UnscrewCover", "UnplugHV"]                      # both free at the start
     walk.complete("UnplugHV")
@@ -107,8 +107,8 @@ def test_the_battery_pack_calls_its_modules_after_the_busbars():
     walk.complete("RemoveBusbars")
     calls = [n for n in walk.ready() if n.kind == CALL]
     assert [(n.id, n.part) for n in calls] == [(f"BatteryModule{i}", f"EntryNode/BatteryModule{i}") for i in range(1, 5)]
-    assert read(product("BatteryPackAAS"), "Assembly").archetype == "Assembly"
-    assert read(product("BatteryModule1AAS"), "Assembly") is None                  # none of that archetype
+    assert read(product("BatteryPack"), "Assembly").archetype == "Assembly"
+    assert read(product("BatteryModule1"), "Assembly") is None                  # none of that archetype
 
 
 def test_durations():

@@ -113,7 +113,7 @@ def dmp_executor(dmp: Dmp):
     pytest.importorskip("aas_model")
     from aaspire_mas.line.execute import DmpExecutor
     executor = object.__new__(DmpExecutor)
-    executor.asset, executor._session = "FillingModuleAAS", None
+    executor.asset, executor._session = "FillingModule", None
     executor.invoke, executor.state = dmp.invoke, lambda: dmp.now
     return executor
 
@@ -138,7 +138,7 @@ def test_through_the_dmp_a_step_does_not_clear_an_aborted_module():
     from aaspire_mas.line.execute import ABORTED_MODULE, Failed
     dmp = Dmp(ABORTED_MODULE)
     with pytest.raises(Failed, match="a person's reset"):
-        dmp_executor(dmp)._run(Offer("FillingModuleAAS", "Filling", "Dispensing", True, {}), "unit-1")
+        dmp_executor(dmp)._run(Offer("FillingModule", "Filling", "Filling", True, {}), "unit-1")
     assert [c for c, _ in dmp.calls] == ["Occupy", "Release"]
 
 

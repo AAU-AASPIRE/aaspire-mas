@@ -1,4 +1,4 @@
-"""A product's process graph: the ProcessStructure 2.0 of its Process AAS (Tristan's execution model, spec
+"""A product's process graph: a structure of its Process AAS's ProcessStructures (Tristan's execution model, spec
 section 17; written by pddl-planner's exporter), read as the graph a product agent walks (aaspire-internal
 ppr-planning.md 10.6).
 
@@ -19,7 +19,7 @@ next, not to where or how:
 ``read(process)`` gives the ``ProcessGraph``; ``GraphWalk`` is one unit's way through it, by the spec's rules
 (17.2): an edge is decided when its first process ends (an unguarded one true when it succeeded, a guarded one
 by its guard); a process is reached when all its incoming edges are decided, and runs if at least one is true
-(``Join`` Any, the spec's rule) or every one is (``Join`` All, ppr-planning.md 10.2), else it is skipped and its
+(``Join`` Any, the rule where none is stated) or, where its ``Join`` is All, every one is, else it is skipped and its
 outgoing edges are false. An Outcome guard is true when the first process reported that outcome among its
 results (by its IRI or its name); a Condition the agents cannot evaluate yet, so it is false (never a guess that
 lets a unit on).
@@ -32,10 +32,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from ..units import passed
-from .aas import at, children, meanings, resolve, submodel
+from .aas import at, children, meanings, resolve, semantic_ids, submodel
 from .bop import _required
 
-STRUCTURE = "ProcessStructure"
+STRUCTURES = "ProcessStructures"         # the Process AAS's submodel of its possible structures (plan D77)
+STRUCTURE = "https://smartproductionlab.aau.dk/ProcessStructure/3/0"     # one of them, a collection in it
+BEFORE = "ProcessStructure"             # the one graph as a submodel, before D77: not read
 PROCESS_ASSET_TYPE = "https://smartproductionlab.aau.dk/Process"
 HANDLING = ("Occupying", "Releasing", "Transporting", "MoveToPosition", "Receiving")
 ALL, ANY = "All", "Any"
@@ -85,8 +87,19 @@ class ProcessGraph:
 
 
 def structure(process: dict) -> dict | None:
-    """The Process AAS's ProcessStructure (2.0), if it has one."""
-    return submodel(process, STRUCTURE)
+    """The one structure of the Process AAS's ProcessStructures; None if the AAS has no graph at all (bindings only).
+    A ``ValueError`` where it has one the agents cannot take: of the form before D77, none in it, or several (which of
+    them a unit takes is not decided yet)."""
+    found = submodel(process, STRUCTURES)
+    name = (process.get("assetAdministrationShells") or [{}])[0].get("idShort", "")
+    if found is None:
+        if submodel(process, BEFORE) is not None:
+            raise ValueError(f"{name}: its process graph is of the form before D77 ({BEFORE}); it has to be planned anew")
+        return None
+    structures = [e for e in children(found) if STRUCTURE in semantic_ids(e)]
+    if len(structures) != 1:
+        raise ValueError(f"{name}: {STRUCTURES} holds {len(structures)} structures; the agents take one")
+    return structures[0]
 
 
 def _keys(reference: dict | None) -> list[str]:

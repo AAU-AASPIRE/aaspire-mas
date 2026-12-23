@@ -205,7 +205,7 @@ def test_a_failing_handler_is_traced_and_the_next_message_handled():
 
 def test_an_agent_speaks_as_its_aas_and_is_answered_at_its_address():
     """The frame says AAS IDs (VDI/VDE 2193-1); the transport routes by address; the directory knows both."""
-    module = "https://example.org/aas/FillingModuleAAS"
+    module = "https://example.org/aas/FillingModule"
 
     async def main():
         async with Runtime(tracer=MemoryTracer()) as runtime:
@@ -256,15 +256,15 @@ def test_the_policy_refuses_and_says_by_which_rule():
     from aaspire_mas.policy import GMP, Policy
 
     async def main():
-        policy = Policy(mode=GMP, qualified={"FillingModuleAAS"}, validated={("FillingModuleAAS", "Dispensing")},
-                        ranges={("FillingModuleAAS", "Dispensing", "Volume"): (0.5, 3.0)})
+        policy = Policy(mode=GMP, qualified={"FillingModule"}, validated={("FillingModule", "Filling")},
+                        ranges={("FillingModule", "Filling", "Volume"): (0.5, 3.0)})
         async with Runtime(tracer=MemoryTracer(), policy=policy) as runtime:
             agent = Agent("filling")
             await agent.start()
-            return [agent.permitted("run", resource="FillingModuleAAS", skill="Dispensing", arguments={"Volume": 2.0}),
-                    agent.permitted("run", resource="FillingModuleAAS", skill="Dispensing", arguments={"Volume": 5.0}),
-                    agent.permitted("offer", resource="FillingModuleAAS", skill="BottomUpFilling", built=False),
-                    agent.permitted("offer", resource="StopperingModuleAAS", skill="Stoppering", built=True)], runtime.tracer
+            return [agent.permitted("run", resource="FillingModule", skill="Filling", arguments={"Volume": 2.0}),
+                    agent.permitted("run", resource="FillingModule", skill="Filling", arguments={"Volume": 5.0}),
+                    agent.permitted("offer", resource="FillingModule", skill="BottomUpFilling", built=False),
+                    agent.permitted("offer", resource="StopperingModule", skill="Stoppering", built=True)], runtime.tracer
     answers, tracer = run(main(), SimClock())
     assert answers[0] is None and "outside its validated range" in answers[1]
     assert "not approved" in answers[2] and "not a qualified resource" in answers[3]

@@ -28,7 +28,7 @@ def test_one_vial_talks_to_two_stations_and_the_transport_agent(recording):
     asked = of(one, "callForProposal", "vial-1", "filling")[0]["elements"]
     assert asked["Capability"] == "Filling" and asked["Properties"]["FillVolume"] == 2.0      # the product's AAS
     offered = of(one, "proposal", "filling")[0]["elements"]["Offer"]
-    assert offered["Skill"] == "Dispensing" and offered["Arguments"] == {"Volume": 2.0}       # the module's AAS
+    assert offered["Skill"] == "Filling" and offered["Arguments"] == {"Volume": 2.0}       # the module's AAS
     quote = next(m["elements"]["Quote"] for m in of(one, "inform", "filling") if m["elements"]["Quote"]["Skill"])
     assert quote["Duration"] == pytest.approx(8.6) and quote["Kind"] == "Ready"
     assert all(0 <= m["t"] <= one["end"] for m in one["messages"])

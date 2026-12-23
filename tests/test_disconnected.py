@@ -212,9 +212,9 @@ def test_the_line_stops_without_a_module_that_is_away(resources):
 
 # A batch on the lab's table with one of its two stoppering modules unplugged and plugged in again ---------------
 
-STATIONS = {"LoadingModuleAAS": "Infeed", "FillingModuleAAS": "Filling", "StopperingModuleAAS": "Stoppering",
-            "Stoppering2ModuleAAS": "Stoppering2", "CappingModuleAAS": "Capping", "InspectionModuleAAS": "Inspection",
-            "UnloadingModuleAAS": "Outfeed"}
+STATIONS = {"LoadingModule": "Infeed", "FillingModule": "Filling", "StopperingModule": "Stoppering",
+            "Stoppering2Module": "Stoppering2", "CappingModule": "Capping", "InspectionModule": "Inspection",
+            "UnloadingModule": "Outfeed"}
 SECONDS = {"Loading": 2.0, "Filling": 4.0, "Stoppering": 8.0, "Capping": 3.0, "Inspection": 2.0, "Unloading": 2.0}
 
 
@@ -226,12 +226,12 @@ def unplugged_batch(units: int = 9, unplug: float = 32.0, plug_in: float = 62.0,
     from aaspire_mas.line.aas import is_module
     found, _ = example_line.build()
     modules = {k: v for k, v in found.items() if is_module(v)}
-    for name, capability in (("LoadingModuleAAS", "Loading"), ("UnloadingModuleAAS", "Unloading")):
-        modules[name] = stand_in(modules["InspectionModuleAAS"], name, capability)
-    second = copy.deepcopy(modules["StopperingModuleAAS"])
+    for name, capability in (("LoadingModule", "Loading"), ("UnloadingModule", "Unloading")):
+        modules[name] = stand_in(modules["InspectionModule"], name, capability)
+    second = copy.deepcopy(modules["StopperingModule"])
     shell = second["assetAdministrationShells"][0]
-    shell.update(id=shell["id"] + "2", idShort="Stoppering2ModuleAAS")
-    modules["Stoppering2ModuleAAS"] = registered(second, True)
+    shell.update(id=shell["id"] + "2", idShort="Stoppering2Module")
+    modules["Stoppering2Module"] = registered(second, True)
 
     async def main():
         async with Runtime(tracer=MemoryTracer()) as runtime:
@@ -247,7 +247,7 @@ def unplugged_batch(units: int = 9, unplug: float = 32.0, plug_in: float = 62.0,
             await manager.start()
             try:
                 began, said = runtime.clock.monotonic(), []
-                await manager.place("Vial2mLAAS", units)
+                await manager.place("Vial2mL", units)
                 agent = manager.agents[shell["id"]]
 
                 async def person():
@@ -287,10 +287,10 @@ def test_a_batch_goes_on_with_the_other_module_while_one_is_unplugged():
     assert ran["complete"] == [True] * 9 and ran["collisions"] == []
     assert ran["said"] == [("away", False, False), ("back", True, False, True), ("reset", True)] and ran["ok"]
     zero = ran["began"] + ran["wall"]
-    second = [(s["outcome"], s["start"] - zero) for s in ran["steps"] if s["resource"] == "stoppering2moduleaas"]
+    second = [(s["outcome"], s["start"] - zero) for s in ran["steps"] if s["resource"] == "stoppering2module"]
     assert [o for o, start in second if start < ran["unplug"]] == ["failed"]       # unplugged during its step
     failed = next(s["unit"] for s in ran["steps"] if s["outcome"] == "failed")
     assert [s["resource"] for s in ran["steps"] if s["unit"] == failed and s["step"] == "Stoppering"] == [
-        "stoppering2moduleaas", "stopperingmoduleaas"]                             # done by the other one
+        "stoppering2module", "stopperingmodule"]                             # done by the other one
     assert not any(ran["unplug"] < start < ran["reset"] for _, start in second)    # back, not yet reset: no step
     assert "done" in [o for o, start in second if start > ran["reset"]]            # reset: it has its share again

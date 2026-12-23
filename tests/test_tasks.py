@@ -9,9 +9,9 @@ from aaspire_mas.line.tasks import WalkGraph
 from aaspire_mas.protocols import bidding as b
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
-GRAPH_VIAL = json.loads((FIXTURES / "graph" / "Vial2mLAAS.json").read_text(encoding="utf-8"))
-PROCESS = json.loads((FIXTURES / "graph" / "Vial2mLProcessAAS.json").read_text(encoding="utf-8"))
-BOP_VIAL = json.loads((FIXTURES / "bop" / "Vial2mLAAS.json").read_text(encoding="utf-8"))
+GRAPH_VIAL = json.loads((FIXTURES / "graph" / "Vial2mL.json").read_text(encoding="utf-8"))
+PROCESS = json.loads((FIXTURES / "graph" / "Vial2mLProcess.json").read_text(encoding="utf-8"))
+BOP_VIAL = json.loads((FIXTURES / "bop" / "Vial2mL.json").read_text(encoding="utf-8"))
 LAB = "https://smartproductionlab.aau.dk/semantics/"
 
 

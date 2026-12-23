@@ -1,6 +1,6 @@
 """python -m aaspire_mas: the line's agents, started in the order they need each other.
 
-    python -m aaspire_mas --aas http://localhost:8081 --transport inprocess --executor simulated --order Vial2mLAAS:3
+    python -m aaspire_mas --aas http://localhost:8081 --transport inprocess --executor simulated --order Vial2mL:3
     python -m aaspire_mas --aas http://aas-environment:8081 --mqtt mosquitto:1883 --connect tcp/zenohd:7447 \\
         --mongo mongodb://mongo:27017 --http 8095                                       # the lab stack
 

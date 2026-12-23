@@ -4,7 +4,7 @@
       "assetInformation": {
         "assetKind": "Type",
         "assetType": "https://smartproductionlab.aau.dk/Product/VialProduct",
-        "globalAssetId": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS"
+        "globalAssetId": "https://smartproductionlab.aau.dk/aas/Vial2mL"
       },
       "derivedFrom": {
         "keys": [
@@ -27,15 +27,15 @@
           "text": "Vial 2 mL"
         }
       ],
-      "id": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS",
-      "idShort": "Vial2mLAAS",
+      "id": "https://smartproductionlab.aau.dk/aas/Vial2mL",
+      "idShort": "Vial2mL",
       "modelType": "AssetAdministrationShell",
       "submodels": [
         {
           "keys": [
             {
               "type": "Submodel",
-              "value": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS/submodels/CapabilityDescription"
+              "value": "https://smartproductionlab.aau.dk/aas/Vial2mL/submodels/CapabilityDescription"
             }
           ],
           "type": "ModelReference"
@@ -44,7 +44,7 @@
           "keys": [
             {
               "type": "Submodel",
-              "value": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS/submodels/HierarchicalStructures"
+              "value": "https://smartproductionlab.aau.dk/aas/Vial2mL/submodels/HierarchicalStructures"
             }
           ],
           "type": "ModelReference"
@@ -53,7 +53,7 @@
           "keys": [
             {
               "type": "Submodel",
-              "value": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS/submodels/Nameplate"
+              "value": "https://smartproductionlab.aau.dk/aas/Vial2mL/submodels/Nameplate"
             }
           ],
           "type": "ModelReference"
@@ -62,7 +62,7 @@
           "keys": [
             {
               "type": "Submodel",
-              "value": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS/submodels/ProcessParameters"
+              "value": "https://smartproductionlab.aau.dk/aas/Vial2mL/submodels/ProcessParameters"
             }
           ],
           "type": "ModelReference"
@@ -71,7 +71,7 @@
           "keys": [
             {
               "type": "Submodel",
-              "value": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS/submodels/Variables"
+              "value": "https://smartproductionlab.aau.dk/aas/Vial2mL/submodels/Variables"
             }
           ],
           "type": "ModelReference"
@@ -96,7 +96,7 @@
           "text": "Definition of the Submodel CapabilityDescription identified by its semanticId. The Submodel idShort can be picked freely."
         }
       ],
-      "id": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS/submodels/CapabilityDescription",
+      "id": "https://smartproductionlab.aau.dk/aas/Vial2mL/submodels/CapabilityDescription",
       "idShort": "CapabilityDescription",
       "modelType": "Submodel",
       "semanticId": {
@@ -785,7 +785,7 @@
                                         "keys": [
                                           {
                                             "type": "Submodel",
-                                            "value": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS/submodels/CapabilityDescription"
+                                            "value": "https://smartproductionlab.aau.dk/aas/Vial2mL/submodels/CapabilityDescription"
                                           },
                                           {
                                             "type": "SubmodelElementCollection",
@@ -835,7 +835,7 @@
                                     "keys": [
                                       {
                                         "type": "Submodel",
-                                        "value": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS/submodels/CapabilityDescription"
+                                        "value": "https://smartproductionlab.aau.dk/aas/Vial2mL/submodels/CapabilityDescription"
                                       },
                                       {
                                         "type": "SubmodelElementCollection",
@@ -957,7 +957,7 @@
                                         "keys": [
                                           {
                                             "type": "Submodel",
-                                            "value": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS/submodels/CapabilityDescription"
+                                            "value": "https://smartproductionlab.aau.dk/aas/Vial2mL/submodels/CapabilityDescription"
                                           },
                                           {
                                             "type": "SubmodelElementCollection",
@@ -1495,7 +1495,7 @@
                                         "keys": [
                                           {
                                             "type": "Submodel",
-                                            "value": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS/submodels/CapabilityDescription"
+                                            "value": "https://smartproductionlab.aau.dk/aas/Vial2mL/submodels/CapabilityDescription"
                                           },
                                           {
                                             "type": "SubmodelElementCollection",
@@ -2026,7 +2026,7 @@
                                         "keys": [
                                           {
                                             "type": "Submodel",
-                                            "value": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS/submodels/CapabilityDescription"
+                                            "value": "https://smartproductionlab.aau.dk/aas/Vial2mL/submodels/CapabilityDescription"
                                           },
                                           {
                                             "type": "SubmodelElementCollection",
@@ -2549,7 +2549,7 @@
                                         "keys": [
                                           {
                                             "type": "Submodel",
-                                            "value": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS/submodels/CapabilityDescription"
+                                            "value": "https://smartproductionlab.aau.dk/aas/Vial2mL/submodels/CapabilityDescription"
                                           },
                                           {
                                             "type": "SubmodelElementCollection",
@@ -2694,7 +2694,7 @@
                                         "keys": [
                                           {
                                             "type": "Submodel",
-                                            "value": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS/submodels/CapabilityDescription"
+                                            "value": "https://smartproductionlab.aau.dk/aas/Vial2mL/submodels/CapabilityDescription"
                                           },
                                           {
                                             "type": "SubmodelElementCollection",
@@ -2771,7 +2771,7 @@
           "text": "The Submodel HierarchicalStructures identified by its semanticId. The Submodel idShort can be picked freely."
         }
       ],
-      "id": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS/submodels/HierarchicalStructures",
+      "id": "https://smartproductionlab.aau.dk/aas/Vial2mL/submodels/HierarchicalStructures",
       "idShort": "HierarchicalStructures",
       "modelType": "Submodel",
       "semanticId": {
@@ -3054,7 +3054,7 @@
           "text": "Contains the nameplate information attached to the product"
         }
       ],
-      "id": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS/submodels/Nameplate",
+      "id": "https://smartproductionlab.aau.dk/aas/Vial2mL/submodels/Nameplate",
       "idShort": "Nameplate",
       "modelType": "Submodel",
       "semanticId": {
@@ -3522,7 +3522,7 @@
           "text": "The Submodel provides all the necessary parameters in a structured form that are required for the manufacture of any product"
         }
       ],
-      "id": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS/submodels/ProcessParameters",
+      "id": "https://smartproductionlab.aau.dk/aas/Vial2mL/submodels/ProcessParameters",
       "idShort": "ProcessParameters",
       "modelType": "Submodel",
       "semanticId": {
@@ -3859,7 +3859,7 @@
                             "keys": [
                               {
                                 "type": "Submodel",
-                                "value": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS/submodels/HierarchicalStructures"
+                                "value": "https://smartproductionlab.aau.dk/aas/Vial2mL/submodels/HierarchicalStructures"
                               },
                               {
                                 "type": "Entity",
@@ -3979,7 +3979,7 @@
                             "keys": [
                               {
                                 "type": "Submodel",
-                                "value": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS/submodels/HierarchicalStructures"
+                                "value": "https://smartproductionlab.aau.dk/aas/Vial2mL/submodels/HierarchicalStructures"
                               },
                               {
                                 "type": "Entity",
@@ -4036,7 +4036,7 @@
                             "keys": [
                               {
                                 "type": "Submodel",
-                                "value": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS/submodels/ProcessParameters"
+                                "value": "https://smartproductionlab.aau.dk/aas/Vial2mL/submodels/ProcessParameters"
                               },
                               {
                                 "type": "SubmodelElementCollection",
@@ -4084,7 +4084,7 @@
                     "keys": [
                       {
                         "type": "Submodel",
-                        "value": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS/submodels/CapabilityDescription"
+                        "value": "https://smartproductionlab.aau.dk/aas/Vial2mL/submodels/CapabilityDescription"
                       },
                       {
                         "type": "SubmodelElementCollection",
@@ -4409,7 +4409,7 @@
                             "keys": [
                               {
                                 "type": "Submodel",
-                                "value": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS/submodels/HierarchicalStructures"
+                                "value": "https://smartproductionlab.aau.dk/aas/Vial2mL/submodels/HierarchicalStructures"
                               },
                               {
                                 "type": "Entity",
@@ -4512,7 +4512,7 @@
                     "keys": [
                       {
                         "type": "Submodel",
-                        "value": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS/submodels/CapabilityDescription"
+                        "value": "https://smartproductionlab.aau.dk/aas/Vial2mL/submodels/CapabilityDescription"
                       },
                       {
                         "type": "SubmodelElementCollection",
@@ -4837,7 +4837,7 @@
                             "keys": [
                               {
                                 "type": "Submodel",
-                                "value": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS/submodels/HierarchicalStructures"
+                                "value": "https://smartproductionlab.aau.dk/aas/Vial2mL/submodels/HierarchicalStructures"
                               },
                               {
                                 "type": "Entity",
@@ -4940,7 +4940,7 @@
                     "keys": [
                       {
                         "type": "Submodel",
-                        "value": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS/submodels/CapabilityDescription"
+                        "value": "https://smartproductionlab.aau.dk/aas/Vial2mL/submodels/CapabilityDescription"
                       },
                       {
                         "type": "SubmodelElementCollection",
@@ -5238,7 +5238,7 @@
                     "keys": [
                       {
                         "type": "Submodel",
-                        "value": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS/submodels/CapabilityDescription"
+                        "value": "https://smartproductionlab.aau.dk/aas/Vial2mL/submodels/CapabilityDescription"
                       },
                       {
                         "type": "SubmodelElementCollection",
@@ -5269,7 +5269,7 @@
           "text": "An asset's runtime data: time series of its state, measurements and logs, and its state as the knowledge graph keeps it."
         }
       ],
-      "id": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS/submodels/Variables",
+      "id": "https://smartproductionlab.aau.dk/aas/Vial2mL/submodels/Variables",
       "idShort": "Variables",
       "modelType": "Submodel",
       "semanticId": {
@@ -6547,7 +6547,7 @@
             "keys": [
               {
                 "type": "AssetAdministrationShell",
-                "value": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS"
+                "value": "https://smartproductionlab.aau.dk/aas/Vial2mL"
               }
             ],
             "type": "ModelReference"
@@ -6697,7 +6697,7 @@
                     "keys": [
                       {
                         "type": "AssetAdministrationShell",
-                        "value": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS"
+                        "value": "https://smartproductionlab.aau.dk/aas/Vial2mL"
                       }
                     ],
                     "type": "ModelReference"
@@ -6725,7 +6725,7 @@
                     "keys": [
                       {
                         "type": "Submodel",
-                        "value": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS/submodels/ProcessParameters"
+                        "value": "https://smartproductionlab.aau.dk/aas/Vial2mL/submodels/ProcessParameters"
                       },
                       {
                         "type": "SubmodelElementCollection",
@@ -6780,7 +6780,7 @@
                         "keys": [
                           {
                             "type": "Submodel",
-                            "value": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS/submodels/CapabilityDescription"
+                            "value": "https://smartproductionlab.aau.dk/aas/Vial2mL/submodels/CapabilityDescription"
                           },
                           {
                             "type": "SubmodelElementCollection",
@@ -6927,7 +6927,7 @@
                     "keys": [
                       {
                         "type": "AssetAdministrationShell",
-                        "value": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS"
+                        "value": "https://smartproductionlab.aau.dk/aas/Vial2mL"
                       }
                     ],
                     "type": "ModelReference"
@@ -6955,7 +6955,7 @@
                     "keys": [
                       {
                         "type": "Submodel",
-                        "value": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS/submodels/ProcessParameters"
+                        "value": "https://smartproductionlab.aau.dk/aas/Vial2mL/submodels/ProcessParameters"
                       },
                       {
                         "type": "SubmodelElementCollection",
@@ -7010,7 +7010,7 @@
                         "keys": [
                           {
                             "type": "Submodel",
-                            "value": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS/submodels/CapabilityDescription"
+                            "value": "https://smartproductionlab.aau.dk/aas/Vial2mL/submodels/CapabilityDescription"
                           },
                           {
                             "type": "SubmodelElementCollection",
@@ -7157,7 +7157,7 @@
                     "keys": [
                       {
                         "type": "AssetAdministrationShell",
-                        "value": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS"
+                        "value": "https://smartproductionlab.aau.dk/aas/Vial2mL"
                       }
                     ],
                     "type": "ModelReference"
@@ -7185,7 +7185,7 @@
                     "keys": [
                       {
                         "type": "Submodel",
-                        "value": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS/submodels/ProcessParameters"
+                        "value": "https://smartproductionlab.aau.dk/aas/Vial2mL/submodels/ProcessParameters"
                       },
                       {
                         "type": "SubmodelElementCollection",
@@ -7240,7 +7240,7 @@
                         "keys": [
                           {
                             "type": "Submodel",
-                            "value": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS/submodels/CapabilityDescription"
+                            "value": "https://smartproductionlab.aau.dk/aas/Vial2mL/submodels/CapabilityDescription"
                           },
                           {
                             "type": "SubmodelElementCollection",
@@ -7387,7 +7387,7 @@
                     "keys": [
                       {
                         "type": "AssetAdministrationShell",
-                        "value": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS"
+                        "value": "https://smartproductionlab.aau.dk/aas/Vial2mL"
                       }
                     ],
                     "type": "ModelReference"
@@ -7415,7 +7415,7 @@
                     "keys": [
                       {
                         "type": "Submodel",
-                        "value": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS/submodels/ProcessParameters"
+                        "value": "https://smartproductionlab.aau.dk/aas/Vial2mL/submodels/ProcessParameters"
                       },
                       {
                         "type": "SubmodelElementCollection",
@@ -7470,7 +7470,7 @@
                         "keys": [
                           {
                             "type": "Submodel",
-                            "value": "https://smartproductionlab.aau.dk/aas/Vial2mLAAS/submodels/CapabilityDescription"
+                            "value": "https://smartproductionlab.aau.dk/aas/Vial2mL/submodels/CapabilityDescription"
                           },
                           {
                             "type": "SubmodelElementCollection",

@@ -27,15 +27,15 @@ from aaspire_mas.line.tasks import WalkGraph                                 # n
 from aaspire_mas.trace import MemoryTracer, verify                           # noqa: E402
 
 HERE = Path(__file__).resolve().parent / "fixtures" / "graph"
-VIAL = json.loads((HERE / "Vial2mLAAS.json").read_text(encoding="utf-8"))
-PROCESS = json.loads((HERE / "Vial2mLProcessAAS.json").read_text(encoding="utf-8"))
+VIAL = json.loads((HERE / "Vial2mL.json").read_text(encoding="utf-8"))
+PROCESS = json.loads((HERE / "Vial2mLProcess.json").read_text(encoding="utf-8"))
 LAB = "https://smartproductionlab.aau.dk/semantics/"
-GOOD = {"Dispensing": {"FillResult": LAB + "InTolerance"}, "Inspection": {"InspectionResult": "Passed"}}
+GOOD = {"Filling": {"FillResult": LAB + "InTolerance"}, "Inspection": {"InspectionResult": "Passed"}}
 STEPS = ["Loading", "Filling", "Stoppering", "Capping", "Capture", "Unloading"]
 
 
 def stand_in(env: dict, name: str, capability: str) -> dict:
-    text = json.dumps(env).replace("InspectionModuleAAS", name).replace('/semantics/Inspection"', f'/semantics/{capability}"')
+    text = json.dumps(env).replace("InspectionModule", name).replace('/semantics/Inspection"', f'/semantics/{capability}"')
     old = env["assetAdministrationShells"][0]["id"]
     return json.loads(text.replace(old, old + name))
 
@@ -46,8 +46,8 @@ def line():
     modules = {k: v for k, v in resources.items() if is_module(v)}
     placed = [*modules.values(), example_line.table(), example_line.line(resources)]
     stations = {name: station(placed, name) for name in modules}
-    modules["LoadingModuleAAS"] = stand_in(modules["InspectionModuleAAS"], "LoadingModuleAAS", "Loading")
-    modules["UnloadingModuleAAS"] = stand_in(modules["InspectionModuleAAS"], "UnloadingModuleAAS", "Unloading")
+    modules["LoadingModule"] = stand_in(modules["InspectionModule"], "LoadingModule", "Loading")
+    modules["UnloadingModule"] = stand_in(modules["InspectionModule"], "UnloadingModule", "Unloading")
     return modules, stations
 
 
@@ -76,8 +76,8 @@ def test_a_planned_vial_walks_its_process_graph_on_the_aas_lines_resource_agents
     (vial,), tracer = produce(line, GOOD)
     assert [(d.step, d.outcome) for d in vial.history] == [(s, "done") for s in STEPS], vial.history
     assert vial.complete
-    assert [d.resource for d in vial.history][1:5] == ["fillingmoduleaas", "stopperingmoduleaas", "cappingmoduleaas",
-                                                       "inspectionmoduleaas"]
+    assert [d.resource for d in vial.history][1:5] == ["fillingmodule", "stopperingmodule", "cappingmodule",
+                                                       "inspectionmodule"]
     steps = {e["node"]: e.get("refines") for e in tracer.where(kind="unit") if e.get("event") == "step"}
     assert steps["Filling"] == "Steps/Step_0000" and steps["Capture"] == "Steps/Step_0003"
     chosen = [d for d in tracer.where(kind="decision") if d["what"] == "next step"]
@@ -113,10 +113,10 @@ def timed(env: dict, skill: str, expression: str) -> dict:
 
 
 def test_a_station_quotes_its_skills_expected_duration_for_the_steps_own_values(line):
-    """The filling's Dispensing as its spec times it (needle down and up at the axis speed, the dose at the flow
+    """The filling's Filling as its spec times it (needle down and up at the axis speed, the dose at the flow
     rate): the vial's 2 mL make 8.6 s, which the vial's plan and bookings count."""
     modules, stations = line
-    timed_line = ({**modules, "FillingModuleAAS": timed(modules["FillingModuleAAS"], "Dispensing", "Volume / 1 + 6.6")},
+    timed_line = ({**modules, "FillingModule": timed(modules["FillingModule"], "Filling", "Volume / 1 + 6.6")},
                   stations)
     (vial,), tracer = produce(timed_line, GOOD)
     assert vial.complete
@@ -131,7 +131,7 @@ def test_a_station_corrects_its_expected_duration_by_the_runs_it_measured(line):
     """The filling expected at 8.6 s runs in 1 s (simulated): after the first vial's, the next vials' plans count
     1 s for it; the capping, which its AAS gives no time for, is quoted at what it measured too."""
     modules, stations = line
-    timed_line = ({**modules, "FillingModuleAAS": timed(modules["FillingModuleAAS"], "Dispensing", "Volume / 1 + 6.6")},
+    timed_line = ({**modules, "FillingModule": timed(modules["FillingModule"], "Filling", "Volume / 1 + 6.6")},
                   stations)
     vials, tracer = produce(timed_line, GOOD, units=3)
     assert all(v.complete for v in vials)
@@ -145,8 +145,8 @@ def test_a_station_corrects_its_expected_duration_by_the_runs_it_measured(line):
 
 # On the planar table: one transport agent, a product agent per unit on its shuttle -------------------------------
 
-AT = {"LoadingModuleAAS": "Infeed", "FillingModuleAAS": "Filling", "StopperingModuleAAS": "Stoppering",
-      "CappingModuleAAS": "Capping", "InspectionModuleAAS": "Inspection", "UnloadingModuleAAS": "Outfeed"}
+AT = {"LoadingModule": "Infeed", "FillingModule": "Filling", "StopperingModule": "Stoppering",
+      "CappingModule": "Capping", "InspectionModule": "Inspection", "UnloadingModule": "Outfeed"}
 
 
 def on_the_table(line, results: dict, units: int = 3, shuttles: int = 3, table: str = "lab"):
@@ -228,7 +228,7 @@ def test_the_manager_puts_the_modules_on_the_table_without_an_agent_per_shuttle_
     modules, _ = line
     shuttles = example_line.shuttles()
     # a second inspection module beside the line, at no station (its point's station is the first one's)
-    beside = stand_in(modules["InspectionModuleAAS"], "Inspection2ModuleAAS", "Inspection")
+    beside = stand_in(modules["InspectionModule"], "Inspection2Module", "Inspection")
     envs = [*modules.values(), beside, *shuttles.values(), example_line.table(), VIAL, PROCESS]
 
     async def main():
@@ -241,20 +241,20 @@ def test_the_manager_puts_the_modules_on_the_table_without_an_agent_per_shuttle_
             manager.executor_for = lambda env: SimulatedExecutor(1.0, results=GOOD)
             await manager.start()
             try:
-                await manager.place("Vial2mLAAS", 3)
+                await manager.place("Vial2mL", 3)
                 await asyncio.wait_for(manager.batches[0].done.wait(), 3600)
                 await asyncio.sleep(0.5)
                 return manager, sorted(manager.resources()), list(manager.orders), manager.transport
             finally:
                 await manager.stop()
     manager, resources, units, transport = run(main(), SimClock())
-    assert resources == sorted([*(name.lower() for name in modules), "inspection2moduleaas"])   # none per shuttle or the table
+    assert resources == sorted([*(name.lower() for name in modules), "inspection2module"])   # none per shuttle or the table
     assert transport.stations == {name.lower(): station for name, station in AT.items()}
     assert transport.aas_id == example_line.table()["assetAdministrationShells"][0]["id"]    # it speaks as the table
     assert len(units) == 3 and all(isinstance(u, PlannedProduct) for u in units)
     assert all(u.complete and [d.step for d in u.history] == STEPS for u in units), \
         [[(d.step, d.outcome, d.detail) for d in u.history] for u in units]
-    assert not any(d.resource == "inspection2moduleaas" for u in units for d in u.history)   # not on the table
+    assert not any(d.resource == "inspection2module" for u in units for d in u.history)   # not on the table
     # the table moves as its AAS says, and quotes its travel by the AAS's formula; the units plan with the quotes
     assert transport.port.travel_time == "Route * TravelSlack + TravelOverhead"
     assert (transport.port.timing.speed, transport.port.timing.accel, transport.port.slack) == (0.5, 2.0, 1.3)
@@ -299,9 +299,9 @@ def test_the_table_as_its_pmc_has_it_is_described_on_the_aas_server():
     server = Server(before)
     done = describe_table(server, 3, 4, (), [3, 1, 2])
     names = sorted(s["idShort"] for s in server.shells.values())
-    assert names == ["PlanarShuttle1AAS", "PlanarShuttle2AAS", "PlanarShuttle3AAS", "PlanarTableAAS"], names
+    assert names == ["PlanarShuttle1", "PlanarShuttle2", "PlanarShuttle3", "PlanarTable"], names
     assert sum(d.startswith("DELETE") for d in done) == 3
-    table = next(s for s in server.shells.values() if s["idShort"] == "PlanarTableAAS")
+    table = next(s for s in server.shells.values() if s["idShort"] == "PlanarTable")
     env = {"assetAdministrationShells": [table],
            "submodels": [server.submodels[r["keys"][0]["value"]] for r in table["submodels"]]}
     entries = {e["idShort"]: (at(e, "Value") or {}).get("value") for e in children(submodel(env, "Parameters"))}

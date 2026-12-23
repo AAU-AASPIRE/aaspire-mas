@@ -4,7 +4,7 @@ product agent or whoever orders in another (it connects), with the lab stack on 
 HTTP as well. The example line's shuttles carry the vial between the modules (their transports are in
 the history beside the steps).
 
-    python -m pytest line-agents/tests/test_processes.py
+    python -m pytest tests/test_processes.py --stack
 """
 import json
 import os
@@ -33,7 +33,9 @@ HANDLING = ("Receiving", "Transporting", "Releasing")          # what carries th
 
 
 @pytest.fixture
-def manager(tmp_path):
+def manager(tmp_path, request):
+    if not request.config.getoption("--stack"):
+        pytest.skip("Pass --stack to run orders against the lab stack on this computer")
     try:
         urllib.request.urlopen(f"{AAS}/shells?limit=1", timeout=3).close()
     except OSError:
@@ -74,14 +76,14 @@ async def connected(runtime):
 """
 
 ORDER = CONNECT + """
-from aaspire_mas.line.aas import AasServer
+from aaspire_mas.line.aas import AasServer, is_module_type, is_type
 from aaspire_mas.line.product import ProductAgent
 
 aas, endpoint = sys.argv[2], sys.argv[3]
 server = AasServer(aas)
 shells = server.shells()
-modules = [s["idShort"] for s in shells if (s.get("assetInformation", {}).get("assetType") or "").endswith("Resource/Module")]
-product = server.environment(next(s for s in shells if s["idShort"] == "Vial2mLAAS"))
+modules = [s["idShort"] for s in shells if not is_type(s) and is_module_type(s.get("assetInformation", {}).get("assetType") or "")]
+product = server.environment(next(s for s in shells if s["idShort"] == "Vial2mL"))
 
 async def order():
     async with Runtime(ZenohTransport(connect=[endpoint])) as runtime:
@@ -98,13 +100,13 @@ if __name__ == "__main__":
 
 
 # The line has two stoppering modules (since 11 Dec 2026; the slowest step): either may win the Stoppering step.
-STOPPERING = {"StopperingModuleAAS", "Stoppering2ModuleAAS"}
+STOPPERING = {"StopperingModule", "Stoppering2Module"}
 
 
 def test_a_product_agent_in_another_process_orders_over_zenoh(manager, tmp_path):
     """The product agent in a process of its own: no message is handed over inside one process."""
     endpoint, started, _ = manager
-    assert "fillingmoduleaas" in started, started
+    assert "fillingmodule" in started, started
     script = tmp_path / "order.py"
     script.write_text(ORDER, encoding="utf-8")
     done = subprocess.run([sys.executable, str(script), str(Path(__file__).resolve().parents[1]), AAS, endpoint], cwd=ROOT,
@@ -115,7 +117,7 @@ def test_a_product_agent_in_another_process_orders_over_zenoh(manager, tmp_path)
     steps = [h for h in history if h[0] not in HANDLING]
     assert [h[0] for h in steps] == ["Filling", "Stoppering", "Capping", "Inspection"], history
     assert all(h[2] == "done" for h in steps) and [h[1] for h in steps[::2]] == [
-        "FillingModuleAAS", "CappingModuleAAS"] and steps[3][1] == "InspectionModuleAAS", history
+        "FillingModule", "CappingModule"] and steps[3][1] == "InspectionModule", history
     assert steps[1][1] in STOPPERING, history
     carried = [h for h in history if h[0] in HANDLING]
     assert carried and all(h[2] == "done" for h in carried) and len({h[1] for h in carried}) == 1, history
@@ -129,7 +131,7 @@ received = []
 
 class Order(OneShot):
     async def run(self):
-        await self.send(order_message(self.agent.address, "orders", "Vial2mLAAS", 2))
+        await self.send(order_message(self.agent.address, "orders", "Vial2mL", 2))
         while len(received) < 3:                     # the confirmation, then one report per vial
             m = await self.receive(timeout=120)
             if m is None:
@@ -164,12 +166,12 @@ def test_an_order_from_another_process_gets_a_product_agent_per_vial(manager, tm
     received = json.loads(found[len("RECEIVED "):])
     assert received[0][0] == "agree" and received[0][2] == ["Agents"]
     assert sorted(m[0] for m in received[1:]) == ["inform", "inform"], received
-    assert all(m[1].startswith("vial2mlaas-") for m in received[1:])
+    assert all(m[1].startswith("vial2ml-") for m in received[1:])
 
 
 def test_an_order_over_http(manager):
     _, _, http = manager
-    request = urllib.request.Request(f"http://localhost:{http}/orders", json.dumps({"product": "Vial2mLAAS"}).encode(),
+    request = urllib.request.Request(f"http://localhost:{http}/orders", json.dumps({"product": "Vial2mL"}).encode(),
                                      method="POST", headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(request, timeout=10) as answer:
         assert answer.status == 201
@@ -184,10 +186,10 @@ def test_an_order_over_http(manager):
         time.sleep(1)
     assert mine["done"], mine
     resources = [s["resource"] for s in mine["steps"] if s["step"] not in HANDLING]
-    assert resources[0] == "FillingModuleAAS" and resources[1] in STOPPERING and resources[2:] == [
-        "CappingModuleAAS", "InspectionModuleAAS"], resources
+    assert resources[0] == "FillingModule" and resources[1] in STOPPERING and resources[2:] == [
+        "CappingModule", "InspectionModule"], resources
     assert {s["resource"] for s in mine["steps"] if s["step"] in HANDLING} <= {
-        "PlanarShuttle1AAS", "PlanarShuttle2AAS", "PlanarShuttle3AAS"}
+        "PlanarShuttle1", "PlanarShuttle2", "PlanarShuttle3"}
     request = urllib.request.Request(f"http://localhost:{http}/orders", json.dumps({"product": "NoSuchProduct"}).encode(),
                                      method="POST", headers={"Content-Type": "application/json"})
     with pytest.raises(urllib.error.HTTPError) as refused:

@@ -54,15 +54,15 @@ def with_point_at(env: dict, x: float, y: float) -> dict:
 def modules() -> dict:
     """The lab's modules on 22 Dec: two stoppering modules (W2, E3), filling (N2), capping (N1), the two robots."""
     found = {k: v for k, v in example_line.build()[0].items() if is_module(v)}
-    second = json.loads(json.dumps(found["StopperingModuleAAS"]).replace("StopperingModuleAAS", "Stoppering2ModuleAAS"))
+    second = json.loads(json.dumps(found["StopperingModule"]).replace("StopperingModule", "Stoppering2Module"))
     return {
-        "LoadingModuleAAS": with_point_at(stand_in(found["InspectionModuleAAS"], "LoadingModuleAAS", "Loading"), 120, 120),
-        "UnloadingModuleAAS": with_point_at(stand_in(found["InspectionModuleAAS"], "UnloadingModuleAAS", "Unloading"), 600, 120),
-        "StopperingModuleAAS": beside(found["StopperingModuleAAS"], "west", 1),
-        "Stoppering2ModuleAAS": beside(second, "east", 2),
-        "FillingModuleAAS": beside(found["FillingModuleAAS"], "north", 1),
-        "CappingModuleAAS": beside(found["CappingModuleAAS"], "north", 0),
-        "InspectionModuleAAS": beside(found["InspectionModuleAAS"], "east", 1)}
+        "LoadingModule": with_point_at(stand_in(found["InspectionModule"], "LoadingModule", "Loading"), 120, 120),
+        "UnloadingModule": with_point_at(stand_in(found["InspectionModule"], "UnloadingModule", "Unloading"), 600, 120),
+        "StopperingModule": beside(found["StopperingModule"], "west", 1),
+        "Stoppering2Module": beside(second, "east", 2),
+        "FillingModule": beside(found["FillingModule"], "north", 1),
+        "CappingModule": beside(found["CappingModule"], "north", 0),
+        "InspectionModule": beside(found["InspectionModule"], "east", 1)}
 
 
 def stations(modules: dict):
@@ -71,9 +71,9 @@ def stations(modules: dict):
 
 def test_a_station_for_each_module_named_as_it_turned_to_its_side_and_the_ends_any_way(modules):
     named, docks, assumed = stations(modules)
-    assert named == {"loadingmoduleaas": "Infeed", "unloadingmoduleaas": "Outfeed", "stopperingmoduleaas": "Stoppering",
-                     "stoppering2moduleaas": "Stoppering2", "fillingmoduleaas": "Filling", "cappingmoduleaas": "Capping",
-                     "inspectionmoduleaas": "Inspection"} and assumed == []
+    assert named == {"loadingmodule": "Infeed", "unloadingmodule": "Outfeed", "stopperingmodule": "Stoppering",
+                     "stoppering2module": "Stoppering2", "fillingmodule": "Filling", "cappingmodule": "Capping",
+                     "inspectionmodule": "Inspection"} and assumed == []
     assert {s: d[2] for s, d in docks.items()} == {
         "Infeed": None, "Outfeed": None, "Stoppering": TURNED["west"], "Stoppering2": TURNED["east"],
         "Filling": TURNED["north"], "Capping": TURNED["north"], "Inspection": TURNED["east"]}
@@ -82,10 +82,10 @@ def test_a_station_for_each_module_named_as_it_turned_to_its_side_and_the_ends_a
 
 
 def test_a_module_whose_aas_places_it_nowhere_is_said_to_have_no_station(modules):
-    env = place(modules["FillingModuleAAS"], "ModuleBase", None, Location(x=0.0, y=0.0, rz=0.0))
-    named, docks, assumed = stations({**modules, "FillingModuleAAS": env})
-    assert "fillingmoduleaas" not in named and "Filling" not in docks
-    assert assumed == ["FillingModuleAAS is not served: its AAS does not place it at the table"]
+    env = place(modules["FillingModule"], "ModuleBase", None, Location(x=0.0, y=0.0, rz=0.0))
+    named, docks, assumed = stations({**modules, "FillingModule": env})
+    assert "fillingmodule" not in named and "Filling" not in docks
+    assert assumed == ["FillingModule is not served: its AAS does not place it at the table"]
 
 
 def test_the_layout_has_each_dock_at_its_module_s_point_and_no_station_is_shut_in(modules):
@@ -98,7 +98,7 @@ def test_the_layout_has_each_dock_at_its_module_s_point_and_no_station_is_shut_i
 
 
 def test_from_the_aas_server_a_module_away_has_no_dock(modules):
-    away = {**modules, "Stoppering2ModuleAAS": registered(modules["Stoppering2ModuleAAS"], False)}
+    away = {**modules, "Stoppering2Module": registered(modules["Stoppering2Module"], False)}
     spec, _ = from_server(Server([example_line.table("lab"), *away.values()]), 3)
     assert "Stoppering" in spec["stations"] and "Stoppering2" not in spec["stations"]
     with pytest.raises(ValueError, match="no planar table"):
@@ -110,8 +110,8 @@ def batch(modules: dict, units: int, moved: dict | None = None, unplug: float = 
     """``units`` vials on three shuttles with ``--table auto``; the second stoppering module unplugged, plugged in
     where ``moved`` has it and reset by a person at those seconds. In simulated time."""
     envs = dict(modules)
-    envs["Stoppering2ModuleAAS"] = registered(envs["Stoppering2ModuleAAS"], True)
-    second = shell_of(envs["Stoppering2ModuleAAS"])["id"]
+    envs["Stoppering2Module"] = registered(envs["Stoppering2Module"], True)
+    second = shell_of(envs["Stoppering2Module"])["id"]
 
     async def main():
         async with Runtime(tracer=MemoryTracer()) as runtime:
@@ -127,13 +127,13 @@ def batch(modules: dict, units: int, moved: dict | None = None, unplug: float = 
             try:
                 began, agent = runtime.clock.monotonic(), manager.agents[second]
                 docks = [manager._has()]
-                await manager.place("Vial2mLAAS", units)
+                await manager.place("Vial2mL", units)
 
                 async def person():
                     async def until(at):
                         await runtime.clock.sleep(max(0.0, began + at - runtime.clock.monotonic()))
                     await until(unplug)
-                    server.put(registered(envs["Stoppering2ModuleAAS"], False))
+                    server.put(registered(envs["Stoppering2Module"], False))
                     await until(plug_in)
                     server.put(registered(moved, True))
                     await until(reset)
@@ -159,19 +159,19 @@ def batch(modules: dict, units: int, moved: dict | None = None, unplug: float = 
 def test_a_batch_on_the_layout_made_from_the_aass_the_module_on_the_east_side_has_its_share(modules):
     ran = batch(modules, 6)
     assert ran["complete"] == [True] * 6 and ran["collisions"] == [] and ran["laid out"] == []
-    assert "Stoppering2" in ran["docks"][0] and ran["stations"]["stoppering2moduleaas"] == "Stoppering2"
+    assert "Stoppering2" in ran["docks"][0] and ran["stations"]["stoppering2module"] == "Stoppering2"
     by = {r for r, outcome, _ in ran["steps"] if outcome == "done"}
-    assert {"stopperingmoduleaas", "stoppering2moduleaas"} <= by
+    assert {"stopperingmodule", "stoppering2module"} <= by
 
 
 def test_a_module_moved_round_the_table_while_the_batch_runs_gets_its_dock_there(modules):
-    ran = batch(modules, 9, moved=beside(modules["Stoppering2ModuleAAS"], "west", 2))
+    ran = batch(modules, 9, moved=beside(modules["Stoppering2Module"], "west", 2))
     before, after = ran["docks"]
     assert ran["complete"] == [True] * 9 and ran["collisions"] == []
     assert [e["event"] for e in ran["laid out"]] == ["laid out"] and "Stoppering2" in ran["laid out"][0]["detail"]
     assert before["Stoppering2"][0] > 480 and after["Stoppering2"][0] < 240                # from the east to the west side
     assert ran["station"][:2] == pytest.approx(after["Stoppering2"][:2])                   # the units travel there
-    second = [(o, at) for r, o, at in ran["steps"] if r == "stoppering2moduleaas"]
+    second = [(o, at) for r, o, at in ran["steps"] if r == "stoppering2module"]
     assert any(o == "done" and at > 60 for o, at in second)                                # reset: it has its share again
 
 

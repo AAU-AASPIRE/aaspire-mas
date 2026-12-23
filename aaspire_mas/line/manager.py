@@ -35,7 +35,7 @@ manager is made in (its transport: in-process, or Zenoh to reach other processes
     async with Runtime(ZenohTransport(listen=["tcp/0.0.0.0:7447"])):
         manager = Manager("http://localhost:8081", executor="opcua")
         await manager.start()                    # watches until stopped
-    names = await manager.place("Vial2mLAAS", 3)
+    names = await manager.place("Vial2mL", 3)
     await manager.batches[-1].done.wait(); manager.orders[0].history
 """
 from __future__ import annotations
@@ -51,7 +51,7 @@ from aaspire_mas.protocols.stock import Stock
 from aaspire_mas.runtime import Runtime
 from aaspire_mas.supervisor import PERMANENT, TEMPORARY, Child, Supervisor
 
-from .aas import PROCESS_TYPE, PRODUCT_TYPE, SYSTEM_TYPE, AasServer, connected, is_module, station, submodel
+from .aas import PROCESS_TYPE, PRODUCT_TYPE, SYSTEM_TYPE, AasServer, connected, is_module, is_module_type, is_type, station, submodel
 from .batch import BatchAgent
 from .execute import DmpExecutor, OpcUaExecutor, SimulatedExecutor, SimulatedInspection, simulated_reconfigure
 from .orders import OrderAgent
@@ -241,12 +241,14 @@ class Manager:
         placed = []                                       # the AASs that place the modules on the table
         released = []
         for shell in shells:
+            if is_type(shell):                            # a Type AAS (D39): no module, no line to place one on
+                continue
             kind = shell.get("assetInformation", {}).get("assetType") or ""
             if kind == ORDER_TYPE and shell["id"] not in self.taken_orders:
                 released.append(shell)
             if kind.endswith(SYSTEM_TYPE):
                 placed.append(await asyncio.to_thread(self.server.environment, shell))
-            if not kind.endswith("Resource/Module"):
+            if not is_module_type(kind):
                 continue
             present.add(shell["id"])
             env = await asyncio.to_thread(self.server.environment, shell)
@@ -548,20 +550,31 @@ class Manager:
 
     async def process_for(self, product_id: str, shells: list[dict] | None = None) -> dict | None:
         """The product's Process AAS: one whose ProcessInformation names the product's AAS and that has a
-        process graph (ProcessStructure); one no longer a draft before a draft. None: the units walk the
-        product's bill of processes."""
+        process graph (in ProcessStructures); one no longer a draft before a draft. One whose graph the agents
+        cannot take is said and passed over; a ``ValueError`` if no other is there. None: the product has no
+        process graph, the units walk its bill of processes."""
         from modreg.plancheck import at
         from .graph import structure
-        found = []
+        found, refused = [], []
         for shell in shells if shells is not None else await asyncio.to_thread(self.server.shells):
             if not _type(shell).endswith(PROCESS_TYPE):
                 continue
             env = await asyncio.to_thread(self.server.environment, shell)
             information = submodel(env, "ProcessInformation")
             names = [k["value"] for k in ((at(information, "Product") or {}).get("value") or {}).get("keys") or []]
-            if product_id in names and structure(env) is not None:
+            if product_id not in names:
+                continue
+            try:
+                graph = structure(env)
+            except ValueError as e:
+                print(f"agent manager: a Process AAS of {product_id} is not used: {e}", flush=True)
+                refused.append(str(e))
+                continue
+            if graph is not None:
                 status = (at(information, "Status") or {}).get("value", "")
                 found.append((status == "Draft", shell["idShort"], env))
+        if refused and not found:                       # not the bill of processes instead: it has no guards
+            raise ValueError("; ".join(refused))
         return min(found, key=lambda f: f[:2])[2] if found else None
 
     async def _follow(self, batch: BatchAgent) -> None:

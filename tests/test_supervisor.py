@@ -112,7 +112,7 @@ def test_the_line_watch_tells_down_from_stopped():
 
 pytest.importorskip("aas_model")
 sys.path[:0] = [str(Path(__file__).resolve().parents[1])]
-VIAL = json.loads((Path(__file__).resolve().parent / "fixtures" / "bop" / "Vial2mLAAS.json").read_text(encoding="utf-8"))
+VIAL = json.loads((Path(__file__).resolve().parent / "fixtures" / "bop" / "Vial2mL.json").read_text(encoding="utf-8"))
 
 
 def test_a_product_agent_restored_from_its_journal_quarantines_a_step_in_question():
@@ -205,7 +205,7 @@ def test_a_product_agent_that_crashes_mid_step_is_restarted_and_quarantines_its_
         if not crashed:
             crashed.append(name)
             agent.current = name
-            agent.trace("step", event="accepted", node=name, resource="FillingModuleAAS")
+            agent.trace("step", event="accepted", node=name, resource="FillingModule")
             raise RuntimeError("the agent's process faltered")
         raise AssertionError("not asked again: the unit is in quarantine")
     monkeypatch.setattr(products.Order, "attempt", crashing_attempt)

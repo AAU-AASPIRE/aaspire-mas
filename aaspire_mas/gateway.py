@@ -54,7 +54,7 @@ The line's state is published (kept) on ``line/state`` for the web UI (zenoh-ts)
     POST /line/stock                 {"agent": "stoppering", "action": "refill", "arguments": {"count": 7}, "by": ..., "why": ...}
                                      a module's stock refilled or changed ("stock": capacity, low, nest, level), in
                                      any state of the line: its agent's order (aaspire_mas.protocols.stock)
-    POST /line/skill                 {"agent": "inspectionmoduleaas", "skill": "FailNext", "arguments": {}, "by": ..., "why": ...}
+    POST /line/skill                 {"agent": "inspectionmodule", "skill": "FailNext", "arguments": {}, "by": ..., "why": ...}
                                      a skill run on demand between two units' steps: FailNext (the next vial is
                                      rejected), FailEvery ({"Vials": 5}: every fifth, 0: none), no other
     POST /line/shuttle               {"shuttle": 2, "by": ..., "why": ...}

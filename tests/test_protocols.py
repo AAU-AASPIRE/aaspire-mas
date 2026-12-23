@@ -50,7 +50,7 @@ def test_a_product_agent_asks_every_resource_agent_and_each_decides_whether_it_c
         async with Runtime(tracer=MemoryTracer()) as runtime:
             for agent in start_resources(modules):
                 await agent.start()
-            vial = ProductAgent("vial-1", products["Vial2mLAAS"])           # no directory: every resource agent
+            vial = ProductAgent("vial-1", products["Vial2mL"])           # no directory: every resource agent
             await vial.start()
             await asyncio.wait_for(vial.finished.wait(), 600)
             interfaces = {json.loads(s.payload)["name"]: json.loads(s.payload)
@@ -58,12 +58,12 @@ def test_a_product_agent_asks_every_resource_agent_and_each_decides_whether_it_c
             return vial.history, interfaces
     history, interfaces = run(main(), SimClock())
     assert [(d.step, d.resource, d.outcome) for d in history] == [
-        ("Filling", "FillingModuleAAS", "done"), ("Stoppering", "StopperingModuleAAS", "done"),
-        ("Capping", "CappingModuleAAS", "done"), ("Inspection", "InspectionModuleAAS", "done")]
+        ("Filling", "FillingModule", "done"), ("Stoppering", "StopperingModule", "done"),
+        ("Capping", "CappingModule", "done"), ("Inspection", "InspectionModule", "done")]
     # every module was asked; the one that can proposed, the others refused (each decided from its AAS)
     assert all(d.proposals == 1 and d.refusals == len(modules) - 1 for d in history)
-    assert interfaces["fillingmoduleaas"]["capabilities"] == ["cap/Filling/fillingmoduleaas"]
-    assert {p["protocol"] for p in interfaces["fillingmoduleaas"]["protocols"]} >= {b.BIDDING, QUOTING, BOOKING}
+    assert interfaces["fillingmodule"]["capabilities"] == ["cap/Filling/fillingmodule"]
+    assert {p["protocol"] for p in interfaces["fillingmodule"]["protocols"]} >= {b.BIDDING, QUOTING, BOOKING}
 
 
 def quote_request(agent, required, product="vial-1", arrival=0.0, duration=10.0):
@@ -73,8 +73,8 @@ def quote_request(agent, required, product="vial-1", arrival=0.0, duration=10.0)
 
 def test_quotes_bind_nothing_and_say_ready_after_reconfiguration_or_why_not(line):
     modules, products, resources = line
-    syringe = bottom_up(products["PrefilledSyringe1mLAAS"])
-    modules = {**modules, "FillingModuleAAS": with_bottom_up_filling(resources)}
+    syringe = bottom_up(products["PrefilledSyringe1mL"])
+    modules = {**modules, "FillingModule": with_bottom_up_filling(resources)}
 
     async def main():
         async with Runtime():
@@ -84,17 +84,17 @@ def test_quotes_bind_nothing_and_say_ready_after_reconfiguration_or_why_not(line
             asker = Agent("vial-1")
             await asker.start()
             from aaspire_mas.line.bop import read
-            vial_filling = next(s.required for s in __import__("aaspire_mas.line.aas", fromlist=["steps"]).steps(products["Vial2mLAAS"]))
+            vial_filling = next(s.required for s in __import__("aaspire_mas.line.aas", fromlist=["steps"]).steps(products["Vial2mL"]))
             syringe_filling = __import__("aaspire_mas.line.aas", fromlist=["steps"]).steps(syringe)[0].required
             answers = {}
             for name, required in (("vial", vial_filling), ("syringe", syringe_filling)):
                 answers[name] = quotes_of([a async for a in asker.ask("cap/**/Filling/**", quote_request(asker, required), 2.0)])
             everyone = quotes_of([a async for a in asker.ask("cap/**", quote_request(asker, syringe_filling), 2.0)])
-            filling = next(a for a in agents if a.name == "FillingModuleAAS")
+            filling = next(a for a in agents if a.name == "FillingModule")
             return answers, everyone, filling.proposed, filling.bookings.live(asker.clock.now())
     answers, everyone, proposed, bookings = run(main(), SimClock())
     vial = answers["vial"][0]
-    assert (vial.kind, vial.resource, vial.skill, vial.setup, vial.duration) == ("Ready", "FillingModuleAAS", "Dispensing", 0.0, 10.0)
+    assert (vial.kind, vial.resource, vial.skill, vial.setup, vial.duration) == ("Ready", "FillingModule", "Filling", 0.0, 10.0)
     syringe = answers["syringe"][0]
     assert (syringe.kind, syringe.skill) == ("AfterReconfiguration", "BottomUpFilling") and syringe.setup > 0
     assert syringe.finish == syringe.earliest + syringe.setup + 10.0
@@ -109,11 +109,11 @@ def test_a_line_resource_quotes_the_planners_timing_around_the_other_units_booki
     from aaspire_mas.protocols.planning import timing_element
     modules, products, _ = line
     from aaspire_mas.line.aas import steps
-    required = steps(products["Vial2mLAAS"])[0].required
+    required = steps(products["Vial2mL"])[0].required
 
     async def main():
         async with Runtime():
-            filling = start_resources({"FillingModuleAAS": modules["FillingModuleAAS"]})[0]
+            filling = start_resources({"FillingModule": modules["FillingModule"]})[0]
             await filling.start()
             now = filling.clock.now()
             filling.bookings.book("vial-2", "product/vial-2", "Filling", now + 100, 20, now, tentative=False)
@@ -126,13 +126,13 @@ def test_a_line_resource_quotes_the_planners_timing_around_the_other_units_booki
             answers = quotes_of([a async for a in asker.ask("cap/**/Filling/**", request, 2.0)])
             return answers[0], now
     quote, now = run(main(), SimClock())
-    assert quote.skill == "Dispensing" and quote.duration == 10.0
+    assert quote.skill == "Filling" and quote.duration == 10.0
     assert quote.earliest - now == pytest.approx(120.0 + filling_changeover(modules))   # after vial-2's, not its own
     assert quote.kind == "Busy"
 
 
 def filling_changeover(modules) -> float:
-    return ResourceAgent("x", modules["FillingModuleAAS"], lambda env: SimulatedExecutor(1.0)).bookings.changeover
+    return ResourceAgent("x", modules["FillingModule"], lambda env: SimulatedExecutor(1.0)).bookings.changeover
 
 
 def test_bookings_and_their_conflict_sets():
@@ -152,7 +152,7 @@ def test_a_booking_by_message_names_the_conflicts(line):
 
     async def main():
         async with Runtime():
-            filling = start_resources({"FillingModuleAAS": modules["FillingModuleAAS"]})[0]
+            filling = start_resources({"FillingModule": modules["FillingModule"]})[0]
             await filling.start()
             answers = []
             for unit, start in (("unit-1", 100.0), ("unit-2", 110.0)):
@@ -180,7 +180,7 @@ def test_events_newest_wins_and_late_agents_learn_what_happened():
             source = Agent("supervisor")
             await source.start()
             events = Events(source)
-            await events.publish(DOWN, agent="fillingmoduleaas")
+            await events.publish(DOWN, agent="fillingmodule")
             late = Agent("late")
             await late.start()
             stream = await Events(late).subscribe(DOWN, RECONFIGURED)
@@ -189,7 +189,7 @@ def test_events_newest_wins_and_late_agents_learn_what_happened():
             await stream.close()
             return got
     first, second, none = run(main(), SimClock())
-    assert (first.kind, first.data, second.kind, none) == (DOWN, {"agent": "fillingmoduleaas"}, RECONFIGURED, None)
+    assert (first.kind, first.data, second.kind, none) == (DOWN, {"agent": "fillingmodule"}, RECONFIGURED, None)
     assert second.seq == first.seq + 1
 
 
@@ -209,15 +209,15 @@ def test_a_missing_skill_is_planned_offered_and_created_only_when_accepted(line)
     modules, products, resources = line
     described = with_bottom_up_filling(resources)                       # what the planner would describe
     planner, calls = planner_from(described, "BottomUpFilling")
-    syringe = bottom_up(products["PrefilledSyringe1mLAAS"])
+    syringe = bottom_up(products["PrefilledSyringe1mL"])
 
     async def main():
         async with Runtime(tracer=MemoryTracer()) as runtime:
-            agents = start_resources(modules, FillingModuleAAS={"planner": planner, "components": [],
+            agents = start_resources(modules, FillingModule={"planner": planner, "components": [],
                                                                  "reconfigurer": simulated_reconfigure})
             for agent in agents:
                 await agent.start()
-            filling = next(a for a in agents if a.name == "FillingModuleAAS")
+            filling = next(a for a in agents if a.name == "FillingModule")
             watcher = Agent("watcher")
             await watcher.start()
             stream = await Events(watcher).subscribe(RECONFIGURED)
@@ -228,13 +228,13 @@ def test_a_missing_skill_is_planned_offered_and_created_only_when_accepted(line)
             return product.history, product.unit, filling.log, calls, event, runtime.tracer
     history, unit, log, calls, event, tracer = run(main(), SimClock())
     assert [(d.step, d.resource, d.skill, d.outcome, d.reconfigured) for d in history][0] == (
-        "Filling", "FillingModuleAAS", "BottomUpFilling", "done", True)
+        "Filling", "FillingModule", "BottomUpFilling", "done", True)
     # Planned once for the syringe's filling, kept for the next call; asked for the other steps too
     # (it serves planning/*), it tried those once each and refused them.
     assert [c["idShort"] for c in calls].count("Filling") == 1 and len(calls) == len({json.dumps(c, sort_keys=True) for c in calls})
     assert any(line.startswith("planned BottomUpFilling") for line in log)
     assert event.kind == RECONFIGURED and event.data == {"skill": "BottomUpFilling", "planned": True}
-    decided = tracer.where(agent="fillingmoduleaas", kind="decision", what="reconfigure for BottomUpFilling")
+    decided = tracer.where(agent="fillingmodule", kind="decision", what="reconfigure for BottomUpFilling")
     assert len(decided) == 1 and decided[0]["planned"] is True and decided[0]["unit"] == unit   # under the unit
 
 
@@ -244,11 +244,11 @@ def test_the_policy_can_forbid_creating_skills_online(line):
 
     async def main():
         async with Runtime(tracer=MemoryTracer(), policy=Policy(online_skills=False)) as runtime:
-            agents = start_resources(modules, FillingModuleAAS={"planner": planner, "components": [],
+            agents = start_resources(modules, FillingModule={"planner": planner, "components": [],
                                                                  "reconfigurer": simulated_reconfigure})
             for agent in agents:
                 await agent.start()
-            product = ProductAgent("syringe-1", bottom_up(products["PrefilledSyringe1mLAAS"]))
+            product = ProductAgent("syringe-1", bottom_up(products["PrefilledSyringe1mL"]))
             await product.start()
             await asyncio.wait_for(product.finished.wait(), 600)
             return product.history, runtime.tracer
@@ -263,22 +263,22 @@ SYRINGE = {"FillVolume": (1.0, "mL"), "InnerDiameter": (6.35, "mm"), "InnerBotto
 
 def test_modplan_plans_the_missing_skill_or_says_why_not(line):
     """The real planner (modplan) behind the filling module's agent. A syringe's BottomUpFilling with its
-    bounds and geometry is planned (PlannedBottomUpFilling); matching then still refuses it, because it
-    reads the immersion bounds as values the capability must offer, while they are bounds its constraints
-    keep (open, aaspire-tools' matching: execution-plan 4.6's containment), and the refusal says so.
-    Without the bounds, modplan's own reason comes back. Nothing is created by a quote."""
+    bounds and geometry is planned (PlannedBottomUpFilling), its invariant keeping the immersion within them,
+    and quoted after a reconfiguration: in the execution model the immersion is a state its conditions are
+    about, no property it offers a value of. Without the bounds, modplan's own reason comes back. Nothing is
+    created by a quote."""
     from modsync.aasjson import parts, submodel
     from aaspire_mas.line.aas import request
     from aaspire_mas.line.resource import plan_skill
     modules, _, _ = line
-    module = modules["FillingModuleAAS"]
+    module = modules["FillingModule"]
     mine = {n.get("globalAssetId") for n in parts(submodel(module, "HierarchicalStructures"))}
     components = [e for e in example_line.components().values()
                   if e["assetAdministrationShells"][0]["assetInformation"].get("globalAssetId") in mine]
 
     async def main():
         async with Runtime():
-            filling = ResourceAgent("fillingmoduleaas", module, lambda env: SimulatedExecutor(1.0), planner=plan_skill,
+            filling = ResourceAgent("fillingmodule", module, lambda env: SimulatedExecutor(1.0), planner=plan_skill,
                                     components=components)
             await filling.start()
             asker = Agent("syringe-1")
@@ -293,9 +293,7 @@ def test_modplan_plans_the_missing_skill_or_says_why_not(line):
     found, unchanged, log = run(main(), SimClock())
     bounded, bare = found["bounded"][0], found["bare"][0]
     assert "planned PlannedBottomUpFilling" in log
-    assert bounded.kind == "CannotDo" and any(r.startswith("PlannedBottomUpFilling planned, and still:") and
-                                              "MinImmersion: a state the capability's constraints are about" in r
-                                              for r in bounded.reasons), bounded.reasons
+    assert bounded.kind == "AfterReconfiguration" and not bounded.reasons, bounded.reasons
     assert bare.kind == "CannotDo" and any("no skill planned: NoPlan" in r for r in bare.reasons), bare.reasons
     assert unchanged                                                     # a quote created nothing
 
@@ -308,13 +306,13 @@ def test_a_resource_serving_two_keys_of_one_call_answers_it_once(line):
 
     async def main():
         async with Runtime():
-            filling = start_resources({"FillingModuleAAS": modules["FillingModuleAAS"]})[0]
+            filling = start_resources({"FillingModule": modules["FillingModule"]})[0]
             await filling.start()
             from aaspire_mas.protocols.cnp import serve_calls
-            await serve_calls(filling, "cap/Filling/Second/fillingmoduleaas")      # a second key the call meets
+            await serve_calls(filling, "cap/Filling/Second/fillingmodule")      # a second key the call meets
             product = Agent("vial-1")
             await product.start()
-            required = steps(products["Vial2mLAAS"])[0].required
+            required = steps(products["Vial2mL"])[0].required
             rounds = []
             for _ in range(20):
                 round_ = await Initiator(product).call([required, state_element({})], key="cap/**/Filling/**", seconds=2)

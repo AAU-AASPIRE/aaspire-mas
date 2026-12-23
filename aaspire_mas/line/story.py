@@ -31,10 +31,10 @@ from .execute import SimulatedExecutor
 
 ROOT = Path(__file__).resolve().parents[3]
 LAB = "https://smartproductionlab.aau.dk/semantics/"
-RESULTS = {"Dispensing": {"FillWeight": 2.0, "FillResult": LAB + "InTolerance"}}
+RESULTS = {"Filling": {"FillWeight": 2.0, "FillResult": LAB + "InTolerance"}}
 # The specs' skills as modgen.timing adds them up: down 40 mm and home at 12.5 mm/s, the dose, the weighing; the
 # stopper loaded, down 40 mm, on to 50 mm, home.
-SECONDS = {"Dispensing": "Volume / 1 + 6.6", "Stoppering": "13.0"}
+SECONDS = {"Filling": "Volume / 1 + 6.6", "Stoppering": "13.0"}
 TABLE = "lab-places"
 PERIOD = 0.1                      # s between two looks at the shuttles
 
@@ -294,12 +294,12 @@ def record() -> dict:
     from .table import motion
     resources, products = example()
     moves = motion(sys.modules["example_line"].table())
-    filling, stoppering = timed(resources["FillingModuleAAS"]), timed(resources["StopperingModuleAAS"])
-    product = vial(products["Vial2mLAAS"], ("Filling", "Stoppering"))
+    filling, stoppering = timed(resources["FillingModule"]), timed(resources["StopperingModule"])
+    product = vial(products["Vial2mL"], ("Filling", "Stoppering"))
     one = {"filling": (filling, "Filling"), "stoppering": (stoppering, "Stoppering")}
-    two = {**one, "stoppering-2": (second(stoppering, "Stoppering2ModuleAAS"), "Stoppering2")}
+    two = {**one, "stoppering-2": (second(stoppering, "Stoppering2Module"), "Stoppering2")}
     return {"made": "python -m aaspire_mas.line.story", "table": {"columns": 3, "rows": 4, "pitch": 240},
-            "facts": {"filling": _facts(filling, "Filling", "Dispensing"), "stoppering": _facts(stoppering, "Stoppering", "Stoppering"),
+            "facts": {"filling": _facts(filling, "Filling", "Filling"), "stoppering": _facts(stoppering, "Stoppering", "Stoppering"),
                       "table": moves},
             "one": run(_case(one, product, 1, moves), SimClock()), "choice": run(_case(two, product, 2, moves), SimClock())}
 

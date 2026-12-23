@@ -2,9 +2,9 @@
 
 Three descriptions, nothing in two of them:
 
-- the **product type AAS** (``.../aas/Vial2mLAAS``): what every unit of the product is and needs (its
+- the **product type AAS** (``.../aas/Vial2mL``): what every unit of the product is and needs (its
   capabilities, processes, parameters, bill of processes);
-- the **batch AAS** (``.../aas/Vial2mLBatch0001AAS``): the order (the product type, the quantity, the goal);
+- the **batch AAS** (``.../aas/Vial2mLBatch0001``): the order (the product type, the quantity, the goal);
 - the **unit's AAS**, here: only what this one unit has of its own. ``derivedFrom`` its product type, its
   ``Batch`` a reference to the batch; one submodel, ``UnitRecord``: admitted, released, its verdict (OK, NOK,
   Quarantined), each step carried out on it (step, resource, skill, shuttle, times, OK or NOK, the skill's

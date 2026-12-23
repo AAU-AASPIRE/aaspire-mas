@@ -60,7 +60,7 @@ async def produce(line, product: str, count: int):
 
 def test_only_the_shuttle_that_holds_the_vial_transports_it_and_a_full_one_receives_none(line):
     modules, shuttles, _, _ = line
-    shuttle, filling = shuttles["PlanarShuttle1AAS"], modules["FillingModuleAAS"]
+    shuttle, filling = shuttles["PlanarShuttle1"], modules["FillingModule"]
     to_filling = transport_request(240.0, 660.0, 0.0)
     free = {HOLDING: False, OCCUPANCY: 0.0}
     refused = offer(shuttle, to_filling, free, frozenset({OCCUPANCY}))
@@ -77,7 +77,7 @@ def test_only_the_shuttle_that_holds_the_vial_transports_it_and_a_full_one_recei
 
 def test_custody_lapses_when_the_product_agent_is_not_heard_from(line):
     _, shuttles, _, _ = line
-    agent = ResourceAgent("shuttle", shuttles["PlanarShuttle1AAS"], lambda env: SimulatedExecutor(0.1))
+    agent = ResourceAgent("shuttle", shuttles["PlanarShuttle1"], lambda env: SimulatedExecutor(0.1))
     agent.custody = {"gone": 0.0, "here": 1e12}
     assert agent.holds() == {"here"}
     assert agent.state("here", {})[OCCUPANCY] == 1.0 and agent.state("other", {})[HOLDING] is False
@@ -85,13 +85,13 @@ def test_custody_lapses_when_the_product_agent_is_not_heard_from(line):
 
 def test_the_vial_is_carried_to_each_module_by_one_shuttle(line):
     _, _, stations, _ = line
-    assert stations["FillingModuleAAS"] == (240.0, 660.0, 0.0) and stations["StopperingModuleAAS"] == (600.0, 660.0, 0.0)
-    made, executors, holding = run(produce(line, "Vial2mLAAS", 1), SimClock())
+    assert stations["FillingModule"] == (240.0, 660.0, 0.0) and stations["StopperingModule"] == (600.0, 660.0, 0.0)
+    made, executors, holding = run(produce(line, "Vial2mL", 1), SimClock())
     history = made[0].history
     assert made[0].done, [(d.step, d.outcome, d.detail) for d in history]
     expected = [RECEIVE]
     for step in ("Filling", "Stoppering", "Capping", "Inspection"):
-        if stations[f"{step}ModuleAAS"] is not None:
+        if stations[f"{step}Module"] is not None:
             expected.append(TRANSPORT)
         expected.append(step)
     assert [d.step for d in history] == expected + [RELEASE]
@@ -104,9 +104,9 @@ def test_the_vial_is_carried_to_each_module_by_one_shuttle(line):
 
 
 def test_three_vials_at_once_go_on_three_shuttles(line):
-    made, executors, holding = run(produce(line, "Vial2mLAAS", 3), SimClock())
+    made, executors, holding = run(produce(line, "Vial2mL", 3), SimClock())
     assert all(a.done for a in made), [[(d.step, d.outcome, d.detail) for d in a.history] for a in made]
     carriers = [{d.resource for d in a.history if d.step in (RECEIVE, TRANSPORT, RELEASE)} for a in made]
     assert all(len(c) == 1 for c in carriers) and len(set.union(*carriers)) == 3
-    assert executors["FillingModuleAAS"].ran == [("Dispensing", {"Volume": 2.0})] * 3
+    assert executors["FillingModule"].ran == [("Filling", {"Volume": 2.0})] * 3
     assert holding == {name: set() for name in holding}

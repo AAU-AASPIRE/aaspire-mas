@@ -53,19 +53,19 @@ async def run_order(modules: dict, product: dict, fail: tuple[str, ...] = (), fa
 
 def test_each_step_of_the_vial_goes_to_the_module_that_offers_it(line):
     modules, products = line
-    history, executors, _ = run(run_order(modules, products["Vial2mLAAS"]), SimClock())
+    history, executors, _ = run(run_order(modules, products["Vial2mL"]), SimClock())
     assert [(d.step, d.resource, d.skill, d.outcome) for d in history] == [
-        ("Filling", "FillingModuleAAS", "Dispensing", "done"),
-        ("Stoppering", "StopperingModuleAAS", "Stoppering", "done"),
-        ("Capping", "CappingModuleAAS", "Capping", "done"),
-        ("Inspection", "InspectionModuleAAS", "Inspection", "done")]
+        ("Filling", "FillingModule", "Filling", "done"),
+        ("Stoppering", "StopperingModule", "Stoppering", "done"),
+        ("Capping", "CappingModule", "Capping", "done"),
+        ("Inspection", "InspectionModule", "Inspection", "done")]
     assert all(d.proposals == 1 and d.refusals == 3 for d in history)
-    assert executors["FillingModuleAAS"].ran == [("Dispensing", {"Volume": 2.0})]   # the vial's 2.0 mL
+    assert executors["FillingModule"].ran == [("Filling", {"Volume": 2.0})]   # the vial's 2.0 mL
 
 
 def test_a_step_that_fails_everywhere_ends_the_order(line):
     modules, products = line
-    history, _, _ = run(run_order(modules, products["Vial2mLAAS"], fail=("Stoppering",)), SimClock())
+    history, _, _ = run(run_order(modules, products["Vial2mL"], fail=("Stoppering",)), SimClock())
     assert [(d.step, d.outcome) for d in history] == [("Filling", "done"), ("Stoppering", "failed"),
                                                       ("Stoppering", "nobody")]     # asked again: no other module
     assert "simulated" in history[1].detail
@@ -73,19 +73,19 @@ def test_a_step_that_fails_everywhere_ends_the_order(line):
 
 def second_filling_module(env: dict) -> dict:
     """The filling module's AAS again, under ids of its own: a second module that offers Filling."""
-    text = json.dumps(env).replace("FillingModuleAAS", "FillingModule2AAS")
+    text = json.dumps(env).replace("FillingModule", "FillingModule2")
     old = env["assetAdministrationShells"][0]["id"]
     return json.loads(text.replace(old, old + "2"))
 
 
 def test_a_step_that_fails_is_carried_out_by_another_module(line):
     modules, products = line
-    modules = {**modules, "FillingModule2AAS": second_filling_module(modules["FillingModuleAAS"])}
-    history, executors, _ = run(run_order(modules, products["Vial2mLAAS"], fail=("Dispensing",),
-                                          failing=("FillingModuleAAS",)), SimClock())
+    modules = {**modules, "FillingModule2": second_filling_module(modules["FillingModule"])}
+    history, executors, _ = run(run_order(modules, products["Vial2mL"], fail=("Filling",),
+                                          failing=("FillingModule",)), SimClock())
     filling = [(d.resource, d.outcome, d.proposals) for d in history if d.step == "Filling"]
-    assert filling in ([("FillingModuleAAS", "failed", 2), ("FillingModule2AAS", "done", 1)],
-                       [("FillingModule2AAS", "done", 2)])     # whichever answered first was chosen
+    assert filling in ([("FillingModule", "failed", 2), ("FillingModule2", "done", 1)],
+                       [("FillingModule2", "done", 2)])     # whichever answered first was chosen
     assert [d.outcome for d in history if d.step != "Filling"] == ["done"] * 3
 
 
@@ -96,7 +96,7 @@ def with_bottom_up_filling(resources: dict) -> dict:
     from modreg.offer import capabilities
     from modsync.aasjson import parts, submodel
     from scenarios import with_written
-    module = resources["FillingModuleAAS"]
+    module = resources["FillingModule"]
     mine = {node.get("globalAssetId") for node in parts(submodel(module, "HierarchicalStructures"))}
     components = [env for env in example_line.components().values()
                   if env["assetAdministrationShells"][0]["assetInformation"].get("globalAssetId") in mine]
@@ -111,27 +111,39 @@ def bottom_up(product: dict) -> dict:
 def test_a_syringe_filled_bottom_up_gets_the_skill_created_first():
     """The syringe asks for BottomUpFilling; only the filling module offers it, after a reconfiguration
     (the skill is described, not built); its agent creates the skill (simulated here) and runs it.
-    A vial asks for Filling: Dispensing, built, before BottomUpFilling."""
+    A vial asks for Filling: Filling, built, before BottomUpFilling."""
     resources, products = example_line.build()
     modules = {k: v for k, v in resources.items() if is_module(v)}
-    modules["FillingModuleAAS"] = with_bottom_up_filling(resources)
-    syringe = bottom_up(products["PrefilledSyringe1mLAAS"])
+    modules["FillingModule"] = with_bottom_up_filling(resources)
+    syringe = bottom_up(products["PrefilledSyringe1mL"])
     history, executors, agents = run(run_order(modules, syringe, reconfigurer=simulated_reconfigure), SimClock())
     assert [(d.step, d.resource, d.skill, d.outcome, d.reconfigured) for d in history] == [
-        ("Filling", "FillingModuleAAS", "BottomUpFilling", "done", True),
-        ("Stoppering", "StopperingModuleAAS", "Stoppering", "done", False),
-        ("Inspection", "InspectionModuleAAS", "Inspection", "done", False)], [d.detail for d in history]
-    assert executors["FillingModuleAAS"].ran[0] == ("BottomUpFilling", {"Volume": 1.0})    # the syringe's 1 mL
-    filling = next(a for a in agents if a.name == "FillingModuleAAS")
+        ("Filling", "FillingModule", "BottomUpFilling", "done", True),
+        ("Stoppering", "StopperingModule", "Stoppering", "done", False),
+        ("Inspection", "InspectionModule", "Inspection", "done", False)], [d.detail for d in history]
+    assert executors["FillingModule"].ran[0] == ("BottomUpFilling", {"Volume": 1.0})    # the syringe's 1 mL
+    filling = next(a for a in agents if a.name == "FillingModule")
     assert any(line.startswith("reconfigured for BottomUpFilling: built BottomUpFilling") for line in filling.log)
 
-    history, executors, _ = run(run_order(modules, products["Vial2mLAAS"], reconfigurer=simulated_reconfigure), SimClock())
-    assert history[0].skill == "Dispensing" and not history[0].reconfigured
+    history, executors, _ = run(run_order(modules, products["Vial2mL"], reconfigurer=simulated_reconfigure), SimClock())
+    assert history[0].skill == "Filling" and not history[0].reconfigured
 
 
 def test_without_a_way_to_reconfigure_the_step_fails():
     resources, products = example_line.build()
     modules = {k: v for k, v in resources.items() if is_module(v)}
-    modules["FillingModuleAAS"] = with_bottom_up_filling(resources)
-    history, _, _ = run(run_order(modules, bottom_up(products["PrefilledSyringe1mLAAS"])), SimClock())
+    modules["FillingModule"] = with_bottom_up_filling(resources)
+    history, _, _ = run(run_order(modules, bottom_up(products["PrefilledSyringe1mL"])), SimClock())
     assert history[0].outcome == "failed" and "cannot reconfigure" in history[0].detail
+
+
+def test_a_type_aas_is_no_module():
+    """D39: the Type AASs are published beside the instances; the Module type's asset type is a module's, but it is of kind Type and
+    stands for no module an agent could offer."""
+    from basyx.aas.adapter.json import json_serialization
+    from aas_model.types import build_type
+
+    module_type = json.loads(json_serialization.object_store_to_json(build_type("Module")))
+    assert not is_module(module_type)
+    resources, _ = example_line.build()
+    assert any(is_module(v) for v in resources.values())

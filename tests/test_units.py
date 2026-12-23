@@ -11,10 +11,10 @@ from aaspire_mas.trace import MemoryTracer
 
 from test_transport_agent import line_run                                       # noqa: E402
 
-TYPE = "https://smartproductionlab.aau.dk/aas/Vial2mLAAS"
-BATCH = "https://smartproductionlab.aau.dk/aas/Vial2mLBatch0001AAS"
+TYPE = "https://smartproductionlab.aau.dk/aas/Vial2mL"
+BATCH = "https://smartproductionlab.aau.dk/aas/Vial2mLBatch0001"
 UNIT = "urn:uuid:0b8c7a52-5d3e-4a59-9c1e-8f6a2d4b7e01"
-VIAL = json.loads((Path(__file__).resolve().parent / "fixtures" / "bop" / "Vial2mLAAS.json").read_text(encoding="utf-8"))
+VIAL = json.loads((Path(__file__).resolve().parent / "fixtures" / "bop" / "Vial2mL.json").read_text(encoding="utf-8"))
 
 
 def entry(seq, event, **fields):
@@ -36,7 +36,7 @@ def semantic_ids(elements, under_results=False):
 def test_a_units_aas_holds_only_its_own_record_derived_from_its_type_and_referring_to_its_batch():
     entries = [entry(1, "admitted"),
                entry(2, "step", node="Fill", outcome="done", resource="filler-1",
-                     resource_id="https://smartproductionlab.aau.dk/aas/FillingModuleAAS", skill="Fill", shuttle=2,
+                     resource_id="https://smartproductionlab.aau.dk/aas/FillingModule", skill="Fill", shuttle=2,
                      start=1001.5, end=1004.0, results={"Weight": "2.01"}),
                entry(3, "step", node="Cap", outcome="failed", resource="capper", detail="no cap"),
                entry(4, "deviation", what="late", node="Cap", detail="started 3.0 s later than booked"),
@@ -83,7 +83,7 @@ def test_the_planned_line_keeps_each_vials_own_aas_beside_the_journal():
     kept = run(record(), SimClock())
     assert len(kept) == 2 and all(d["status"] == units.OK and d["batch"] == BATCH_AAS for d in kept)
     assert {d["_id"]: d["environment"] for d in kept} == units.rebuild(tracer.entries)
-    modules = {aas_id(f"{m}ModuleAAS") for m in MODULES.values()}
+    modules = {aas_id(f"{m}Module") for m in MODULES.values()}
     for unit in batch.units:
         document = next(d for d in kept if d["unit"] == unit.unit)
         assert document["_id"] == unit.identity                                 # the ID it speaks as
@@ -93,7 +93,7 @@ def test_the_planned_line_keeps_each_vials_own_aas_beside_the_journal():
         assert all(s["Verdict"] == "OK" and "Shuttle" in s for s in steps)
         records = units.element(document["environment"], "StepRecords")["value"]
         at = {e["value"]["keys"][0]["value"] for r in records for e in r["value"] if e["idShort"] == "ResourceAAS"}
-        assert {aas_id("LoadingModuleAAS"), aas_id("UnloadingModuleAAS")} <= at <= modules       # loaded, unloaded
+        assert {aas_id("LoadingModule"), aas_id("UnloadingModule")} <= at <= modules       # loaded, unloaded
 
 
 def test_a_line_batch_refers_its_units_aas_to_the_batch_and_records_why_they_were_not_made():

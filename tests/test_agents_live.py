@@ -1,5 +1,5 @@
 """The agents with a module that runs: the filling module on FORTE with its simulator (pc target), its
-resource agent running Dispensing over OPC UA (modlink) for a vial order, and creating BottomUpFilling
+resource agent running Filling over OPC UA (modlink) for a vial order, and creating BottomUpFilling
 online in the running program for a syringe filled bottom-up before it runs it; the other modules'
 agents simulate their skills.
 
@@ -52,9 +52,9 @@ def filling(request):
 async def order(module: dict, components: list[dict], product: dict, reconfigurer=None):
     """The product's steps: the filling module's agent on FORTE, the others simulated."""
     resources, _ = example_line.build()
-    modules = {k: v for k, v in resources.items() if is_module(v) and k != "FillingModuleAAS"}
+    modules = {k: v for k, v in resources.items() if is_module(v) and k != "FillingModule"}
     async with Runtime():                     # in this process, on the wall clock (FORTE runs in it)
-        agents = [ResourceAgent("fillingmoduleaas", module, lambda env: OpcUaExecutor(env, components),
+        agents = [ResourceAgent("fillingmodule", module, lambda env: OpcUaExecutor(env, components),
                                 reconfigurer=reconfigurer)]
         agents += [ResourceAgent(name.lower(), env, lambda env: SimulatedExecutor(0.05)) for name, env in modules.items()]
         for agent in agents:
@@ -70,10 +70,10 @@ async def order(module: dict, components: list[dict], product: dict, reconfigure
 def test_the_filling_modules_agent_runs_its_skill_on_the_module(filling):
     module, components, _ = filling
     _, products = example_line.build()
-    history, _ = run(order(module, components, products["Vial2mLAAS"]))
+    history, _ = run(order(module, components, products["Vial2mL"]))
     assert [(d.step, d.resource, d.outcome) for d in history] == [
-        ("Filling", "FillingModuleAAS", "done"), ("Stoppering", "StopperingModuleAAS", "done"),
-        ("Capping", "CappingModuleAAS", "done"), ("Inspection", "InspectionModuleAAS", "done")], history
+        ("Filling", "FillingModule", "done"), ("Stoppering", "StopperingModule", "done"),
+        ("Capping", "CappingModule", "done"), ("Inspection", "InspectionModule", "done")], history
     assert float(history[0].results["Weight"]) == pytest.approx(2.0)          # the simulated scale's weight
 
 
@@ -94,7 +94,7 @@ def test_the_filling_modules_agent_creates_bottom_up_filling_for_a_syringe(filli
         agent.executor = agent.executor_for(agent.module)
         return done
 
-    history, agent = run(order(module, components, bottom_up(products["PrefilledSyringe1mLAAS"]), reconfigurer))
+    history, agent = run(order(module, components, bottom_up(products["PrefilledSyringe1mL"]), reconfigurer))
     assert [(d.step, d.skill, d.outcome, d.reconfigured) for d in history] == [
         ("Filling", "BottomUpFilling", "done", True), ("Stoppering", "Stoppering", "done", False),
         ("Inspection", "Inspection", "done", False)], [d.detail for d in history]
@@ -116,7 +116,7 @@ def test_the_filling_modules_agent_brings_its_module_to_execute_and_broadcasts_a
 
     async def main():
         async with Runtime() as runtime:
-            agent = ResourceAgent("fillingmoduleaas", module, lambda env: OpcUaExecutor(env, components))
+            agent = ResourceAgent("fillingmodule", module, lambda env: OpcUaExecutor(env, components))
             events = await agent.events.subscribe(MODULE_FAULT)
             await agent.start()
             started = agent.module_state
@@ -130,7 +130,7 @@ def test_the_filling_modules_agent_brings_its_module_to_execute_and_broadcasts_a
                 await other.release(check=False)
             fault = await events.get(30)
             unavailable = not agent.module_ok
-            recovered = await give(runtime.transport, "fillingmoduleaas", "recover", "test", "aborted by the test", seconds=120)
+            recovered = await give(runtime.transport, "fillingmodule", "recover", "test", "aborted by the test", seconds=120)
             await events.close()
             await agent.stop()
             return started, fault, unavailable, recovered, agent.module_state
@@ -140,7 +140,7 @@ def test_the_filling_modules_agent_brings_its_module_to_execute_and_broadcasts_a
 
 
 def test_an_ordered_abort_stops_the_module_in_the_middle_of_a_fill_and_no_step_clears_it(filling):
-    """The gateway's abort while Dispensing runs: taken under the session that runs it (any other is refused by the
+    """The gateway's abort while Filling runs: taken under the session that runs it (any other is refused by the
     module), the fill failed; asked for a fill again the module stays Aborted until a person's recover order."""
     from aaspire_mas.governance import order as give
     from aaspire_mas.line.aas import Offer
@@ -151,16 +151,16 @@ def test_an_ordered_abort_stops_the_module_in_the_middle_of_a_fill_and_no_step_c
 
     async def main():
         async with Runtime() as runtime:
-            agent = ResourceAgent("fillingmoduleaas", module, lambda env: OpcUaExecutor(env, components))
+            agent = ResourceAgent("fillingmodule", module, lambda env: OpcUaExecutor(env, components))
             await agent.start()
             executor = agent.executor
-            offer = Offer("FillingModuleAAS", "Filling", "Dispensing", True, {"Volume": 1.5})
+            offer = Offer("FillingModule", "Filling", "Filling", True, {"Volume": 1.5})
             fill = asyncio.ensure_future(executor.run(offer, "unit-1"))
             while executor._occupying is None and not fill.done():
                 await asyncio.sleep(0.05)
             await asyncio.sleep(1.0)
             running = not fill.done()
-            aborted = await give(runtime.transport, "fillingmoduleaas", "abort", "test", "a person in the cell", seconds=60)
+            aborted = await give(runtime.transport, "fillingmodule", "abort", "test", "a person in the cell", seconds=60)
             failed = (await asyncio.gather(fill, return_exceptions=True))[0]
             for _ in range(100):
                 if agent.module_state == ABORTED:
@@ -169,7 +169,7 @@ def test_an_ordered_abort_stops_the_module_in_the_middle_of_a_fill_and_no_step_c
             state = agent.module_state
             again = (await asyncio.gather(executor.run(offer, "unit-2"), return_exceptions=True))[0]
             still = agent.module_state
-            recovered = await give(runtime.transport, "fillingmoduleaas", "recover", "test", "clear", seconds=120)
+            recovered = await give(runtime.transport, "fillingmodule", "recover", "test", "clear", seconds=120)
             after = agent.module_state
             await agent.stop()
             return running, aborted, failed, state, again, still, recovered, after

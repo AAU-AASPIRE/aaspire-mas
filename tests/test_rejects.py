@@ -44,7 +44,7 @@ def scrapping() -> dict:
     pose = yaml.safe_load((ROOT / "deploy" / "places.yaml").read_text(encoding="utf-8"))["fixed"]["Scrapping"]["pose"]
     env = model.build(profile.describe(load(ROOT / "aseptic-line" / "cell" / "modules" / "python" / "scrapping.yaml"), "lab"))
     env = place(env, "ModuleBase", example_line.table_base(), Location(x=pose["x"], y=pose["y"], rz=pose["yaw"]))
-    assert station([example_line.table("lab"), env], "ScrappingModuleAAS")[:2] == pytest.approx((600, 840))
+    assert station([example_line.table("lab"), env], "ScrappingModule")[:2] == pytest.approx((600, 840))
     return env
 
 
@@ -58,12 +58,12 @@ def batch(envs: dict, product: list[dict], quantity: int, act=None, every: int =
                               table="auto", shuttles=3)
             manager.server = Server([*envs.values(), *example_line.shuttles("lab").values(), example_line.table("lab"),
                                      *product])
-            good = {"Dispensing": {"FillResult": LAB + "InTolerance"}}
+            good = {"Filling": {"FillResult": LAB + "InTolerance"}}
             manager.executor_for = lambda env: SimulatedExecutor(1.0, results={**good, **SimulatedInspection(every).results})
             await manager.start()
             try:
                 answers = await act(Gateway(runtime.transport)) if act else None
-                await manager.place("Vial2mLAAS", quantity)
+                await manager.place("Vial2mL", quantity)
                 await asyncio.wait_for(manager.batches[0].done.wait(), 3600)
                 await asyncio.sleep(1.0)
                 return list(manager.batches[0].units), manager, runtime.tracer, answers
@@ -93,8 +93,8 @@ def test_the_scrapping_module_offers_rejecting_and_nothing_else_does(modules, sc
 @pytest.mark.parametrize("product", [[FLAT], [VIAL, PROCESS]], ids=["production sequence", "process graph"])
 def test_every_third_vial_is_made_to_fail_and_ends_at_the_scrapping_module(modules, scrapping, product):  # noqa: F811
     async def act(gateway):
-        return [await gateway.skill("inspectionmoduleaas", "FailEvery", "operator", "to show a reject", {"Vials": 3})]
-    vials, manager, tracer, answers = batch({**modules, "ScrappingModuleAAS": scrapping}, product, 6, act)
+        return [await gateway.skill("inspectionmodule", "FailEvery", "operator", "to show a reject", {"Vials": 3})]
+    vials, manager, tracer, answers = batch({**modules, "ScrappingModule": scrapping}, product, 6, act)
     assert answers[0]["accepted"], answers
     rejected = [v for v in vials if v.rejected]
     assert len(rejected) == 2 and all(v.complete for v in vials), [ran(v) for v in vials]
@@ -102,10 +102,10 @@ def test_every_third_vial_is_made_to_fail_and_ends_at_the_scrapping_module(modul
         steps = ran(vial)
         carried = [e["to"] for e in tracer.where(agent=vial.address, kind="transport") if e.get("event") == "carried"]
         if vial.rejected:
-            assert steps[-1] == ("Rejecting", "scrappingmoduleaas") and "made to fail" in vial.rejected
+            assert steps[-1] == ("Rejecting", "scrappingmodule") and "made to fail" in vial.rejected
             assert "Outfeed" not in carried and not any(s == "Unloading" for s, _ in steps)
         else:
-            assert "scrappingmoduleaas" not in {r for _, r in steps}
+            assert "scrappingmodule" not in {r for _, r in steps}
     assert manager.transport.port.driver.collisions == []
     kept = {e["assetAdministrationShells"][0]["assetInformation"]["globalAssetId"]: e
             for e in units.rebuild(tracer.entries).values()}
@@ -117,17 +117,17 @@ def test_every_third_vial_is_made_to_fail_and_ends_at_the_scrapping_module(modul
         assert ("rejected" in kinds) == bool(vial.rejected)
         steps = {f["Step"]: f for f in ({p["idShort"]: p["value"] for p in s["value"]}
                                         for s in units.element(record, "StepRecords")["value"])}
-        verdicts = [f["Verdict"] for f in steps.values() if f.get("Resource") == "inspectionmoduleaas"]
+        verdicts = [f["Verdict"] for f in steps.values() if f.get("Resource") == "inspectionmodule"]
         assert verdicts == [units.NOK if vial.rejected else units.OK]       # the inspection's own step says it too
 
 
 def test_the_next_vial_only_and_what_a_person_may_not_run(modules, scrapping):    # noqa: F811
     async def act(gateway):
-        return [await gateway.skill("inspectionmoduleaas", "FailNext", "operator", "to show a reject"),
-                await gateway.skill("inspectionmoduleaas", "FailNext", "operator", ""),
-                await gateway.skill("inspectionmoduleaas", "Inspection", "operator", "why not"),
-                await gateway.skill("scrappingmoduleaas", "FailNext", "operator", "the wrong module")]
-    vials, _, _, answers = batch({**modules, "ScrappingModuleAAS": scrapping}, [FLAT], 3, act)
+        return [await gateway.skill("inspectionmodule", "FailNext", "operator", "to show a reject"),
+                await gateway.skill("inspectionmodule", "FailNext", "operator", ""),
+                await gateway.skill("inspectionmodule", "Inspection", "operator", "why not"),
+                await gateway.skill("scrappingmodule", "FailNext", "operator", "the wrong module")]
+    vials, _, _, answers = batch({**modules, "ScrappingModule": scrapping}, [FLAT], 3, act)
     assert [a["accepted"] for a in answers] == [True, False, False, False]
     assert "only FailNext and FailEvery" in answers[2]["refused"] and "has no skill" in answers[3]["refused"]
     assert sum(bool(v.rejected) for v in vials) == 1
@@ -140,10 +140,10 @@ def test_a_reject_nobody_can_take_is_not_a_good_vial(modules):    # noqa: F811
 
 
 def test_the_vials_own_aas_links_the_image_it_was_judged_by(modules):    # noqa: F811
-    module = modules["InspectionModuleAAS"]
+    module = modules["InspectionModule"]
     address = "http://localhost:8333/inspection/Inspection/SideCamera/7.jpg"
     assert images(module, {"Passed": True, "ImageNo": 7.0}) == {"Image": address}
-    assert images(module, {"Passed": True}) == {} and images(modules["CappingModuleAAS"], {"ImageNo": 7}) == {}
+    assert images(module, {"Passed": True}) == {} and images(modules["CappingModule"], {"ImageNo": 7}) == {}
     kept = units.results({"Passed": "True", "ImageNo": "7", "Image": address})["value"]
     assert kept[-1] == {"modelType": "File", "idShort": "Image", "contentType": "image/jpeg", "value": address}
     vials, _, tracer, _ = batch(modules, [FLAT], 1)

@@ -118,7 +118,7 @@ def test_a_busy_quote_without_a_skill_is_not_one_to_plan_with():
     finish at t = 0 and beat every real quote."""
     from aaspire_mas.protocols.quotes import Quote
     assert not Quote("Busy", "filler", "filler", reasons=["planning a skill"]).doable
-    assert Quote("Busy", "filler", "filler", "Dispensing", earliest=100.0, duration=8.0).doable
+    assert Quote("Busy", "filler", "filler", "Filling", earliest=100.0, duration=8.0).doable
 
 
 def test_a_changeover_keeps_bookings_apart_and_two_closer_than_it_overlap():

@@ -75,8 +75,8 @@ def aas_id(id_short: str) -> str:
     return f"{LAB}/aas/{id_short}"
 
 
-TABLE_AAS, PRODUCT_AAS = aas_id("PlanarTableAAS"), aas_id("Vial2mLAAS")
-BATCH_AAS = aas_id("Vial2mLBatch0001AAS")       # aas-model's example batch of 2 mL vials
+TABLE_AAS, PRODUCT_AAS = aas_id("PlanarTable"), aas_id("Vial2mL")
+BATCH_AAS = aas_id("Vial2mLBatch0001")       # aas-model's example batch of 2 mL vials
 # Seconds a station needs between two units: the last one's shuttle off its dock, the next one's on it
 # (live, 7 Dec: 1.8 to 4.6 s at the fillers, the stoppering and the inspection, median 3.0)
 CHANGEOVER_S = 3.0
@@ -256,7 +256,7 @@ async def start_planned(table: str = "lab", shuttles: int = 3, driver=None, rule
     skills = LAB_SKILLS | LAB_ENDS
     line = await start(resources={a: skills[a] for a in agents}, stations={a: at[s] for a, s in agents.items()},
                        changeover=changeover, modules=modules,
-                       ids={a: aas_id(f"{MODULES[a]}ModuleAAS") for a in agents if a in MODULES})
+                       ids={a: aas_id(f"{MODULES[a]}Module") for a in agents if a in MODULES})
     learning = TravelLearning.load(learned, start=getattr(port, "slack", 1.3)) if learn else None
     transport = await line.supervisor.supervise(Child("transport", lambda previous: speaking_as(
         TransportAgent("transport", port, agents, threaded=threaded, period=period, previous=previous,

@@ -15,8 +15,8 @@ from aaspire_mas.supervisor import Supervisor                    # noqa: E402
 from aaspire_mas.trace import MemoryTracer                       # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
-PRODUCT = json.loads((FIXTURES / "bop" / "Vial2mLAAS.json").read_text(encoding="utf-8"))
-PROCESS = json.loads((FIXTURES / "graph" / "Vial2mLProcessAAS.json").read_text(encoding="utf-8"))
+PRODUCT = json.loads((FIXTURES / "bop" / "Vial2mL.json").read_text(encoding="utf-8"))
+PROCESS = json.loads((FIXTURES / "graph" / "Vial2mLProcess.json").read_text(encoding="utf-8"))
 
 
 class Server:
@@ -33,17 +33,17 @@ class Server:
 
 
 def renamed(env: dict, name: str, status: str | None = None, structure: bool = True) -> dict:
-    """``env`` under another id (and status; without its ProcessStructure: a Process AAS of bindings only)."""
-    found = json.loads(json.dumps(env).replace("Vial2mLProcessAAS", name))
+    """``env`` under another id (and status; without its ProcessStructures: a Process AAS of bindings only)."""
+    found = json.loads(json.dumps(env).replace("Vial2mLProcess", name))
     if status is not None:
         info = next(s for s in found["submodels"] if s["idShort"] == "ProcessInformation")
         next(e for e in info["submodelElements"] if e["idShort"] == "Status")["value"] = status
     if not structure:
-        found["submodels"] = [s for s in found["submodels"] if s["idShort"] != "ProcessStructure"]
+        found["submodels"] = [s for s in found["submodels"] if s["idShort"] != "ProcessStructures"]
     return found
 
 
-def placed(envs: list[dict], product: str = "Vial2mLAAS"):
+def placed(envs: list[dict], product: str = "Vial2mL"):
     async def main():
         async with Runtime(tracer=MemoryTracer()):
             supervisor = Supervisor()
@@ -62,7 +62,7 @@ def placed(envs: list[dict], product: str = "Vial2mLAAS"):
 
 def test_the_units_walk_the_process_graph_of_the_product_s_process_aas_not_a_draft_first():
     module = copy.deepcopy(PRODUCT)
-    module["assetAdministrationShells"][0].update(id="urn:module", idShort="FillingModuleAAS")
+    module["assetAdministrationShells"][0].update(id="urn:module", idShort="FillingModule")
     module["assetAdministrationShells"][0]["assetInformation"]["assetType"] = "https://smartproductionlab.aau.dk/Resource/Module"
     envs = [PRODUCT, module, renamed(PROCESS, "ADraftProcessAAS", status="Draft"),
             renamed(PROCESS, "ReleasedProcessAAS", status="Released"),
@@ -79,6 +79,15 @@ def test_without_a_process_aas_the_units_walk_the_bill_of_processes_and_only_a_p
     other = renamed(PROCESS, "SomeProcessAAS")
     refused = placed([PRODUCT, other], product="SomeProcessAAS")           # a Process AAS is no product
     assert isinstance(refused, KeyError)
+
+
+def test_a_process_aas_of_the_form_before_is_said_and_passed_over(capsys):
+    old = json.loads(json.dumps(renamed(PROCESS, "OldProcess", status="Released")).replace('"ProcessStructures"', '"ProcessStructure"'))
+    batch, _ = placed([PRODUCT, old, renamed(PROCESS, "NewProcess", status="Draft")])
+    assert batch.product_options["process"]["assetAdministrationShells"][0]["idShort"] == "NewProcess"
+    assert "OldProcess: its process graph is of the form before D77" in capsys.readouterr().out
+    with pytest.raises(ValueError, match="planned anew"):       # the only one: refused, not the bill of processes instead
+        placed([PRODUCT, old])
 
 
 def test_the_wip_limit_is_the_shuttles_that_can_carry_now():

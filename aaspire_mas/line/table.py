@@ -28,7 +28,7 @@ from aaspire_mas.protocols.travel import MANHATTAN, TravelModel
 TRANSPORT = "transport"           # the transport agent's name
 TOLERANCE = 60.0                  # mm between a module's point and its station's dock
 # A unit's product state after a step, by the step's capability (the priority ranks a filled open vial first)
-STATES = {"Filling": FILLED_OPEN, "Dispensing": FILLED_OPEN, "Stoppering": CLOSED, "Capping": CLOSED}
+STATES = {"Filling": FILLED_OPEN, "Stoppering": CLOSED, "Capping": CLOSED}
 UNLOADING = "Unloading"
 
 
@@ -103,7 +103,7 @@ def facing(envs: list[dict], module: str) -> float | None:
 def stations_of(envs: list[dict], modules: dict[str, dict], given: dict[str, str] | None = None) -> tuple[dict, dict, list]:
     """Where the modules stand on the table, by their AASs (``envs``: theirs, the table's, the line's; ``modules``:
     agent -> its AAS): ({agent: its station's name}, {station: its dock (x, y, rz)}, what was assumed). A station is
-    named as its module (``FillingModuleAAS``: Filling), the one that loads Infeed and the one that unloads Outfeed
+    named as its module (``FillingModule``: Filling), the one that loads Infeed and the one that unloads Outfeed
     (``given`` names come first). Where nobody loads or unloads, or that module's point is off the table, the end is where
     the line's AAS has it (its coordinates Infeed and Outfeed)."""
     from .aas import coordinate_on_table, shell_of, station
@@ -161,12 +161,12 @@ def lay_out(table, docks: dict, shuttles: int, first=()) -> tuple[dict, list[str
 def from_server(server, shuttles: int, columns=None, given: dict[str, str] | None = None) -> tuple[dict, list[str]]:
     """(The route layout for the modules connected now, what to tell a person), from the AAS server (``AasServer``).
     ``columns``: the table's flyways where they are known better than from its AAS (the PMC's)."""
-    from .aas import SYSTEM_TYPE, connected, is_module, shell_of
+    from .aas import SYSTEM_TYPE, connected, is_module, is_module_type, is_type, shell_of
     from .manager import carries, is_table
     envs, modules = [], {}
     for shell in server.shells():
         kind = shell.get("assetInformation", {}).get("assetType") or ""
-        if not kind.endswith((SYSTEM_TYPE, "Resource/Module")):
+        if is_type(shell) or not (kind.endswith(SYSTEM_TYPE) or is_module_type(kind)):
             continue
         env = server.environment(shell)
         envs.append(env)
@@ -201,15 +201,15 @@ def motion(env: dict | None) -> dict:
     return found
 
 
-TABLE_AAS = "PlanarTableAAS"
-SHUTTLE_AAS = re.compile(r"PlanarShuttle(\d+)AAS")
+TABLE_AAS = "PlanarTable"
+SHUTTLE_AAS = re.compile(r"PlanarShuttle(\d+)")
 
 
 def describe_table(server, columns: int, rows: int, holes, shuttles, flyway: float = 240.0) -> list[str]:
     """The table as its PMC has it, on the AAS server (a modreg ``AasServer``) as soon as the agents have connected
     (the user, 21 Dec: the UI and the agents know from the AAS how many shuttles there are, so how many units can be
     under way): the table's AAS (its flyways, columns by rows without the holes; its shuttles) and a
-    ``PlanarShuttle<N>AAS`` for each shuttle, as modreg describes the planar controller's (``planar.describe_all``);
+    ``PlanarShuttle<N>`` for each shuttle, as modreg describes the planar controller's (``planar.describe_all``);
     the AAS of a shuttle it no longer has deleted. How the shuttles move stays as the table's AAS said it (``motion``).
     What was done, as ``AasServer`` says it."""
     from modreg import model

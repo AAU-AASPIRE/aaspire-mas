@@ -4,8 +4,8 @@ the moves and the claims between them), on the example line's modules, in this p
 skills simulated. The example line has no loading or unloading station: two stand-ins, copies of the inspection
 module, offer them. The walk's rules first, on graphs made here.
 
-The fixtures: ``Vial2mLAAS.json`` is aas-model's example on the execution-model branch (5434de2), and
-``Vial2mLProcessAAS.json`` the graph pddl-planner's sequential exporter writes for it on that branch (3894f0d, ENHSP),
+The fixtures: ``Vial2mL.json`` is aas-model's example on the execution-model branch (5434de2), and
+``Vial2mLProcess.json`` the graph pddl-planner's sequential exporter writes for it on that branch (3894f0d, ENHSP),
 as its own test of the whole line plans it.
 """
 import asyncio
@@ -31,10 +31,10 @@ from aaspire_mas.line.resource import ResourceAgent                          # n
 from aaspire_mas.trace import MemoryTracer, verify                           # noqa: E402
 
 HERE = Path(__file__).resolve().parent / "fixtures" / "graph"
-VIAL = json.loads((HERE / "Vial2mLAAS.json").read_text(encoding="utf-8"))
-PROCESS = json.loads((HERE / "Vial2mLProcessAAS.json").read_text(encoding="utf-8"))
+VIAL = json.loads((HERE / "Vial2mL.json").read_text(encoding="utf-8"))
+PROCESS = json.loads((HERE / "Vial2mLProcess.json").read_text(encoding="utf-8"))
 LAB = "https://smartproductionlab.aau.dk/semantics/"
-GOOD = {"Dispensing": {"FillResult": LAB + "InTolerance"}, "Inspection": {"InspectionResult": "Passed"}}
+GOOD = {"Filling": {"FillResult": LAB + "InTolerance"}, "Inspection": {"InspectionResult": "Passed"}}
 STEPS = ["Loading", "Filling", "Stoppering", "Capping", "Capture", "Unloading"]
 
 
@@ -82,13 +82,50 @@ def test_after_two_parallel_inspections_unloading_joins_on_all_and_rejecting_on_
     assert walk.ended and walk.finished
 
 
-def test_with_the_specs_any_join_a_unit_with_one_failed_inspection_would_also_be_unloaded():
-    """Why ppr-planning.md 10.2 proposes All: the spec's rule (a process runs if any incoming edge is true)."""
+def test_without_a_join_a_unit_with_one_failed_inspection_would_also_be_unloaded():
+    """Why such a graph must state its Joins (spec 17.8, graph.join): without one, one true edge is enough."""
     walk = GraphWalk(inspections(join="Any"))
     walk.complete("Capping")
     walk.complete("InspectTop", {"InspectionResult": "Passed"})
     walk.complete("InspectSide", {"InspectionResult": "Failed"})
     assert [p.id for p in walk.ready()] == ["Unloading", "Rejecting"]
+
+
+@pytest.mark.parametrize("result, runs, skipped", [("InTolerance", "Unloading", "Rejecting"),
+                                                    ("OutOfTolerance", "Rejecting", "Unloading")])
+def test_after_two_branches_what_they_share_runs_once_with_no_join_stated(result, runs, skipped):
+    """The filling slice (spec 17.7): the shuttle is released after unloading or after rejecting, whichever ran."""
+    processes = {n: Process(n, LAB + c) for n, c in [("Filling", "Filling"), ("Unloading", "Unloading"),
+                                                     ("Rejecting", "Rejecting"), ("ReleaseShuttle", "Releasing")]}
+    walk = GraphWalk(ProcessGraph("Slice", processes, [
+        Edge("Filling", "Unloading", outcome=LAB + "InTolerance"), Edge("Filling", "Rejecting", outcome=LAB + "OutOfTolerance"),
+        Edge("Unloading", "ReleaseShuttle"), Edge("Rejecting", "ReleaseShuttle")]))
+    walk.complete("Filling", {"FillResult": LAB + result})
+    assert [p.id for p in walk.ready()] == [runs] and walk.state[skipped] == SKIPPED
+    assert walk.passing() == []                                        # not before the branch taken has ended
+    walk.complete(runs)
+    assert [p.id for p in walk.passing()] == ["ReleaseShuttle"]
+
+
+def test_a_join_is_read_from_the_process_aas():
+    environment = json.loads(json.dumps(PROCESS))
+    structures = next(s for s in environment["submodels"] if s["idShort"] == "ProcessStructures")
+    processes = next(e for e in structures["submodelElements"][0]["value"] if e["idShort"] == "Processes")
+    next(p for p in processes["value"] if p["idShort"] == "Unloading")["value"].append(
+        {"modelType": "Property", "idShort": "Join", "valueType": "xs:string", "value": "All"})
+    joins = {p.id: p.join for p in read(environment, VIAL).processes.values()}
+    assert joins["Unloading"] == ALL and joins["Loading"] == "Any"
+
+
+@pytest.mark.parametrize("change, said", [
+    (lambda s: s.update(idShort="ProcessStructure"), "planned anew"),
+    (lambda s: s["submodelElements"].append({**s["submodelElements"][0], "idShort": "Other"}), "holds 2 structures"),
+    (lambda s: s.update(submodelElements=[]), "holds 0 structures")])
+def test_a_process_graph_the_agents_cannot_take_is_refused_not_taken_for_none(change, said):
+    environment = json.loads(json.dumps(PROCESS))
+    change(next(s for s in environment["submodels"] if s["idShort"] == "ProcessStructures"))
+    with pytest.raises(ValueError, match=said):
+        read(environment, VIAL)
 
 
 def test_an_outcome_not_reported_stops_the_unit_and_a_cycle_is_refused():
@@ -104,7 +141,7 @@ def test_an_outcome_not_reported_stops_the_unit_and_a_cycle_is_refused():
     looped = inspections()
     looped.edges.append(Edge("Rejecting", "Capping"))
     environment = {"assetAdministrationShells": [{"idShort": "Looped"}], "submodels": []}
-    assert read(environment) is None                                   # no ProcessStructure: no graph
+    assert read(environment) is None                                   # no ProcessStructures: no graph
     with pytest.raises(ValueError, match="cycle"):
         from aaspire_mas.line.graph import _acyclic
         _acyclic(looped)
@@ -113,7 +150,7 @@ def test_an_outcome_not_reported_stops_the_unit_and_a_cycle_is_refused():
 # The agent on the graph --------------------------------------------------------------------------------------
 
 def stand_in(env: dict, name: str, capability: str) -> dict:
-    text = json.dumps(env).replace("InspectionModuleAAS", name).replace('/semantics/Inspection"', f'/semantics/{capability}"')
+    text = json.dumps(env).replace("InspectionModule", name).replace('/semantics/Inspection"', f'/semantics/{capability}"')
     old = env["assetAdministrationShells"][0]["id"]
     return json.loads(text.replace(old, old + name))
 
@@ -124,8 +161,8 @@ def line():
     modules = {k: v for k, v in resources.items() if is_module(v)}
     placed = [*modules.values(), example_line.table(), example_line.line(resources)]
     stations = {name: station(placed, name) for name in modules}
-    modules["LoadingModuleAAS"] = stand_in(modules["InspectionModuleAAS"], "LoadingModuleAAS", "Loading")
-    modules["UnloadingModuleAAS"] = stand_in(modules["InspectionModuleAAS"], "UnloadingModuleAAS", "Unloading")
+    modules["LoadingModule"] = stand_in(modules["InspectionModule"], "LoadingModule", "Loading")
+    modules["UnloadingModule"] = stand_in(modules["InspectionModule"], "UnloadingModule", "Unloading")
     return modules, example_line.shuttles(), stations
 
 
@@ -155,8 +192,8 @@ def test_a_vial_walks_the_graph_and_each_step_is_recorded_with_the_product_step_
     vial, tracer, _ = produce(line, GOOD)
     assert [(d.step, d.outcome) for d in vial.history] == [(s, "done") for s in STEPS]
     assert vial.complete and vial.walk.finished
-    assert [d.resource for d in vial.history][1:5] == ["FillingModuleAAS", "StopperingModuleAAS", "CappingModuleAAS",
-                                                       "InspectionModuleAAS"]
+    assert [d.resource for d in vial.history][1:5] == ["FillingModule", "StopperingModule", "CappingModule",
+                                                       "InspectionModule"]
     steps = {e["node"]: e.get("refines") for e in tracer.where(kind="unit") if e.get("event") == "step"}
     assert steps == {"Loading": None, "Filling": "Steps/Step_0000", "Stoppering": "Steps/Step_0001",
                      "Capping": "Steps/Step_0002", "Capture": "Steps/Step_0003", "Unloading": None}
@@ -180,7 +217,7 @@ def test_a_planned_move_is_not_made_where_the_unit_already_is_at_the_next_statio
     """Stoppering at the filling module's own point (as a module offering both would be): the graph's move between
     them is taken as done, and nothing carries the vial."""
     _, _, placed = line
-    vial, _, executors = produce(line, GOOD, stations={"StopperingModuleAAS": placed["FillingModuleAAS"]}, shuttles=True)
+    vial, _, executors = produce(line, GOOD, stations={"StopperingModule": placed["FillingModule"]}, shuttles=True)
     assert vial.complete, [(d.step, d.outcome, d.detail) for d in vial.history]
     steps = [d.step for d in vial.history]
     assert steps[steps.index("Filling") + 1] == "Stoppering"            # no Transporting between

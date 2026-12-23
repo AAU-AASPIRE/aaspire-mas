@@ -74,15 +74,15 @@ def test_written_and_read_back_it_is_the_same():
 
 def test_the_frame_says_aas_ids_and_the_attachment_the_address():
     sent = I40Message("book", "vial-1", "filler-1", "c", protocol="p",
-                      sender_id="https://example.org/aas/Vial2mLAAS#u1", receiver_id="https://example.org/aas/FillingModuleAAS")
+                      sender_id="https://example.org/aas/Vial2mL#u1", receiver_id="https://example.org/aas/FillingModule")
     frame = sent.frame()
-    assert frame["sender"]["identification"]["id"] == "https://example.org/aas/Vial2mLAAS#u1"
-    assert frame["receiver"]["identification"]["id"] == "https://example.org/aas/FillingModuleAAS"
+    assert frame["sender"]["identification"]["id"] == "https://example.org/aas/Vial2mL#u1"
+    assert frame["receiver"]["identification"]["id"] == "https://example.org/aas/FillingModule"
     read = I40Message.from_json(sent.to_json(), {"from": "vial-1"})
-    assert (read.sender, read.sender_id) == ("vial-1", "https://example.org/aas/Vial2mLAAS#u1")
+    assert (read.sender, read.sender_id) == ("vial-1", "https://example.org/aas/Vial2mL#u1")
     answer = read.answer("agree")                             # back to the address, from the ID it was sent to
     assert (answer.receiver, answer.receiver_id, answer.sender_id) == (
-        "vial-1", "https://example.org/aas/Vial2mLAAS#u1", "https://example.org/aas/FillingModuleAAS")
+        "vial-1", "https://example.org/aas/Vial2mL#u1", "https://example.org/aas/FillingModule")
 
 
 def test_without_the_address_beside_it_the_sender_is_its_id():

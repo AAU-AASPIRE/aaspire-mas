@@ -715,8 +715,8 @@ def test_each_agent_speaks_as_its_aas_the_vials_as_their_products_with_the_unit(
         if e["kind"] == "sent" and "message" in e:
             said.setdefault(e["agent"], set()).add(e["message"]["frame"]["sender"]["identification"]["id"])
     assert said["transport"] == {TABLE_AAS}
-    assert said["filler"] == {aas_id("FillingModuleAAS")} and said["stopper-2"] == {aas_id("Stoppering2ModuleAAS")}
-    assert said["infeed"] == {aas_id("LoadingModuleAAS")} and said["outfeed"] == {aas_id("UnloadingModuleAAS")}
+    assert said["filler"] == {aas_id("FillingModule")} and said["stopper-2"] == {aas_id("Stoppering2Module")}
+    assert said["infeed"] == {aas_id("LoadingModule")} and said["outfeed"] == {aas_id("UnloadingModule")}
     for unit in batch.units:
         assert said[unit.address] == {f"{PRODUCT_AAS}#{unit.unit.removeprefix('urn:uuid:')}"}
 
