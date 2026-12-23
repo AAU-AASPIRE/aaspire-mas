@@ -99,10 +99,10 @@ class Admit(OneShot):
                          criteria=f"fewer than {batch.wip} of the batch's units on the line", number=n,
                          on_line=len(running))
             agent = await batch.supervisor.supervise(Child(name, batch.make(n, name), restart=TRANSIENT))
-            if agent is None:
+            if agent is None:                                        # not ready yet: the supervisor tries it again
+                running.add(asyncio.ensure_future(self._once_started(n, name)))
                 continue
-            batch.units.append(agent)
-            await batch.events.publish(ADMITTED, unit=agent.unit, agent=name, number=n)
+            await self._admitted(agent, n, name)
             running.add(asyncio.ensure_future(self._until_released(agent, name)))
         if running:
             await asyncio.wait(running)
@@ -110,14 +110,37 @@ class Admit(OneShot):
                                    complete=sum(bool(getattr(u, "complete", False)) for u in batch.units))
         batch.done.set()
 
-    async def _until_released(self, agent: ProductAgent, name: str) -> None:
+    async def _admitted(self, agent: ProductAgent, n: int, name: str) -> None:
         batch: BatchAgent = self.agent
+        batch.units.append(agent)
+        await batch.events.publish(ADMITTED, unit=agent.unit, agent=name, number=n)
+
+    async def _once_started(self, n: int, name: str) -> None:
+        """A unit whose agent did not start at the first try: it counts on the line, and is admitted once its
+        supervisor has started it."""
+        batch: BatchAgent = self.agent
+        while (child := batch.supervisor.children.get(name)) is not None and not child.gave_up:
+            if child.agent is not None and child.agent.running:
+                await self._admitted(child.agent, n, name)
+                return await self._until_released(child.agent, name)
+            await batch.clock.sleep(1.0)
+
+    async def _until_released(self, agent: ProductAgent, name: str) -> None:
+        """Until its unit is released, or its agent given up (it crashed time and again: the unit not complete)."""
+        batch: BatchAgent = self.agent
+        reason = "its unit released"
         while True:                                                 # a restart replaces the agent
             current = batch.supervisor.children.get(name)
-            agent = current.agent if current and current.agent else agent
+            if current is not None and current.agent is not None and current.agent is not agent:
+                batch.units[batch.units.index(agent)] = current.agent
+                agent = current.agent
+            if current is None or current.gave_up:
+                reason = "given up"
+                batch.trace("plan", event="unit given up", unit=agent.unit, why=current.gave_up if current else "ended")
+                break
             try:
                 await asyncio.wait_for(agent.finished.wait(), 1.0)
                 break
             except asyncio.TimeoutError:
                 continue
-        await batch.supervisor.end(name, "its unit released")
+        await batch.supervisor.end(name, reason)

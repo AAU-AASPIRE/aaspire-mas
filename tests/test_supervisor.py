@@ -224,3 +224,48 @@ def test_a_product_agent_that_crashes_mid_step_is_restarted_and_quarantines_its_
     assert now is not first and now.unit == first.unit
     assert [(d.step, d.outcome) for d in now.history] == [("Filling", "quarantine")]
     assert tracer.where(agent="supervisor", kind="decision", chosen="restart")
+
+
+class Unit(Agent):
+    """A unit's agent that starts at the ``ready``th try, and crashes in its work (``crashes``) or is done."""
+    tries: dict = {}
+
+    def __init__(self, address, ready=1, crashes=False):
+        super().__init__(address)
+        self.ready, self.crashes, self.unit, self.complete = ready, crashes, f"urn:{address}", False
+        self.finished = asyncio.Event()
+
+    async def prepare(self):
+        self.tries[self.address] = self.tries.get(self.address, 0) + 1
+        if self.tries[self.address] < self.ready:
+            raise NotReady("its carrier does not answer")
+
+    async def setup(self):
+        agent = self
+
+        class Work(OneShot):
+            async def run(self):
+                await agent.clock.sleep(2)
+                if agent.crashes:
+                    raise RuntimeError("it cannot")
+                agent.complete = True
+                agent.finished.set()
+        self.add_behaviour(Work())
+
+
+def test_a_batch_counts_a_unit_whose_agent_starts_later_and_ends_with_one_given_up():
+    from aaspire_mas.line.batch import BatchAgent
+    Unit.tries = {}
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            supervisor = Supervisor()
+            await supervisor.start()
+            batch = BatchAgent("batch-1", "vial", 3, supervisor, ["late", "broken", "good"], wip=3, make_unit=(
+                lambda n, name, previous: Unit(name, ready=3 if name == "late" else 1, crashes=name == "broken")))
+            await batch.start()
+            await asyncio.wait_for(batch.done.wait(), 600)
+            return batch, runtime.tracer
+    batch, tracer = run(main(), SimClock())
+    assert {u.address: u.complete for u in batch.units} == {"late": True, "broken": False, "good": True}
+    assert len(tracer.where(agent="batch-1", kind="plan", event="unit given up")) == 1
