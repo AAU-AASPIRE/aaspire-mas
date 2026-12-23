@@ -273,11 +273,13 @@ class CoordinatedTablePort:
         self.buffers = self._waiting_places()  # name: (x, y) m
         self.new: RouteGraph | None = None     # another route layout, taken as soon as the shuttles stand (``lay_out``)
         self._halted: float | None = None      # since when they are stopped for it
+        self.aborted = False                   # the line aborted: nobody is sent on (``abort``, ``resume``)
         self.gone: set[int] = set()            # its product agent said go
         self.waiting: dict[int, bool] = {}     # at a waiting place, said so (a leg to ``wait``)
         self._times = None
         self.table = self                      # what the live window reads (events, replans, log)
         self._coord_seen = 0                   # the planner's own events passed on so far
+        self._missed: list[tuple] = []         # what a tick that failed had seen: told by the next
         self.timelines, self.executor = {}, _NoTracks()
 
     def _waiting_places(self) -> dict[str, tuple[float, float]]:
@@ -362,6 +364,40 @@ class CoordinatedTablePort:
             if x not in self.out:
                 self.at[x] = self._where(r.x, r.y)
         self.events.append((t, 0, "laid out", ", ".join(sorted(moved))))
+
+    # an abort ------------------------------------------------------------------------------------------
+
+    def abort(self, now: float) -> None:
+        """The line aborted: no shuttle is sent anywhere any more, and each that moves stops at the end of its move
+        in flight (one straight piece of its way: there it stands on a place, from where it can go on; the
+        emergency stop is what stops it at once). It stays so until ``resume``."""
+        self.aborted = True
+        self._stand(now - self.t0)
+
+    def _stand(self, t: float) -> None:
+        for x in list(self.moving):
+            self._cancel(x)
+        if self.paths == "windowed":
+            self.coord.halt(t)
+
+    @property
+    def still(self) -> bool:
+        """No shuttle moves."""
+        if self.paths == "windowed":
+            return not self.moving and self.coord.still
+        return not self.moving and not any(r.state == "moving" for r in self.driver.read().values())
+
+    def resume(self, now: float) -> str | None:
+        """After an abort: shuttles are sent on again, from where they stand; None, or why not yet."""
+        if not self.aborted:
+            return None
+        if not self.still:
+            return "shuttles are still moving"
+        for x, r in self.driver.read().items():
+            if x in self.at and x not in self.out and x not in self.docked:
+                self.at[x] = self._where(r.x, r.y)
+        self.aborted, self._halted = False, None     # (a new route layout under way: from its start again)
+        return None
 
     # the port ------------------------------------------------------------------------------------------
 
@@ -532,10 +568,18 @@ class CoordinatedTablePort:
         if self.simulated:
             self.driver.advance(t)
         self.driver.hold()                             # the table read once for the whole tick
+        missed, self._missed = self._missed, []
         try:
-            return self._tick(t, seen)
+            return missed + self._tick(t, seen)
+        except Exception:                              # what it saw until then is told by the next one
+            self._missed = missed + self._said(t, seen)
+            raise
         finally:
             self.driver.release()
+
+    def _said(self, t: float, seen: int) -> list[tuple]:
+        """The events since ``seen``, in the agent's time."""
+        return [((when if when is not None else t) + self.t0, x, what, d) for when, x, what, d in self.events[seen:]]
 
     def _tick(self, t: float, seen: int) -> list[tuple]:
         self.coord.tick(t)
@@ -552,12 +596,15 @@ class CoordinatedTablePort:
             else:
                 self._held_since.pop(x, None)
         self._out_of_service(t)
+        if self.aborted:                               # everybody stands; a new route layout waits, too
+            return self._said(t, seen)
         if self.new is not None and self._lay_out(t):  # standing still for a new route layout: nobody sent on
             for x in list(self.docked):                # (a step that ends meanwhile, ends)
                 self._dwell(x, t)
-            return [((when if when is not None else t) + self.t0, x, what, d) for when, x, what, d in self.events[seen:]]
+            return self._said(t, seen)
+        there = self.driver.read()
         for x in sorted(self.shuttles, key=lambda s: (self._due(s), self.priority[s], s)):
-            if x in self.moving or x in self.out:
+            if x in self.moving or x in self.out or x not in there:
                 continue
             if x in self.docked:
                 self._dwell(x, t)
@@ -568,7 +615,7 @@ class CoordinatedTablePort:
                     self._out_of_the_way(x, t)
             else:
                 self._home(x, t)
-        return [((when if when is not None else t) + self.t0, x, what, d) for when, x, what, d in self.events[seen:]]
+        return self._said(t, seen)
 
     def _from_coord(self):
         """The planner's and its executor's troubles passed on as the port's events (into the record and the
@@ -584,25 +631,28 @@ class CoordinatedTablePort:
         self._coord_seen = len(found)
 
     def _out_of_service(self, t):
-        """A shuttle switched off (an accident), or in a fault that stays (not an obstacle stop, which is
-        cleared): out of service, its legs dropped (its unit is told: ``out``), the others go on without it."""
-        for x, r in self.driver.read().items():
-            if x in self.out or x not in self.legs:
+        """A shuttle switched off (an accident), no longer read (lifted off the table), or in a fault that stays
+        (not an obstacle stop, which is cleared): out of service, its legs dropped (its unit is told: ``out``),
+        the others go on without it."""
+        there = self.driver.read()
+        for x in self.shuttles:
+            if x in self.out:
                 continue
-            bad = r.state == "off" or (r.state == "fault" and "OBSTACLE" not in r.detail)
+            r = there.get(x)
+            bad = r is None or r.state == "off" or (r.state == "fault" and "OBSTACLE" not in r.detail)
             if not bad:
                 self._faulted.pop(x, None)
                 continue
             since = self._faulted.setdefault(x, t)
-            if r.state == "off" or t - since > OUT_AFTER_S:
+            if (r is not None and r.state == "off") or t - since > OUT_AFTER_S:
                 self.out.add(x)
                 if x in self.visiting:
                     self._cancel(x)
                 self.moving.pop(x, None)
                 self.docked.pop(x, None)
                 self.legs[x] = []
-                self.at[x] = self._where(r.x, r.y) or f"lost:{x}"
-                self.events.append((t, x, "out", r.detail or r.state))
+                self.at[x] = (self._where(r.x, r.y) if r is not None else None) or f"lost:{x}"
+                self.events.append((t, x, "out", (r.detail or r.state) if r is not None else "not detected on the table"))
                 for name, st in self.graph.stations.items():
                     if self.at[x] == st.dock:              # on a station's dock: that station blocked
                         self.events.append((t, x, "blocked", name))
@@ -650,11 +700,18 @@ class CoordinatedTablePort:
         return self._buffer_at(p.x, p.y) or target
 
     def _cancel(self, x):
+        if not hasattr(self.coord, "cancel"):          # the reactive coordinator: it ends the move and says so
+            self.coord.halt(x)                         # (``finished``, not ok: then it is moving no more)
+            return
         self.coord.cancel(x)
         self.visiting.pop(x, None)
         self.moving.pop(x, None)
-        r = self.driver.read()[x]
-        self.at[x] = self._where(r.x, r.y)
+        self.at[x] = self._stands(x)
+
+    def _stands(self, x) -> str | None:
+        """The place it stands on, if any (none: between two, or no longer read)."""
+        r = self.driver.read().get(x)
+        return self._where(r.x, r.y) if r is not None else None
 
     def _due(self, x) -> float:
         return self.legs[x][0][2] if self.legs[x] else math.inf
@@ -812,8 +869,7 @@ class CoordinatedTablePort:
             if ok:
                 self.at[x] = place
             else:
-                rd = self.driver.read()[x]
-                self.at[x] = self._where(rd.x, rd.y)
+                self.at[x] = self._stands(x)
                 self.retry_at[x] = self._now + 1.0        # not sent again at once
                 self.events.append((self._now, x, "fault", f"to {place}: {getattr(error, 'name', error)}"))
         if visit is not None:

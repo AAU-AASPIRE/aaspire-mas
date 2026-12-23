@@ -72,6 +72,7 @@ INFEED, OUTFEED, WAIT = "Infeed", "Outfeed", "wait"
 QUOTE_SECONDS = 60.0
 TRAVEL_SECONDS = 10.0             # how long the travel times quoted hold (they change as it learns)
 DECISION_SECONDS = 60.0
+RESUME_SECONDS = 10.0             # how long a recovery waits for the shuttles to stand
 
 
 class TablePort(Protocol):
@@ -167,6 +168,7 @@ class TransportAgent(Agent):
         self.context.update(resource=address)
         self.learning, self.learned = learning, learned
         self.table_state, self.unit_mode = "Execute", PRODUCTION     # the line's orders (see the description)
+        self.trouble: str | None = None                    # why the table's last tick failed (None: it did not)
         if previous is not None:                                      # restarted: as the line had left it
             self.table_state = getattr(previous, "table_state", self.table_state)
             self.unit_mode = getattr(previous, "unit_mode", self.unit_mode)
@@ -203,6 +205,8 @@ class TransportAgent(Agent):
             self.unit_mode = line["mode"]
         if line.get("state") in LINE_HALTED:
             self.table_state = line["state"]
+        if self.table_state == "Aborted":                 # (aborted while it was away: the table was not told)
+            await self._abort_table()
         await self.publish_state()
         for unit, (accept, station, step) in self._resume.items():   # the table carries them on meanwhile
             self.spawn(self._answer_when_there(unit, accept, station, step), f"leg of {unit}")
@@ -264,7 +268,7 @@ class TransportAgent(Agent):
             return message.answer(QUOTE, [quote.element(), travel_element(legs)], quotes.PROVIDER)
         else:
             after, _, _ = timing_of(message.elements)
-            times = {(t["fromStation"], t["toStation"]): t["seconds"] for t in self.port.travel()}
+            times = {(t["fromStation"], t["toStation"]): t["seconds"] for t in await self._table(self.port.travel)}
             frm, to = str(values.get("From") or INFEED), str(values.get("To") or "")
             seconds = times.get((self.stations.get(frm, frm), self.stations.get(to, to)), 5.0)
             quote = Quote(READY, self.address, self.address, valid_until=now + QUOTE_SECONDS)
@@ -335,6 +339,8 @@ class TransportAgent(Agent):
         """Why it takes no leg now (the table not in Execute, the line not in Production); None: it does."""
         if self.table_state != "Execute":
             return f"the table is {self.table_state}"
+        if self.trouble:
+            return f"the table does not run: {self.trouble}"
         if self.unit_mode != PRODUCTION:
             return f"the line is in {self.unit_mode}"
         return None
@@ -359,10 +365,12 @@ class TransportAgent(Agent):
                 return "the line aborted while the table was stopped"
             self.table_state = "Stopped"
         elif action == ABORT:
-            self.table_state = "Aborted"
+            await self._abort_table()
         elif action == RECOVER:
             if self.unit_mode != PRODUCTION:
                 return f"the line is in {self.unit_mode}: the table takes legs again only in Production"
+            if why := await self._sent_on():
+                return why
             self.table_state = "Execute"
         elif action == SET_MODE:
             mode = str(arguments.get("mode", ""))
@@ -379,6 +387,29 @@ class TransportAgent(Agent):
         await self.publish_state()
         await self._announce(self.lifecycle)
         return None
+
+    async def _abort_table(self) -> None:
+        """The table aborted: no leg taken from here on, whatever its driver does next; the shuttles sent
+        nowhere any more, the legs under way ended."""
+        self.table_state = "Aborted"
+        self.proposed.clear()
+        try:
+            if hasattr(self.port, "abort"):
+                await self._table(self.port.abort, self.clock.now())
+        finally:
+            for unit in list(self.legs):
+                self._end(unit, error="the line aborted: its shuttle stands where its move ended")
+
+    async def _sent_on(self) -> str | None:
+        """The table after an abort sending its shuttles on again, once they stand; None, or why not."""
+        if not hasattr(self.port, "resume"):
+            return None
+        for _ in range(int(RESUME_SECONDS * 2)):
+            why = await self._table(self.port.resume, self.clock.now())
+            if why is None:
+                return None
+            await self.clock.sleep(0.5)
+        return why
 
     async def _back(self, arguments: dict) -> str | None:
         """A shuttle out of service back in service (``back in service``): why not, or None."""
@@ -466,6 +497,8 @@ class TransportAgent(Agent):
         unit, shuttle, _, values = self.proposed.pop(accept.conversation, ("", None, 0.0, {}))
         if shuttle is None:
             raise LegFailed("the proposal had lapsed")
+        if why := self.out_of_production():                  # stopped or aborted since it proposed
+            raise LegFailed(why)
         to = str(values.get("To") or "")
         station = self._station(to)
         start = float(values.get("Start") or 0.0)
@@ -543,7 +576,7 @@ class TransportAgent(Agent):
         frm, self.last_station[unit] = self.last_station.get(unit), (station if station not in (WAIT, OUTFEED) else None)
         if self.learning is None or not hasattr(self.port, "factors") or frm is None or frm == station                 or unit in self.was_held:
             return
-        route = self.port.route_seconds().get((frm, station), 0.0)
+        route = (await self._table(self.port.route_seconds)).get((frm, station), 0.0)
         before = self.port.factor(frm, station)
         found = self.learning.observe(frm, station, route, took)
         self.trace("table", event="travel", unit=unit, frm=frm, station=station, took=round(took, 3),
@@ -676,7 +709,16 @@ class Tick(Periodic):
     critical = False
 
     async def run(self) -> None:
-        await self.agent.tick()
+        """A tick that fails (the controller away, say) is tried again: the table takes no leg meanwhile."""
+        agent: TransportAgent = self.agent
+        try:
+            await agent.tick()
+            trouble = None
+        except Exception as e:  # noqa: BLE001 (whatever the table's driver raises)
+            trouble = f"{type(e).__name__}: {e}"
+        if trouble != agent.trouble:
+            agent.trouble = trouble
+            agent.trace("table", event="trouble" if trouble else "runs again", detail=trouble)
 
 
 class Released(Cyclic):
@@ -692,7 +734,9 @@ class Released(Cyclic):
             return
         unit = str(event.data.get("unit") or "")
         agent.bookings.drop(unit)
-        if unit in agent.units and unit not in agent.legs:
+        if unit in agent.legs:                            # released on its way (its agent gone): the leg ends here
+            await agent._give_back(unit)
+        if unit in agent.units:
             shuttle = agent.units.pop(unit)
             agent.loaded.discard(unit)
             if shuttle not in agent.out:                  # held somewhere: let go, home
