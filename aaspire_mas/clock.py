@@ -100,6 +100,8 @@ class VirtualTimeLoop(asyncio.SelectorEventLoop):
         self.clock = clock or SimClock()
         self.clock.loop = self
         super().__init__(_Selector(self))
+        # A loop runs its timers this much early: the wall clock's step, 15.6 ms on Windows. This time has none.
+        self._clock_resolution = 1e-9
 
     def time(self) -> float:
         return self._now

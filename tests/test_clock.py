@@ -3,6 +3,8 @@ still while a thread works; the wall clock is the wall's."""
 import asyncio
 import time
 
+import pytest
+
 from aaspire_mas import clock
 from aaspire_mas.clock import SimClock, WallClock, run
 
@@ -36,6 +38,17 @@ def test_timers_end_in_their_order_and_timeouts_fire_in_simulated_time():
         return ended
 
     assert run(main(), SimClock()) == [("a", 10), ("b", 20), ("c", 30), ("timeout", 630)]
+
+
+def test_a_timer_of_a_millisecond_takes_a_millisecond():
+    """Not none: a loop on Windows runs its timers up to 15.6 ms early (its wall clock's step)."""
+    async def main():
+        loop, fired = asyncio.get_running_loop(), []
+        for ms in (1, 5, 14):
+            loop.call_later(ms / 1000, lambda: fired.append(loop.time()))
+        await asyncio.sleep(1)
+        return fired
+    assert run(main(), SimClock(0)) == pytest.approx([0.001, 0.005, 0.014], abs=1e-6)
 
 
 def test_simulated_time_stands_still_while_a_thread_works():
