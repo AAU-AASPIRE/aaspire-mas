@@ -1,7 +1,8 @@
 """The bidding protocol on the example line: a resource agent per module, a product agent for the vial,
-over SPADE's own XMPP server in this process, the skills run by a simulated executor.
+in this process (the in-process transport) and in simulated time, the skills run by a simulated
+executor.
 
-Needs the ``agents`` extra (SPADE) and the ``registration`` extra (the example line's AASs).
+Needs the example line's AASs (aas_model).
 """
 import asyncio
 import json
@@ -10,20 +11,17 @@ import sys
 
 import pytest
 
-pytest.importorskip("spade")
 pytest.importorskip("aas_model")
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT / "AAS-MAS"), str(ROOT / "aseptic-line" / "cell" / "examples")]
+sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(ROOT / "aseptic-line" / "cell" / "examples")]
 
 import example_line                                                         # noqa: E402
-from lineagents.aas import is_module                                         # noqa: E402
-from lineagents.execute import SimulatedExecutor, simulated_reconfigure      # noqa: E402
-from lineagents.product import ProductAgent                                  # noqa: E402
-from lineagents.resource import ResourceAgent                                # noqa: E402
-from lineagents.xmpp import embedded_server, run                             # noqa: E402
-
-DOMAIN = "localhost"
+from aaspire_mas import Runtime, SimClock, run                               # noqa: E402
+from aaspire_mas.line.aas import is_module                                         # noqa: E402
+from aaspire_mas.line.execute import SimulatedExecutor, simulated_reconfigure      # noqa: E402
+from aaspire_mas.line.product import ProductAgent                                  # noqa: E402
+from aaspire_mas.line.resource import ResourceAgent                                # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -34,20 +32,19 @@ def line():
 
 async def run_order(modules: dict, product: dict, fail: tuple[str, ...] = (), failing: tuple[str, ...] | None = None,
                     reconfigurer=None):
-    async with embedded_server(DOMAIN, port=0) as port:
+    async with Runtime():
         executors = {}
 
         def executor_for(name):          # the skills in ``fail`` fail on the modules in ``failing`` (all: None)
             fails = fail if failing is None or name in failing else ()
             return lambda env: executors.setdefault(name, SimulatedExecutor(0.05, fails))
 
-        agents = [ResourceAgent(f"{name.lower()}@{DOMAIN}", "secret", env, executor_for(name), port=port,
-                                reconfigurer=reconfigurer) for name, env in modules.items()]
+        agents = [ResourceAgent(name.lower(), env, executor_for(name), reconfigurer=reconfigurer)
+                  for name, env in modules.items()]
         for agent in agents:
-            await agent.start(auto_register=True)
-        order = ProductAgent(f"order1@{DOMAIN}", "secret", product, lambda: [str(a.jid) for a in agents],
-                             answer_seconds=3, port=port)
-        await order.start(auto_register=True)
+            await agent.start()
+        order = ProductAgent("order1", product, lambda: [a.address for a in agents], answer_seconds=3)
+        await order.start()
         await asyncio.wait_for(order.finished.wait(), 60)
         for agent in [order, *agents]:
             await agent.stop()
@@ -56,7 +53,7 @@ async def run_order(modules: dict, product: dict, fail: tuple[str, ...] = (), fa
 
 def test_each_step_of_the_vial_goes_to_the_module_that_offers_it(line):
     modules, products = line
-    history, executors, _ = run(run_order(modules, products["Vial2mL"]))
+    history, executors, _ = run(run_order(modules, products["Vial2mL"]), SimClock())
     assert [(d.step, d.resource, d.skill, d.outcome) for d in history] == [
         ("Filling", "FillingModule", "Filling", "done"),
         ("Stoppering", "StopperingModule", "Stoppering", "done"),
@@ -68,7 +65,7 @@ def test_each_step_of_the_vial_goes_to_the_module_that_offers_it(line):
 
 def test_a_step_that_fails_everywhere_ends_the_order(line):
     modules, products = line
-    history, _, _ = run(run_order(modules, products["Vial2mL"], fail=("Stoppering",)))
+    history, _, _ = run(run_order(modules, products["Vial2mL"], fail=("Stoppering",)), SimClock())
     assert [(d.step, d.outcome) for d in history] == [("Filling", "done"), ("Stoppering", "failed"),
                                                       ("Stoppering", "nobody")]     # asked again: no other module
     assert "simulated" in history[1].detail
@@ -85,7 +82,7 @@ def test_a_step_that_fails_is_carried_out_by_another_module(line):
     modules, products = line
     modules = {**modules, "FillingModule2": second_filling_module(modules["FillingModule"])}
     history, executors, _ = run(run_order(modules, products["Vial2mL"], fail=("Filling",),
-                                          failing=("FillingModule",)))
+                                          failing=("FillingModule",)), SimClock())
     filling = [(d.resource, d.outcome, d.proposals) for d in history if d.step == "Filling"]
     assert filling in ([("FillingModule", "failed", 2), ("FillingModule2", "done", 1)],
                        [("FillingModule2", "done", 2)])     # whichever answered first was chosen
@@ -119,7 +116,7 @@ def test_a_syringe_filled_bottom_up_gets_the_skill_created_first():
     modules = {k: v for k, v in resources.items() if is_module(v)}
     modules["FillingModule"] = with_bottom_up_filling(resources)
     syringe = bottom_up(products["PrefilledSyringe1mL"])
-    history, executors, agents = run(run_order(modules, syringe, reconfigurer=simulated_reconfigure))
+    history, executors, agents = run(run_order(modules, syringe, reconfigurer=simulated_reconfigure), SimClock())
     assert [(d.step, d.resource, d.skill, d.outcome, d.reconfigured) for d in history] == [
         ("Filling", "FillingModule", "BottomUpFilling", "done", True),
         ("Stoppering", "StopperingModule", "Stoppering", "done", False),
@@ -128,7 +125,7 @@ def test_a_syringe_filled_bottom_up_gets_the_skill_created_first():
     filling = next(a for a in agents if a.name == "FillingModule")
     assert any(line.startswith("reconfigured for BottomUpFilling: built BottomUpFilling") for line in filling.log)
 
-    history, executors, _ = run(run_order(modules, products["Vial2mL"], reconfigurer=simulated_reconfigure))
+    history, executors, _ = run(run_order(modules, products["Vial2mL"], reconfigurer=simulated_reconfigure), SimClock())
     assert history[0].skill == "Filling" and not history[0].reconfigured
 
 
@@ -136,7 +133,7 @@ def test_without_a_way_to_reconfigure_the_step_fails():
     resources, products = example_line.build()
     modules = {k: v for k, v in resources.items() if is_module(v)}
     modules["FillingModule"] = with_bottom_up_filling(resources)
-    history, _, _ = run(run_order(modules, bottom_up(products["PrefilledSyringe1mL"])))
+    history, _, _ = run(run_order(modules, bottom_up(products["PrefilledSyringe1mL"])), SimClock())
     assert history[0].outcome == "failed" and "cannot reconfigure" in history[0].detail
 
 

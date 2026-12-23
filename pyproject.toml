@@ -3,23 +3,24 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "aas-mas"
+name = "aaspire-mas"
 version = "0.1.0"
-description = "The multi-agent orchestrator of the line: order, product and resource agents over XMPP (SPADE) that bid for process steps using the AASs' capabilities (VDI/VDE 2193)"
+description = "The AASPIRE line's agents and their runtime: order, product and resource agents that bid for process steps using the AASs' capabilities (VDI/VDE 2193), in-process or over Zenoh"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.11"
 dependencies = ["aaspire-tools @ git+https://github.com/AAU-AASPIRE/aaspire-tools", "iec61499-mgmt @ git+https://github.com/AAU-AASPIRE/iec61499-mgmt-py",
-                "spade>=4.1,<5", "greenlet>=3", "paho-mqtt>=2"]
+                "paho-mqtt>=2", "aiohttp>=3.9", "eclipse-zenoh==1.10.2", "pymongo>=4.13"]
 
 [project.optional-dependencies]
 test = ["pytest>=7,<9", "asyncua>=1.1"]
 
 [project.scripts]
-lineagents = "lineagents.__main__:main"
+aaspire-mas = "aaspire_mas.line.__main__:main"
 
 [tool.setuptools]
-packages = ["lineagents"]
+packages = ["aaspire_mas", "aaspire_mas.baby", "aaspire_mas.line", "aaspire_mas.protocols", "aaspire_mas.transport"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]

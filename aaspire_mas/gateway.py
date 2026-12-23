@@ -1,0 +1,482 @@
+"""The line's state and commands, for the web UI (aaspire-internal plan-web-ui.md, section 4): the gateway.
+
+The line has a state of its own, after PackML's on the line's level, and a unit mode (Production,
+Maintenance, Manual), and takes seven commands, each with who gives it and why. Under the multi-agent orchestrator (``mas``) a command reaches the agents as people's
+orders (``control/<agent>``, aaspire_mas.governance; each agent journals it before it carries it out), by
+the agents' kinds as their interfaces say (``agent/<name>/interface``):
+
+| Command | From | To | The orders |
+| --- | --- | --- | --- |
+| start | Idle | Execute | batches resumed: units admitted |
+| hold | Execute | Held | units and batches paused: a unit finishes the step it runs, then waits; no unit admitted |
+| unhold | Held | Execute | units and batches resumed |
+| stop | Idle, Execute, Held | Stopping, then Stopped | batches paused (no unit admitted), units resumed: the ones on the line finish; once no unit is left, every machine stopped (a module's Stopping procedure, the table's legs ended); Stopped once every machine shows Stopped, else Aborted |
+| abort | any (in Aborted: once more) | Aborted | at once, whatever runs: the stop under way ended, units and batches paused, every machine aborted (a module's skill with it) |
+| reset | Stopped, Aborted | Resetting, then Idle | every machine recovered (Reset, Start: to Execute); from Aborted also the units on the line to quarantine (a step aborted under them: never on with a guess) |
+| mode | Stopped, Aborted | the same | every machine put in the unit mode (``{"command": "mode", "mode": "Manual"}``): stopped, the mode set, left Stopped; in Maintenance and Manual released by its agent for an operator |
+
+Outside Production the line is the operators' (BCO, refilling, reconfiguring, a product change): start and
+reset are refused until it is put back in Production, so no agent admits, bids for or runs a step; abort is
+taken in every mode. A mode is changed only while the line is Stopped or Aborted (a module's: brought
+to Stopped first). A command the line takes is accepted even where an agent did not follow its order:
+those are listed with why (``not_followed``), e.g. a module an operator still holds.
+
+**One command at a time, but abort.** A command waits for the one under way; abort never waits: it is
+taken at once, and a command whose orders were under way ends without entering its state (refused: "the line
+was aborted while its orders were carried out"), as Aborted the line stays. The agents keep the abort too: a
+bring-up, stop or mode change under way when it comes does not clear it (``protocols.modules``).
+
+The stop is strict (the user, 17 Dec): the line is Stopped only when every machine shows it is
+(``resource/*/state``: Stopped, or no machine of its own). A machine that refuses the order (a module already
+Aborted, a fault, is refused: only a person's reset clears it), faults (Aborted), shows no state, or is not
+Stopped ``stop_seconds`` after its answer aborts the line (every machine aborted, as by the abort command,
+the entry ``aborted`` saying which did not stop); the operators then find why and reset. A machine taken out
+of the line (``take out``: its operator's) is left as it is.
+
+**Started again**, the gateway takes up the line where it was left (``resume``: its state, mode and
+orchestrator kept on ``line/state``; a stop under way goes on, a reset under way counts as not done: Aborted),
+and so does an agent: one started while the line is Stopped or Aborted does not bring its module up (the
+line's reset does), one started outside Production puts its module in the line's mode and releases it.
+
+(Confirmed by the user on 14 Dec: hold, stop and abort as above; the orchestrator switched only while the
+line is stopped.) The orchestrator is switched (``mas`` or ``bt``) only in Idle or Stopped. Under ``bt`` the
+behaviour tree takes commands through its own interface, to agree with Tristan: the gateway refuses them
+and says so. On an abort each shuttle finishes the straight move it is in and stands there; none is sent on
+until the line's reset (the emergency stop is what stops at once).
+
+The line's state is published (kept) on ``line/state`` for the web UI (zenoh-ts), and served over HTTP:
+
+    GET  /line                       the state, the mode, the orchestrator, the agents by kind, each machine's
+                                     state and mode (a module's agent, the table), the last commands
+    POST /line/command               {"command": "hold", "by": "operator", "why": "..."}
+                                     {"command": "mode", "mode": "Manual", "by": "operator", "why": "BCO"}
+    POST /line/orchestrator          {"orchestrator": "bt", "by": "...", "why": "..."}
+    POST /line/stock                 {"agent": "stoppering", "action": "refill", "arguments": {"count": 7}, "by": ..., "why": ...}
+                                     a module's stock refilled or changed ("stock": capacity, low, nest, level), in
+                                     any state of the line: its agent's order (aaspire_mas.protocols.stock)
+    POST /line/shuttle               {"shuttle": 2, "by": ..., "why": ...}
+                                     a shuttle out of service back in service, a person having cleared it: the
+                                     table's transport agent's order (``agent``, default transport), in any state
+
+    python -m aaspire_mas.gateway --connect tcp/localhost:7447 --http 8096      # where the line was left
+    python -m aaspire_mas.gateway --connect tcp/localhost:7447 --state Idle      # a fresh line, Idle
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import logging
+import sys
+import time
+
+from .governance import PAUSE, QUARANTINE, RESUME, order
+from .protocols.modules import ABORT, PRODUCTION, RECOVER, SET_MODE, STOP_MODULE, UNIT_MODES
+from .protocols.stock import REFILL, SET_STOCK
+
+log = logging.getLogger("aaspire_mas")
+
+IDLE, EXECUTE, HELD, STOPPING, STOPPED, ABORTED = "Idle", "Execute", "Held", "Stopping", "Stopped", "Aborted"
+RESETTING = "Resetting"
+STATES = (IDLE, EXECUTE, HELD, STOPPING, STOPPED, ABORTED, RESETTING)
+COMMANDS = {  # command: (the states it is taken in, the state it leads to)
+    "start": ({IDLE}, EXECUTE),
+    "hold": ({EXECUTE}, HELD),
+    "unhold": ({HELD}, EXECUTE),
+    "stop": ({IDLE, EXECUTE, HELD}, STOPPING),
+    "abort": (set(STATES), ABORTED),                  # always: again in Aborted (a machine aborted once more)
+    "reset": ({STOPPED, ABORTED}, IDLE),
+    "mode": ({STOPPED, ABORTED}, None),               # the line stays where it is
+}
+# The acting state a command is in while its orders are carried out (PackML's), entered before them.
+ACTING = {"stop": STOPPING, "reset": RESETTING}
+PRODUCTION_ONLY = ("start", "reset")             # refused outside Production
+ORCHESTRATORS = ("mas", "bt")
+PRODUCT, BATCH, RESOURCE, TRANSPORT = "product", "batch", "resource", "transport"
+MACHINES = (RESOURCE, TRANSPORT)                  # the agents with a machine of their own: a module, the table
+
+
+class Gateway:
+    """The line's state machine and its commands. ``state``: where it begins (Execute: the agents of a line
+    already started admit their orders, as before there was a gateway). ``seconds``: how long an agent has to
+    answer an order; ``module_seconds``: one that moves its module (stop, reset, a mode); ``stop_seconds``:
+    how long after its answer a machine has to show Stopped before the line is aborted."""
+
+    def __init__(self, transport, orchestrator: str = "mas", state: str = EXECUTE, seconds: float = 3.0,
+                 module_seconds: float = 120.0, stop_seconds: float = 10.0):
+        self.transport, self.orchestrator, self.state, self.seconds = transport, orchestrator, state, seconds
+        self.module_seconds, self.stop_seconds = module_seconds, stop_seconds
+        self.mode = PRODUCTION
+        self.commands: list[dict] = []
+        self.since = time.time()
+        self._watch: asyncio.Task | None = None
+        # One command at a time but abort, which is never kept waiting: it counts in ``_aborts``, and a
+        # command whose orders were under way when it came ends without entering its state.
+        self._lock = asyncio.Lock()
+        self._aborts = 0
+
+    # The agents -------------------------------------------------------------------------------------------
+
+    async def interfaces(self) -> dict[str, dict]:
+        """The agents alive, by name: their interfaces."""
+        alive = set(await self.transport.alive_names())
+        found: dict[str, dict] = {}
+        for sample in await self.transport.latest("agent/*/interface"):
+            try:
+                interface = json.loads(sample.payload)
+            except ValueError:
+                continue
+            if interface.get("name") in alive:
+                found[interface["name"]] = interface
+        return found
+
+    async def agents(self, interfaces: dict | None = None) -> dict[str, list[str]]:
+        """The agents alive, by kind."""
+        found: dict[str, list[str]] = {}
+        for name, interface in (interfaces if interfaces is not None else await self.interfaces()).items():
+            found.setdefault(str(interface.get("kind", "")), []).append(name)
+        return {k: sorted(v) for k, v in sorted(found.items())}
+
+    async def _orders(self, kinds: tuple[str, ...], action: str, by: str, why: str, interfaces: dict,
+                      only_taking: bool = False, arguments: dict | None = None, seconds: float | None = None) -> list[dict]:
+        """The order to every agent of these kinds (``only_taking``: to those that take it, e.g. quarantine,
+        which only some product agents do); each answer."""
+        names = sorted(n for n, i in interfaces.items() if i.get("kind") in kinds
+                       and (not only_taking or action in (i.get("controls") or ())))
+        answers = await asyncio.gather(*(order(self.transport, n, action, by, why, seconds or self.seconds,
+                                               **(arguments or {})) for n in names))
+        return [{"agent": n, "action": action, "accepted": bool(a.get("accepted")),
+                 **({"why": a["why"]} if a.get("why") and not a.get("accepted") else {})} for n, a in zip(names, answers)]
+
+    # Commands ---------------------------------------------------------------------------------------------
+
+    async def command(self, command: str, by: str, why: str, mode: str | None = None) -> dict:
+        """Carry out a command (``mode``: the unit mode of the command ``mode``): its answer (accepted, the
+        state now, each order and its answer). Abort at once; any other after the command under way."""
+        if not by or not why:
+            return self._answer(command, by, why, False, "a command says who gives it and why")
+        if command not in COMMANDS:
+            return self._answer(command, by, why, False, f"no command {command!r}: {', '.join(COMMANDS)}")
+        if command == "abort":
+            return await self._abort(by, why)
+        async with self._lock:
+            return await self._command(command, by, why, mode)
+
+    async def _command(self, command: str, by: str, why: str, mode: str | None) -> dict:
+        taken, target = COMMANDS[command]
+        if self.state not in taken:
+            return self._answer(command, by, why, False, f"{command} is not taken in {self.state}")
+        if command in PRODUCTION_ONLY and self.mode != PRODUCTION:
+            return self._answer(command, by, why, False, f"the line is in {self.mode}: {command} only in "
+                                                         f"{PRODUCTION} (the mode command first)")
+        if command == "mode" and mode not in UNIT_MODES:
+            return self._answer(command, by, why, False, f"a unit mode: {', '.join(UNIT_MODES)}")
+        if self.orchestrator != "mas":
+            return self._answer(command, by, why, False, "the behaviour tree takes commands through its own "
+                                                         "interface (to agree with Tristan): not passed on")
+        aborts, before = self._aborts, self.state
+        if command in ACTING:
+            await self._enter(ACTING[command])
+        found = await self.interfaces()
+        orders: list[dict] = []
+        if command == "start":
+            orders = await self._orders((BATCH,), RESUME, by, why, found)
+        elif command == "hold":
+            orders = await self._orders((PRODUCT, BATCH), PAUSE, by, why, found)
+        elif command == "unhold":
+            orders = await self._orders((PRODUCT, BATCH), RESUME, by, why, found)
+        elif command == "stop":
+            orders = (await self._orders((BATCH,), PAUSE, by, why, found)
+                      + await self._orders((PRODUCT,), RESUME, by, why, found))
+        elif command == "reset" and before == ABORTED:
+            orders = (await self._orders(MACHINES, RECOVER, by, why, found, only_taking=True, seconds=self.module_seconds)
+                      + await self._orders((PRODUCT,), QUARANTINE, by, why, found, only_taking=True)
+                      + await self._orders((PRODUCT,), RESUME, by, why, found))
+        elif command == "reset":
+            orders = await self._orders(MACHINES, RECOVER, by, why, found, only_taking=True, seconds=self.module_seconds)
+        elif command == "mode":
+            orders = await self._orders(MACHINES, SET_MODE, by, why, found, only_taking=True,
+                                        arguments={"mode": mode}, seconds=self.module_seconds)
+            self.mode = mode                         # the modules that followed are in it; the others said why not
+            command = f"mode {mode}"
+        if self._aborts != aborts:                   # aborted while its orders were under way: Aborted it stays
+            await self.publish()
+            return self._answer(command, by, why, False, "the line was aborted while its orders were carried out",
+                                orders)
+        await self._enter(target or self.state)
+        if target == STOPPING:
+            self._cancel_watch()
+            self._watch = asyncio.ensure_future(self._until_stopped(by, self._aborts))
+        return self._answer(command, by, why, True, "", orders)
+
+    async def _abort(self, by: str, why: str) -> dict:
+        """Aborted at once, whatever runs: the stop under way ended, every unit and batch paused, every
+        machine aborted (again, in Aborted: one that did not follow, a mode change under way)."""
+        self._aborts += 1
+        self._cancel_watch()
+        await self._enter(ABORTED)
+        orders = await self._abort_orders(by, why, await self.interfaces())
+        return self._answer("abort", by, why, True, "", orders)
+
+    async def resume(self) -> None:
+        """After a restart: the line's state, mode and orchestrator as it last published them (kept on
+        ``line/state``), a stop under way taken up again; a reset under way counts as not done (Aborted:
+        reset again, its units quarantined)."""
+        kept = await self.transport.latest("line/state")
+        try:
+            last = json.loads(kept[0].payload) if kept else {}
+        except ValueError:
+            last = {}
+        if last.get("state") in STATES:
+            self.state = ABORTED if last["state"] == RESETTING else last["state"]
+        if last.get("mode") in UNIT_MODES:
+            self.mode = last["mode"]
+        if last.get("orchestrator") in ORCHESTRATORS:
+            self.orchestrator = last["orchestrator"]
+        if self.state == STOPPING:
+            self._watch = asyncio.ensure_future(self._until_stopped("the gateway (restarted)", self._aborts))
+        await self.publish()
+
+    def _cancel_watch(self) -> None:
+        if self._watch is not None and not self._watch.done():
+            self._watch.cancel()
+        self._watch = None
+
+    async def switch(self, orchestrator: str, by: str, why: str) -> dict:
+        """The orchestrator in charge, switched only while the line is idle or stopped."""
+        if not by or not why:
+            return self._answer(f"orchestrator {orchestrator}", by, why, False, "it says who gives it and why")
+        if orchestrator not in ORCHESTRATORS:
+            return self._answer(f"orchestrator {orchestrator}", by, why, False, f"one of {', '.join(ORCHESTRATORS)}")
+        if self.state not in (IDLE, STOPPED):
+            return self._answer(f"orchestrator {orchestrator}", by, why, False,
+                                f"switched only while the line is Idle or Stopped, not {self.state}")
+        self.orchestrator = orchestrator
+        await self.publish()
+        return self._answer(f"orchestrator {orchestrator}", by, why, True, "")
+
+    async def stock(self, agent: str, action: str, by: str, why: str, arguments: dict | None = None) -> dict:
+        """A module's stock refilled or emptied (``refill``) or changed (``stock``): its agent's order, in any
+        state of the line (a refill is what lets a line that ran dry go on)."""
+        what = f"{action} {agent}"
+        if not by or not why:
+            return self._answer(what, by, why, False, "it says who gives it and why")
+        if action not in (REFILL, SET_STOCK):
+            return self._answer(what, by, why, False, f"one of {REFILL}, {SET_STOCK}")
+        answer = await order(self.transport, agent, action, by, why, **dict(arguments or {}))
+        answer = {"agent": agent, "action": action, **answer}
+        return self._answer(what, by, why, bool(answer.get("accepted")), "" if answer.get("accepted")
+                            else str(answer.get("why", "")), [answer])
+
+    async def shuttle(self, shuttle, by: str, why: str, agent: str = "transport") -> dict:
+        """A shuttle out of service back in service (``back in service``, to the table's transport agent): a person
+        cleared it (the isolator, the vial on it), in any state of the line."""
+        from .baby.transport_agent import BACK_IN_SERVICE
+        what = f"{BACK_IN_SERVICE} shuttle {shuttle}"
+        if not by or not why:
+            return self._answer(what, by, why, False, "it says who gives it and why")
+        answer = await order(self.transport, agent, BACK_IN_SERVICE, by, why, shuttle=shuttle)
+        answer = {"agent": agent, "action": BACK_IN_SERVICE, **answer}
+        return self._answer(what, by, why, bool(answer.get("accepted")), "" if answer.get("accepted")
+                            else str(answer.get("why", "")), [answer])
+
+    async def _abort_orders(self, by: str, why: str, found: dict) -> list[dict]:
+        """Units and batches paused, every machine aborted at once."""
+        return (await self._orders((PRODUCT, BATCH), PAUSE, by, why, found)
+                + await self._orders(MACHINES, ABORT, by, why, found, only_taking=True, arguments={"reason": why}))
+
+    async def _until_stopped(self, by: str, aborts: int) -> None:
+        """Stopping until no unit is left on the line; then every machine stopped, and Stopped once every
+        one shows it; if one does not, Aborted. Ended by an abort (cancelled, or ``_aborts`` changed)."""
+        while self.state == STOPPING and self._aborts == aborts:
+            try:
+                found = await self.interfaces()
+            except Exception as e:  # noqa: BLE001 (the network away for a moment: Stopping goes on)
+                log.warning("the gateway: the agents were not read while the line stops: %s: %s", type(e).__name__, e)
+                await asyncio.sleep(1.0)
+                continue
+            if not (await self.agents(found)).get(PRODUCT):
+                why = "the line stopped: no unit left on it"
+                orders = await self._orders(MACHINES, STOP_MODULE, by, why, found, only_taking=True,
+                                            seconds=self.module_seconds)
+                if self.state != STOPPING or self._aborts != aborts:     # aborted meanwhile
+                    return
+                missing = await self._not_stopped(orders)
+                if self.state != STOPPING or self._aborts != aborts:
+                    return
+                if missing:
+                    why = f"the line did not reach Stopped: {'; '.join(missing)}"
+                    self._aborts += 1
+                    await self._enter(ABORTED)
+                    orders += await self._abort_orders(by, why, await self.interfaces())
+                    self._answer("aborted", by, why, True, "", orders)
+                    await self.publish()
+                    return
+                await self._enter(STOPPED)
+                self._answer("stopped", by, why, True, "", orders)
+                await self.publish()
+                return
+            await asyncio.sleep(1.0)
+
+    async def _not_stopped(self, orders: list[dict]) -> list[str]:
+        """The machines that did not stop, and why: refused the order at once; Aborted at once; any other
+        state still shown ``stop_seconds`` after the answers, or no state shown at all. Not a machine taken
+        out of the line (an operator's meanwhile), nor one disconnected from it."""
+        refused = [f"{o['agent']} refused: {o.get('why', '')}" for o in orders if not o["accepted"]]
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.stop_seconds
+        ordered = {o["agent"] for o in orders}               # a machine's agent gone keeps its last state
+        while True:
+            machines = {m["agent"]: m for m in await self.machines() if m["agent"] in ordered}
+            shown = {a: m["state"] for a, m in machines.items() if not m["taken_out"]
+                     and not (m.get("connected") is False and m["state"] in (None, "Unreachable"))}   # unplugged
+            aborted = [f"{a} is Aborted" for a, s in shown.items() if s == "Aborted"]
+            other = ([f"{a} is {s}" for a, s in shown.items() if s not in (None, "Stopped", "Aborted")]
+                     + [f"{a} shows no state" for a in sorted(ordered - set(machines))])
+            if refused or aborted or not other:
+                return refused + aborted
+            if loop.time() >= deadline or self.state != STOPPING:
+                return other
+            await asyncio.sleep(0.5)
+
+    async def _enter(self, state: str) -> None:
+        if state != self.state:
+            self.state, self.since = state, time.time()
+        await self.publish()
+
+    def _answer(self, command: str, by: str, why: str, accepted: bool, refused: str, orders=()) -> dict:
+        """The command's entry; ``not_followed``: the agents that did not carry out its order (and why), the
+        command taken all the same (a resource with no module, a module an operator still holds)."""
+        missed = [o for o in orders if not o["accepted"] and o["action"] != QUARANTINE]
+        entry = {"command": command, "by": by, "why": why, "time": time.time(), "accepted": accepted,
+                 "state": self.state, "mode": self.mode, **({"refused": refused} if refused else {}),
+                 **({"not_followed": [f"{o['agent']}: {o.get('why', '')}" for o in missed]} if missed else {}),
+                 "orders": list(orders)}
+        self.commands.append(entry)
+        del self.commands[:-50]
+        return entry
+
+    # Views ------------------------------------------------------------------------------------------------
+
+    async def machines(self) -> list[dict]:
+        """What the line's machines show (``resource/*/state``: a module's agent, the table's): each agent's
+        machine state and unit mode, whether it takes work, by agent; the states coming up as the commands
+        go down."""
+        found = []
+        for sample in await self.transport.latest("resource/*/state"):
+            try:
+                state = json.loads(sample.payload)
+            except ValueError:
+                continue
+            machine, mode = state.get("module"), state.get("mode")
+            # It takes work: not taken out, its machine in Execute (none: always), the line's mode Production.
+            working = (state.get("available") is not False and state.get("connected") is not False
+                       and machine in (None, "Execute") and mode in (None, PRODUCTION))
+            found.append({"agent": str(sample.key).rsplit("/", 2)[-2], "kind": state.get("kind", RESOURCE),
+                          "state": machine, "mode": mode, "available": working,
+                          "taken_out": bool(state.get("taken_out")), "stock": state.get("stock") or {},
+                          # as the registration found it (absent: nobody registers it)
+                          **{k: state[k] for k in ("connected", "waits_for_reset") if state.get(k) is not None},
+                          # the table's: its shuttles, those out of service and those just back (hands off)
+                          **{k: state[k] for k in ("shuttles", "out", "resting") if k in state}})
+        return sorted(found, key=lambda m: m["agent"])
+
+    def view(self) -> dict:
+        return {"state": self.state, "mode": self.mode, "since": self.since, "orchestrator": self.orchestrator,
+                "commands": {c: self.state in taken and (c not in PRODUCTION_ONLY or self.mode == PRODUCTION)
+                             for c, (taken, _) in COMMANDS.items()},
+                "last": self.commands[-10:]}
+
+    async def publish(self) -> None:
+        await self.transport.publish("line/state", json.dumps(self.view()).encode(), keep=True, history=1)
+
+    async def serve(self, port: int, host: str = "0.0.0.0"):
+        """The HTTP interface; the runner (``await runner.cleanup()`` ends it)."""
+        from aiohttp import web
+
+        async def line(request):
+            agents = await self.agents()
+            alive = {name for names in agents.values() for name in names}   # (one that is gone left its last state)
+            return web.json_response({**self.view(), "agents": agents,
+                                      "machines": [m for m in await self.machines() if m["agent"] in alive]})
+
+        async def body(request) -> dict:
+            try:
+                data = await request.json()
+            except ValueError:
+                return {}
+            return data if isinstance(data, dict) else {}
+
+        async def command(request):
+            data = await body(request)
+            answer = await self.command(str(data.get("command", "")), str(data.get("by", "")), str(data.get("why", "")),
+                                        mode=str(data.get("mode") or ""))
+            return web.json_response(answer, status=200 if answer["accepted"] else 409)
+
+        async def orchestrator(request):
+            data = await body(request)
+            answer = await self.switch(str(data.get("orchestrator", "")), str(data.get("by", "")), str(data.get("why", "")))
+            return web.json_response(answer, status=200 if answer["accepted"] else 409)
+
+        async def stock(request):
+            data = await body(request)
+            answer = await self.stock(str(data.get("agent", "")), str(data.get("action", "")), str(data.get("by", "")),
+                                      str(data.get("why", "")), data.get("arguments") if isinstance(data.get("arguments"), dict) else {})
+            return web.json_response(answer, status=200 if answer["accepted"] else 409)
+
+        async def shuttle(request):
+            data = await body(request)
+            answer = await self.shuttle(data.get("shuttle"), str(data.get("by", "")), str(data.get("why", "")),
+                                        str(data.get("agent") or "transport"))
+            return web.json_response(answer, status=200 if answer["accepted"] else 409)
+
+        @web.middleware
+        async def cors(request, handler):                # the web UI is served from another origin
+            response = web.Response() if request.method == "OPTIONS" else await handler(request)
+            response.headers.update({"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "Content-Type",
+                                     "Access-Control-Allow-Methods": "GET, POST, OPTIONS"})
+            return response
+        app = web.Application(middlewares=[cors])
+        app.add_routes([web.get("/line", line), web.post("/line/command", command),
+                        web.post("/line/orchestrator", orchestrator), web.post("/line/stock", stock),
+                        web.post("/line/shuttle", shuttle),
+                        web.options("/line/command", command), web.options("/line/orchestrator", orchestrator),
+                        web.options("/line/stock", stock), web.options("/line/shuttle", shuttle)])
+        runner = web.AppRunner(app)
+        await runner.setup()
+        await web.TCPSite(runner, host, port).start()
+        await self.publish()
+        return runner
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m aaspire_mas.gateway", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--line", default="lab")
+    parser.add_argument("--connect", action="append", default=[], help="a Zenoh endpoint (the line's router)")
+    parser.add_argument("--http", type=int, default=8096)
+    parser.add_argument("--state", choices=(IDLE, EXECUTE),
+                        help="where the line begins (default: where it was, as kept on line/state; else Execute)")
+    args = parser.parse_args(argv)
+
+    async def run() -> None:
+        from .transport.zenoh import ZenohTransport
+        async with ZenohTransport(args.line, connect=args.connect, mode="client" if args.connect else "peer") as transport:
+            gateway = Gateway(transport, state=args.state or EXECUTE)
+            if args.state is None:
+                await gateway.resume()
+            runner = await gateway.serve(args.http)
+            print(f"the gateway on http://0.0.0.0:{args.http}/line, the line {args.line}: {gateway.state}", flush=True)
+            try:
+                await asyncio.Event().wait()
+            finally:
+                await runner.cleanup()
+    try:
+        asyncio.run(run())
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

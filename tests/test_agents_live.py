@@ -3,7 +3,7 @@ resource agent running Filling over OPC UA (modlink) for a vial order, and creat
 online in the running program for a syringe filled bottom-up before it runs it; the other modules'
 agents simulate their skills.
 
-    python -m pytest line-agents/tests/test_agents_live.py --module-forte-exe <a FORTE with every module>
+    python -m pytest tests/test_agents_live.py --module-forte-exe <a FORTE with every module>
 """
 import asyncio
 import copy
@@ -13,21 +13,18 @@ import tempfile
 
 import pytest
 
-pytest.importorskip("spade")
 pytest.importorskip("aas_model")
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT / "AAS-MAS"), str(ROOT / "aseptic-line" / "cell" / "examples"), str(ROOT / "aseptic-line" / "cell" / "eval"), str(ROOT / "aaspire-tools" / "tests")]
+sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(ROOT / "aseptic-line" / "cell" / "examples"), str(ROOT / "aseptic-line" / "cell" / "eval"), str(ROOT / "aaspire-tools" / "tests")]
 
 import example_line                                                         # noqa: E402
-from lineagents.aas import is_module                                         # noqa: E402
-from lineagents.execute import OpcUaExecutor, SimulatedExecutor, rebuild     # noqa: E402
-from lineagents.product import ProductAgent                                  # noqa: E402
-from lineagents.resource import ResourceAgent                                # noqa: E402
-from lineagents.xmpp import embedded_server, run                             # noqa: E402
+from aaspire_mas import Runtime, run                                         # noqa: E402
+from aaspire_mas.line.aas import is_module                                         # noqa: E402
+from aaspire_mas.line.execute import OpcUaExecutor, SimulatedExecutor, rebuild     # noqa: E402
+from aaspire_mas.line.product import ProductAgent                                  # noqa: E402
+from aaspire_mas.line.resource import ResourceAgent                                # noqa: E402
 from modreg.plancheck import at, children                                    # noqa: E402
-
-DOMAIN = "localhost"
 
 
 @pytest.fixture
@@ -56,15 +53,14 @@ async def order(module: dict, components: list[dict], product: dict, reconfigure
     """The product's steps: the filling module's agent on FORTE, the others simulated."""
     resources, _ = example_line.build()
     modules = {k: v for k, v in resources.items() if is_module(v) and k != "FillingModule"}
-    async with embedded_server(DOMAIN, port=0) as port:
-        agents = [ResourceAgent(f"fillingmoduleaas@{DOMAIN}", "secret", module,
-                                lambda env: OpcUaExecutor(env, components), reconfigurer=reconfigurer, port=port)]
-        agents += [ResourceAgent(f"{name.lower()}@{DOMAIN}", "secret", env, lambda env: SimulatedExecutor(0.05),
-                                 port=port) for name, env in modules.items()]
+    async with Runtime():                     # in this process, on the wall clock (FORTE runs in it)
+        agents = [ResourceAgent("fillingmodule", module, lambda env: OpcUaExecutor(env, components),
+                                reconfigurer=reconfigurer)]
+        agents += [ResourceAgent(name.lower(), env, lambda env: SimulatedExecutor(0.05)) for name, env in modules.items()]
         for agent in agents:
-            await agent.start(auto_register=True)
-        ordered = ProductAgent(f"order1@{DOMAIN}", "secret", product, lambda: [str(a.jid) for a in agents], port=port)
-        await ordered.start(auto_register=True)
+            await agent.start()
+        ordered = ProductAgent("order1", product, lambda: [a.address for a in agents])
+        await ordered.start()
         await asyncio.wait_for(ordered.finished.wait(), 240)
         for agent in [ordered, *agents]:
             await agent.stop()
@@ -106,3 +102,79 @@ def test_the_filling_modules_agent_creates_bottom_up_filling_for_a_syringe(filli
     assert any(line.startswith("reconfigured for BottomUpFilling: create BottomUpFilling") for line in agent.log), agent.log
     skill = at(next(s for s in agent.module["submodels"] if s["idShort"] == "Skills"), "BottomUpFilling")
     assert at(skill, "Deployment")["value"] == "Built"
+
+
+def test_the_filling_modules_agent_brings_its_module_to_execute_and_broadcasts_an_abort(filling):
+    """Over OPC UA (modlink): the agent's start-up brings the module from wherever FORTE starts it to
+    Execute; another session aborts it, and the agent publishes ModuleFault and quotes Unavailable; a
+    person's recover order brings it back."""
+    from modlink import Module
+    from aaspire_mas.governance import order as give
+    from aaspire_mas.protocols.modules import ABORTED, EXECUTE, MODULE_FAULT
+
+    module, components, _ = filling
+
+    async def main():
+        async with Runtime() as runtime:
+            agent = ResourceAgent("fillingmodule", module, lambda env: OpcUaExecutor(env, components))
+            events = await agent.events.subscribe(MODULE_FAULT)
+            await agent.start()
+            started = agent.module_state
+            executor = agent.executor
+            async with executor.resource.connect() as link:            # another session: an abort
+                await link.wait_connected(10)
+                other = Module(link, executor.resource.root, session="test", resource=executor.resource)
+                await other.occupy()
+                await other.command("Abort")
+                await other.wait_state(ABORTED, timeout=30)
+                await other.release(check=False)
+            fault = await events.get(30)
+            unavailable = not agent.module_ok
+            recovered = await give(runtime.transport, "fillingmodule", "recover", "test", "aborted by the test", seconds=120)
+            await events.close()
+            await agent.stop()
+            return started, fault, unavailable, recovered, agent.module_state
+    started, fault, unavailable, recovered, after = run(main())
+    assert started == EXECUTE and fault is not None and fault.data["state"] in ("Aborting", "Aborted")
+    assert unavailable and recovered["accepted"] and after == EXECUTE
+
+
+def test_an_ordered_abort_stops_the_module_in_the_middle_of_a_fill_and_no_step_clears_it(filling):
+    """The gateway's abort while Filling runs: taken under the session that runs it (any other is refused by the
+    module), the fill failed; asked for a fill again the module stays Aborted until a person's recover order."""
+    from aaspire_mas.governance import order as give
+    from aaspire_mas.line.aas import Offer
+    from aaspire_mas.line.execute import Failed
+    from aaspire_mas.protocols.modules import ABORTED, EXECUTE
+
+    module, components, _ = filling
+
+    async def main():
+        async with Runtime() as runtime:
+            agent = ResourceAgent("fillingmodule", module, lambda env: OpcUaExecutor(env, components))
+            await agent.start()
+            executor = agent.executor
+            offer = Offer("FillingModule", "Filling", "Filling", True, {"Volume": 1.5})
+            fill = asyncio.ensure_future(executor.run(offer, "unit-1"))
+            while executor._occupying is None and not fill.done():
+                await asyncio.sleep(0.05)
+            await asyncio.sleep(1.0)
+            running = not fill.done()
+            aborted = await give(runtime.transport, "fillingmodule", "abort", "test", "a person in the cell", seconds=60)
+            failed = (await asyncio.gather(fill, return_exceptions=True))[0]
+            for _ in range(100):
+                if agent.module_state == ABORTED:
+                    break
+                await asyncio.sleep(0.1)
+            state = agent.module_state
+            again = (await asyncio.gather(executor.run(offer, "unit-2"), return_exceptions=True))[0]
+            still = agent.module_state
+            recovered = await give(runtime.transport, "fillingmodule", "recover", "test", "clear", seconds=120)
+            after = agent.module_state
+            await agent.stop()
+            return running, aborted, failed, state, again, still, recovered, after
+    running, aborted, failed, state, again, still, recovered, after = run(main())
+    assert running and aborted["accepted"], aborted
+    assert isinstance(failed, Exception) and state == ABORTED, (failed, state)
+    assert isinstance(again, Failed) and "a person's reset" in str(again) and still == ABORTED
+    assert recovered["accepted"] and after == EXECUTE

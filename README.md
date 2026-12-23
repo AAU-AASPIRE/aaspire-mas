@@ -1,11 +1,11 @@
 <img src=".github/icon.png" alt="" width="96" align="right">
 
-# AAS-MAS
-The multi-agent orchestrator of the line: product, order and resource agents over XMPP (SPADE) that bid for process steps using the AASs' capabilities.
+# aaspire-mas
+The multi-agent orchestrator of the line: product, order and resource agents that bid for process steps using the AASs' capabilities, on a small runtime of its own (`aaspire_mas`: agents, behaviours, conversations, a clock that can run simulated time, tracing; in-process or over Zenoh).
 
 | Agent | What it does |
 | --- | --- |
-| Order agent | Takes an order (an `order` message over XMPP, or `POST /orders`) and starts a product agent per unit |
+| Order agent | Takes an order (an `order` message, or `POST /orders`) and starts a product agent per unit |
 | Product agent | Follows its product's recipe: a call for proposals per step to the resource agents, chooses, has the product carried there (the shuttles bid too), accepts, waits for the result |
 | Resource agent | One per module and shuttle, from its AAS: proposes for the capabilities it offers, and where a skill is missing plans one (modplan) and creates it online (modsync) before it runs the step |
 
@@ -14,9 +14,60 @@ The resource agents run a skill over the module's OPC UA server ([modlink](https
 
 ```powershell
 python -m pip install -e ".[test]"
-python -m lineagents --aas http://localhost:8081 --mqtt localhost:1883     # an agent per module, started on the AAS server's events
+python -m aaspire_mas --aas http://localhost:8081 --mqtt localhost:1883     # an agent per module, started on the AAS server's events; Zenoh on :7447
 python -m pytest                                                            # with the aseptic line and the tools beside this repository
 ```
 
-The XMPP server (Prosody) and the broker run in the lab stack ([deploy](https://github.com/AAU-AASPIRE/deploy), `aas/`).
-The package is still called `lineagents`. Part of [AASPIRE](https://github.com/AAU-AASPIRE/aaspire).
+The broker runs in the lab stack ([deploy](https://github.com/AAU-AASPIRE/deploy), `aas/`).
+
+**The planned line on the planar table** (`aaspire_mas.baby`): the same agents on the lab's 3 × 4 table, one
+filler and two stoppering stations. The product agents negotiate their stations with the resource agents
+(quotes, bookings by priority), a transport agent has the table route their shuttles (planar-controller's
+planner), and each unit is carried from station to station on its shuttle. One resource agent per module
+holds its module while it is ready and runs its skills over OPC UA (`baby/module_resource.py`). Each unit
+has its own minimal AAS, derived from its product type and referring to its batch (`units.py`); the agents
+speak as their AAS IDs in the I4.0 frame of VDI/VDE 2193-1.
+
+```powershell
+python -m aaspire_mas.baby --table lab --units 6                                   # the negotiation alone, simulated time
+python -m aaspire_mas.baby.planned_line --units 6 --shuttles 3                     # carried by the table, simulated
+python -m aaspire_mas.baby.planned_line --table sim --driver pmc --units 6 --shuttles 3 --live   # on Planar Motor's PMC or its simulator
+python -m aaspire_mas.baby.planned_line --fault stopper-1@30:20             # D6: a module aborts 30 s in, recovered 20 s later
+python -m aaspire_mas.baby.planned_bench [label]                                   # the scenarios, 5 runs each, to planned-bench.jsonl
+python -m aaspire_mas.gateway --connect tcp/localhost:7447 --http 8096             # the line's state, unit mode and commands for the web UI
+```
+
+The gateway is the line's PackML state machine (start, hold, unhold, stop, abort, reset; `mode`: Production,
+Maintenance, Manual, while Stopped or Aborted). It passes each command to the agents as a person's order
+(`control/<agent>`); each resource agent stops its module, sets its mode or recovers it, the transport agent
+does the same for the table, and their states come back on `resource/<agent>/state`. The stop is strict: the
+line is Stopped only once every machine shows Stopped, else it is aborted. The commands and their orders are
+in `aaspire_mas/gateway.py`.
+
+A module unplugged from the line (its AAS's `Registration`, written by deploy's registration service) keeps its
+resource agent, which quotes Unavailable and stands nowhere on the table. Plugged in again, or new to a running
+line, it takes work after a person's `recover` (`python -m aaspire_mas.governance <agent> recover --by <name>`),
+since a Reset homes its axes. The rules are in `aaspire_mas/protocols/modules.py`, a batch with a module
+unplugged in `tests/test_disconnected.py`.
+
+The agents of an AAS server's line run on the planar table with `python -m aaspire_mas --aas <server> --table auto
+[--driver pmc]` (`aaspire_mas/line/__main__.py`). With `--table auto` the table's route layout (the docks, the Infeed's queue, the waiting places) is made from where
+the modules' AASs place them, and made again while the line runs when a module stands somewhere new: the steps at the
+docks end, the shuttles stop for a moment and go on in the new layout. To see the layout for the modules as they stand
+now, and what is not good about it (reads only):
+
+```powershell
+python -m aaspire_mas.line.table --aas http://localhost:8081 --shuttles 3
+```
+
+Two small cases to look at slowly (one vial at two stations; two vials with a stoppering module to choose), every message
+with its key and values, what each agent decided and the shuttles' ways, recorded from these agents in simulated time. The
+web UI's *Agents (MAS)* page plays it:
+
+```powershell
+python -m aaspire_mas.line.story --out story.json
+```
+
+A live run is stopped by a file named `stop` in its `--out` folder, never by killing it (the PMC would keep
+its connection open).
+One package, `aaspire_mas`: the runtime, `aaspire_mas.protocols` and the line's agents in `aaspire_mas.line`. Part of [AASPIRE](https://github.com/AAU-AASPIRE/aaspire).
