@@ -41,8 +41,8 @@ line's reset does), one started outside Production puts its module in the line's
 (Confirmed by the user on 14 Dec: hold, stop and abort as above; the orchestrator switched only while the
 line is stopped.) The orchestrator is switched (``mas`` or ``bt``) only in Idle or Stopped. Under ``bt`` the
 behaviour tree takes commands through its own interface, to agree with Tristan: the gateway refuses them
-and says so. Abort does not halt shuttles already moving yet: the table refuses new legs, its legs under way
-go on (stopping the PMC's motions is to be tried on the table first).
+and says so. On an abort each shuttle finishes the straight move it is in and stands there; none is sent on
+until the line's reset (the emergency stop is what stops at once).
 
 The line's state is published (kept) on ``line/state`` for the web UI (zenoh-ts), and served over HTTP:
 

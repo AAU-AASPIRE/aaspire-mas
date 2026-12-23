@@ -33,8 +33,9 @@ a PackML state of the agent's (Execute, Stopped, Aborted) and the line's unit mo
 ``resource/<name>/state``. ``stop module`` (the line stopped, no unit left): Stopped once no leg is under way;
 ``abort``: Aborted; ``recover`` (the line's reset): Execute again, in Production only; ``set mode``: the mode,
 while Stopped; ``back in service`` (``shuttle``: a person cleared it): the PMC asked to recover it (refused while the PMC does
-not detect it on the table), and read fine it takes legs again after ``hands_off`` seconds. Out of Execute or outside Production it quotes Unavailable and refuses every leg. The shuttles
-are not halted by abort yet: legs under way go on (a stop of the PMC's motions to try on the table first).
+not detect it on the table), and read fine it takes legs again after ``hands_off`` seconds. Out of Execute or outside Production it quotes Unavailable and refuses every leg. On an abort
+each shuttle finishes the straight move it is in and stands there; none is sent on until ``recover`` (the emergency
+stop is what stops at once).
 """
 from __future__ import annotations
 
