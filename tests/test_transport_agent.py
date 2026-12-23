@@ -315,6 +315,26 @@ def test_a_shuttle_with_no_place_free_in_its_station_s_queue_is_held_up():
     assert list(held) == [3] and held[3] < HELD_S + 0.2 and port.held_up(3) == "Capping"
 
 
+def test_of_the_shuttles_in_a_queue_only_the_front_one_is_sent_to_the_dock():
+    """Two units booked at the Infeed for the same moment, the one with priority on the shuttle further back (seen in
+    the simulation, 23 Dec): sent to the dock, it could not pass the other, and both stood there for ever."""
+    from aaspire_mas.baby.planar_port import CoordinatedTablePort
+    from aaspire_mas.baby.planned_line import layout, routes
+    from planar.sim_driver import SimDriver
+    graph = CoordinatedTablePort(layout("lab"), routes("lab"), SimDriver(layout("lab"), {1: (0.06, 0.18, 0.0)})).graph
+    places = [graph.places[f"Q:Infeed:{k}"] for k in (1, 2)]
+    port = CoordinatedTablePort(layout("lab"), routes("lab"),
+                                SimDriver(layout("lab"), {k + 1: (p.x, p.y, 0.0) for k, p in enumerate(places)}))
+    port.start(0.0)
+    for x, priority in ((1, 9), (2, 1)):
+        port.submit(x, (priority,), [(f"u{x}:load", "Infeed", 5.0, 2.0, True)], "Infeed", 0.0)
+    t = 0.0
+    while t < 20.0 and port.at[1] != "D:Infeed":
+        t += 0.05
+        port.tick(t)
+    assert port.at[1] == "D:Infeed" and t < 10.0 and 2 not in port.docked
+
+
 def test_the_travel_from_where_a_shuttle_is_counts_the_way_the_table_goes():
     """Held up by Stoppering2 (corner-clear-turned, where Filling2 was until 11 Dec): Stoppering2 is the
     nearer, though from the Infeed (the unit's last station, what it would count) Filling is."""

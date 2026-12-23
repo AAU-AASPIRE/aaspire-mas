@@ -740,7 +740,11 @@ class CoordinatedTablePort:
             return
         nexts = [s for s in self.shuttles if s not in self.docked and s not in self.out and self.legs[s]
                  and self.legs[s][0][1] == station]
-        first = min(nexts, key=lambda s: (self._due(s), self.priority[s], s))
+        # of the ones standing in its queue only the front one: any other would have to pass it (two units booked for
+        # the same moment: which of them is first is not told the same everywhere, and both waited for ever)
+        lined = [s for s in nexts if self.at.get(s) in chain[1:]]
+        front = min(lined, key=lambda s: chain.index(self.at[s]), default=None)
+        first = min((s for s in nexts if s not in lined or s == front), key=lambda s: (self._due(s), self.priority[s], s))
         if first == x and not self._taken(dock, x):
             self._send(x, dock, self.graph.stations[station].rz, t, heading=self._next_rz(x),
                        then=self._then(x, 1))
