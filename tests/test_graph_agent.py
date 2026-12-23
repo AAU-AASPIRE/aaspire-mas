@@ -82,13 +82,39 @@ def test_after_two_parallel_inspections_unloading_joins_on_all_and_rejecting_on_
     assert walk.ended and walk.finished
 
 
-def test_with_the_specs_any_join_a_unit_with_one_failed_inspection_would_also_be_unloaded():
-    """Why ppr-planning.md 10.2 proposes All: the spec's rule (a process runs if any incoming edge is true)."""
+def test_without_a_join_a_unit_with_one_failed_inspection_would_also_be_unloaded():
+    """Why such a graph must state its Joins (spec 17.8, graph.join): without one, one true edge is enough."""
     walk = GraphWalk(inspections(join="Any"))
     walk.complete("Capping")
     walk.complete("InspectTop", {"InspectionResult": "Passed"})
     walk.complete("InspectSide", {"InspectionResult": "Failed"})
     assert [p.id for p in walk.ready()] == ["Unloading", "Rejecting"]
+
+
+@pytest.mark.parametrize("result, runs, skipped", [("InTolerance", "Unloading", "Rejecting"),
+                                                    ("OutOfTolerance", "Rejecting", "Unloading")])
+def test_after_two_branches_what_they_share_runs_once_with_no_join_stated(result, runs, skipped):
+    """The filling slice (spec 17.7): the shuttle is released after unloading or after rejecting, whichever ran."""
+    processes = {n: Process(n, LAB + c) for n, c in [("Filling", "Filling"), ("Unloading", "Unloading"),
+                                                     ("Rejecting", "Rejecting"), ("ReleaseShuttle", "Releasing")]}
+    walk = GraphWalk(ProcessGraph("Slice", processes, [
+        Edge("Filling", "Unloading", outcome=LAB + "InTolerance"), Edge("Filling", "Rejecting", outcome=LAB + "OutOfTolerance"),
+        Edge("Unloading", "ReleaseShuttle"), Edge("Rejecting", "ReleaseShuttle")]))
+    walk.complete("Filling", {"FillResult": LAB + result})
+    assert [p.id for p in walk.ready()] == [runs] and walk.state[skipped] == SKIPPED
+    assert walk.passing() == []                                        # not before the branch taken has ended
+    walk.complete(runs)
+    assert [p.id for p in walk.passing()] == ["ReleaseShuttle"]
+
+
+def test_a_join_is_read_from_the_process_aas():
+    environment = json.loads(json.dumps(PROCESS))
+    structure = next(s for s in environment["submodels"] if s["idShort"] == "ProcessStructure")
+    processes = next(e for e in structure["submodelElements"] if e["idShort"] == "Processes")
+    next(p for p in processes["value"] if p["idShort"] == "Unloading")["value"].append(
+        {"modelType": "Property", "idShort": "Join", "valueType": "xs:string", "value": "All"})
+    joins = {p.id: p.join for p in read(environment, VIAL).processes.values()}
+    assert joins["Unloading"] == ALL and joins["Loading"] == "Any"
 
 
 def test_an_outcome_not_reported_stops_the_unit_and_a_cycle_is_refused():

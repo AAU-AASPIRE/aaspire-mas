@@ -19,7 +19,7 @@ next, not to where or how:
 ``read(process)`` gives the ``ProcessGraph``; ``GraphWalk`` is one unit's way through it, by the spec's rules
 (17.2): an edge is decided when its first process ends (an unguarded one true when it succeeded, a guarded one
 by its guard); a process is reached when all its incoming edges are decided, and runs if at least one is true
-(``Join`` Any, the spec's rule) or every one is (``Join`` All, ppr-planning.md 10.2), else it is skipped and its
+(``Join`` Any, the rule where none is stated) or, where its ``Join`` is All, every one is, else it is skipped and its
 outgoing edges are false. An Outcome guard is true when the first process reported that outcome among its
 results (by its IRI or its name); a Condition the agents cannot evaluate yet, so it is false (never a guess that
 lets a unit on).
