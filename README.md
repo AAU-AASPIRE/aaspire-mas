@@ -60,6 +60,14 @@ now, and what is not good about it (reads only):
 python -m aaspire_mas.line.table --aas http://localhost:8081 --shuttles 3
 ```
 
+Two small cases to look at slowly (one vial at two stations; two vials with a stoppering module to choose), every message
+with its key and values, what each agent decided and the shuttles' ways, recorded from these agents in simulated time. The
+web UI's *Agents (MAS)* page plays it:
+
+```powershell
+python -m aaspire_mas.line.story --out story.json
+```
+
 A live run is stopped by a file named `stop` in its `--out` folder, never by killing it (the PMC would keep
 its connection open).
 One package, `aaspire_mas`: the runtime, `aaspire_mas.protocols` and the line's agents in `aaspire_mas.line`. Part of [AASPIRE](https://github.com/AAU-AASPIRE/aaspire).
