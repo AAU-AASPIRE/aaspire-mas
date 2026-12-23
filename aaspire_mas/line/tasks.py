@@ -19,10 +19,11 @@ line: quotes, bookings by priority, travel (mas-review.md, section 8, step 1).
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Iterable
 
 from aaspire_mas.protocols import bidding as b
-from aaspire_mas.protocols.planning import Task
+from aaspire_mas.protocols.planning import Graph, Task
 
 from .aas import at, meanings, request
 from .bop import CALL, DECISION, LEAVES, BillOfProcesses, Walk
@@ -191,9 +192,20 @@ class WalkGraph:
         return sum(self.tasks[s].duration for s in self.before("\0"))
 
 
+REJECT = "Rejecting"                # the step a unit that did not pass ends with, by its capability
+
+
+def rejecting(graph) -> Graph:
+    """What is left of a unit that did not pass: the steps it has had, and one more, Rejecting (asked of every
+    resource agent: the scrapping module's offers it)."""
+    had = [replace(t, after=()) for t in graph.tasks.values() if t.id in graph.done and t.id != REJECT]
+    found = Graph([*had, Task(REJECT, [b.EVERY_RESOURCE], [request(REJECT)], 0.0, (), REJECT)])
+    found.done = {t.id: graph.done[t.id] for t in had}
+    return found
+
+
 def sequence(product: dict):
     """A product with only its Production Sequence's steps: asked for one after the other, in their order."""
-    from aaspire_mas.protocols.planning import Graph
     from .aas import steps
     found, before = [], ()
     for step in steps(product):

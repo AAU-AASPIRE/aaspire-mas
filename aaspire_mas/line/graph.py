@@ -146,9 +146,26 @@ def _acyclic(graph: ProcessGraph) -> None:
             before.difference_update(free)
 
 
+def passed(outputs: dict) -> bool | None:
+    """Whether results say the unit passed: an outcome Passed or Failed (by its IRI or its name), or the Boolean
+    ``Passed`` an inspection module reports (as text in a message's results). False if any says it did not, None
+    if none says anything of it."""
+    said = []
+    for name, value in outputs.items():
+        text = str(value).rsplit("/", 1)[-1]
+        if text in ("Passed", "Failed"):
+            said.append(text == "Passed")
+        elif name == "Passed" and text.lower() in ("true", "false"):
+            said.append(text.lower() == "true")
+    return all(said) if said else None
+
+
 def reported(outputs: dict, outcome: str) -> bool:
-    """Whether a process's results report ``outcome`` (by its IRI or its name)."""
+    """Whether a process's results report ``outcome`` (by its IRI or its name; Passed and Failed also as the
+    Boolean an inspection module reports, ``passed``)."""
     name = outcome.rsplit("/", 1)[-1]
+    if name in ("Passed", "Failed") and (said := passed(outputs)) is not None:
+        return said == (name == "Passed")
     return any(str(v) in (outcome, name) or str(v).rsplit("/", 1)[-1] == name for v in outputs.values())
 
 
