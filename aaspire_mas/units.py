@@ -169,9 +169,25 @@ def _set(environment: dict, new_element: dict) -> None:
     record.insert(at, new_element)
 
 
+def passed(outputs: dict) -> bool | None:
+    """Whether results say the unit passed: an outcome Passed or Failed (by its IRI or its name), or the Boolean
+    ``Passed`` an inspection module reports (as text in a message's results). False if any says it did not, None
+    if none says anything of it."""
+    said = []
+    for name, value in outputs.items():
+        text = str(value).rsplit("/", 1)[-1]
+        if text in ("Passed", "Failed"):
+            said.append(text == "Passed")
+        elif name == "Passed" and text.lower() in ("true", "false"):
+            said.append(text.lower() == "true")
+    return all(said) if said else None
+
+
 def step_record(entry: dict) -> dict:
-    """A step carried out on the unit, from its ``step`` entry."""
-    found = [prop("Step", entry.get("node", "")), prop("Verdict", OK if entry.get("outcome") == "done" else NOK)]
+    """A step carried out on the unit, from its ``step`` entry. NOK too when it went well and says the unit did not
+    pass (an inspection)."""
+    good = entry.get("outcome") == "done" and passed(entry.get("results") or {}) is not False
+    found = [prop("Step", entry.get("node", "")), prop("Verdict", OK if good else NOK)]
     if entry.get("refines"):                       # the product step it carried out (a process of the process graph)
         found.append(prop("Refines", entry["refines"]))
     if entry.get("resource"):

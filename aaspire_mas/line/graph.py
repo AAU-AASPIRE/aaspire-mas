@@ -31,6 +31,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from ..units import passed
 from .aas import at, children, meanings, resolve, submodel
 from .bop import _required
 
@@ -144,20 +145,6 @@ def _acyclic(graph: ProcessGraph) -> None:
             del left[p]
         for before in left.values():
             before.difference_update(free)
-
-
-def passed(outputs: dict) -> bool | None:
-    """Whether results say the unit passed: an outcome Passed or Failed (by its IRI or its name), or the Boolean
-    ``Passed`` an inspection module reports (as text in a message's results). False if any says it did not, None
-    if none says anything of it."""
-    said = []
-    for name, value in outputs.items():
-        text = str(value).rsplit("/", 1)[-1]
-        if text in ("Passed", "Failed"):
-            said.append(text == "Passed")
-        elif name == "Passed" and text.lower() in ("true", "false"):
-            said.append(text.lower() == "true")
-    return all(said) if said else None
 
 
 def reported(outputs: dict, outcome: str) -> bool:

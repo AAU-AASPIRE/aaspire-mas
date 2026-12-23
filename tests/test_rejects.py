@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 
 import pytest
+import yaml
 
 pytest.importorskip("aas_model")
 pytest.importorskip("aaspire_mas.baby.planar_port", reason="planar-controller is not beside aaspire-mas",
@@ -16,17 +17,19 @@ sys.path[:0] = [str(Path(__file__).resolve().parent), str(ROOT / "aseptic-line" 
 
 import example_line                                                          # noqa: E402
 from modgen import load                                                      # noqa: E402
+from modgen.spec import Location                                              # noqa: E402
 from modreg import model, profile                                            # noqa: E402
+from modreg.frames import place                                               # noqa: E402
 
 from aaspire_mas import Runtime, SimClock, run, units                         # noqa: E402
 from aaspire_mas.gateway import Gateway                                       # noqa: E402
-from aaspire_mas.line.aas import images, offer, request                       # noqa: E402
+from aaspire_mas.line.aas import images, offer, request, station              # noqa: E402
 from aaspire_mas.line.execute import SimulatedExecutor, SimulatedInspection   # noqa: E402
 from aaspire_mas.line.graph import passed, reported                           # noqa: E402
 from aaspire_mas.line.manager import Manager                                  # noqa: E402
 from aaspire_mas.supervisor import Supervisor                                 # noqa: E402
 from aaspire_mas.trace import MemoryTracer                                    # noqa: E402
-from test_auto_layout import modules, with_point_at                           # noqa: E402, F401
+from test_auto_layout import modules                           # noqa: E402, F401
 from test_disconnected import Server                                          # noqa: E402
 from test_merged_line import PROCESS, VIAL                                    # noqa: E402
 
@@ -36,9 +39,13 @@ FLAT = {**VIAL, "submodels": [s for s in VIAL["submodels"] if s["idShort"] != "B
 
 @pytest.fixture(scope="module")
 def scrapping() -> dict:
-    """The scrapping module as its spec describes it, somewhere at the table (KUKA5's own place is not decided)."""
-    spec = load(ROOT / "aseptic-line" / "cell" / "modules" / "python" / "scrapping.yaml")
-    return with_point_at(model.build(profile.describe(spec, "lab")), 120, 600)
+    """The scrapping module as its spec describes it, where KUKA5 stands (deploy/places.yaml): at the table's top right
+    corner, between N3 and E4, its pick over the corner's flyway."""
+    pose = yaml.safe_load((ROOT / "deploy" / "places.yaml").read_text(encoding="utf-8"))["fixed"]["Scrapping"]["pose"]
+    env = model.build(profile.describe(load(ROOT / "aseptic-line" / "cell" / "modules" / "python" / "scrapping.yaml"), "lab"))
+    env = place(env, "ModuleBase", example_line.table_base(), Location(x=pose["x"], y=pose["y"], rz=pose["yaw"]))
+    assert station([example_line.table("lab"), env], "ScrappingModuleAAS")[:2] == pytest.approx((600, 840))
+    return env
 
 
 def batch(envs: dict, product: list[dict], quantity: int, act=None, every: int = 0):
@@ -108,6 +115,10 @@ def test_every_third_vial_is_made_to_fail_and_ends_at_the_scrapping_module(modul
         kinds = [next(p["value"] for p in d["value"] if p["idShort"] == "DeviationKind")
                  for d in units.element(record, "Deviations")["value"]]
         assert ("rejected" in kinds) == bool(vial.rejected)
+        steps = {f["Step"]: f for f in ({p["idShort"]: p["value"] for p in s["value"]}
+                                        for s in units.element(record, "StepRecords")["value"])}
+        verdicts = [f["Verdict"] for f in steps.values() if f.get("Resource") == "inspectionmoduleaas"]
+        assert verdicts == [units.NOK if vial.rejected else units.OK]       # the inspection's own step says it too
 
 
 def test_the_next_vial_only_and_what_a_person_may_not_run(modules, scrapping):    # noqa: F811
