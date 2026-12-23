@@ -44,6 +44,7 @@ import asyncio
 from dataclasses import replace
 import hashlib
 import json
+import logging
 import os
 
 from aaspire_mas.protocols.stock import Stock
@@ -226,6 +227,9 @@ class Manager:
                 await self.sync()
             except OSError as e:                        # the AAS server is away for a moment
                 print(f"agent manager: the AAS server did not answer: {e}", flush=True)
+            except Exception as e:  # noqa: BLE001 (one AAS it cannot read, say: the line's others go on)
+                print(f"agent manager: the AASs were not read: {type(e).__name__}: {e}", flush=True)
+                logging.getLogger("aaspire_mas").error("agent manager: the AASs were not read", exc_info=e)
 
     async def sync(self) -> list[str]:
         """Start, update and stop resource agents to match the modules on the AAS server; what changed."""
@@ -510,22 +514,35 @@ class Manager:
         except (KeyError, ValueError) as e:
             await self._order_status(information, FAILED)
             return [f"order {name}: not placed: {e}"]
+        except OSError as e:
+            if getattr(e, "code", 500) < 500:                 # the server's answer: what it refers to is not there
+                await self._order_status(information, FAILED)
+                return [f"order {name}: not placed: {e}"]
+            del self.taken_orders[shell["id"]]                # the server away for a moment: at the next read
+            raise
         batch = self.batches[-1]
         self.taken_orders[shell["id"]] = batch
-        await self._order_status(information, IN_PRODUCTION)
-        asyncio.get_running_loop().create_task(self._order_done(information, batch))
+        written = await self._order_status(information, IN_PRODUCTION)
+        asyncio.get_running_loop().create_task(self._order_done(information, batch, written))
         return [f"order {name}: {quantity} of {product} placed ({batch.address})"]
 
-    async def _order_done(self, information: dict, batch: BatchAgent) -> None:
+    async def _order_done(self, information: dict, batch: BatchAgent, written: bool = True) -> None:
+        while not written and not batch.done.is_set():           # still Released on the server: written once it answers
+            await asyncio.sleep(self.every)
+            written = await self._order_status(information, IN_PRODUCTION)
         await batch.done.wait()
         complete = all(getattr(u, "complete", False) for u in batch.units) and len(batch.units) == batch.quantity
-        await self._order_status(information, COMPLETED if complete else FAILED)
+        while not await self._order_status(information, COMPLETED if complete else FAILED):
+            await asyncio.sleep(self.every)
 
-    async def _order_status(self, information: dict, status: str) -> None:
+    async def _order_status(self, information: dict, status: str) -> bool:
+        """The order's status written to its AAS; False if the server did not answer (to try again)."""
         try:
             await asyncio.to_thread(self.server.set_value, information["id"], "Status", status)
+            return True
         except OSError as e:
             print(f"agent manager: the order's status {status} not written: {e}", flush=True)
+            return getattr(e, "code", 500) < 500              # (refused, the order deleted say: not tried again)
 
     async def process_for(self, product_id: str, shells: list[dict] | None = None) -> dict | None:
         """The product's Process AAS: one whose ProcessInformation names the product's AAS and that has a
