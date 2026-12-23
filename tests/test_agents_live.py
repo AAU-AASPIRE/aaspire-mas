@@ -3,7 +3,7 @@ resource agent running Dispensing over OPC UA (modlink) for a vial order, and cr
 online in the running program for a syringe filled bottom-up before it runs it; the other modules'
 agents simulate their skills.
 
-    python -m pytest line-agents/tests/test_agents_live.py --module-forte-exe <a FORTE with every module>
+    python -m pytest tests/test_agents_live.py --module-forte-exe <a FORTE with every module>
 """
 import asyncio
 import copy
@@ -137,3 +137,44 @@ def test_the_filling_modules_agent_brings_its_module_to_execute_and_broadcasts_a
     started, fault, unavailable, recovered, after = run(main())
     assert started == EXECUTE and fault is not None and fault.data["state"] in ("Aborting", "Aborted")
     assert unavailable and recovered["accepted"] and after == EXECUTE
+
+
+def test_an_ordered_abort_stops_the_module_in_the_middle_of_a_fill_and_no_step_clears_it(filling):
+    """The gateway's abort while Dispensing runs: taken under the session that runs it (any other is refused by the
+    module), the fill failed; asked for a fill again the module stays Aborted until a person's recover order."""
+    from aaspire_mas.governance import order as give
+    from aaspire_mas.line.aas import Offer
+    from aaspire_mas.line.execute import Failed
+    from aaspire_mas.protocols.modules import ABORTED, EXECUTE
+
+    module, components, _ = filling
+
+    async def main():
+        async with Runtime() as runtime:
+            agent = ResourceAgent("fillingmoduleaas", module, lambda env: OpcUaExecutor(env, components))
+            await agent.start()
+            executor = agent.executor
+            offer = Offer("FillingModuleAAS", "Filling", "Dispensing", True, {"Volume": 1.5})
+            fill = asyncio.ensure_future(executor.run(offer, "unit-1"))
+            while executor._occupying is None and not fill.done():
+                await asyncio.sleep(0.05)
+            await asyncio.sleep(1.0)
+            running = not fill.done()
+            aborted = await give(runtime.transport, "fillingmoduleaas", "abort", "test", "a person in the cell", seconds=60)
+            failed = (await asyncio.gather(fill, return_exceptions=True))[0]
+            for _ in range(100):
+                if agent.module_state == ABORTED:
+                    break
+                await asyncio.sleep(0.1)
+            state = agent.module_state
+            again = (await asyncio.gather(executor.run(offer, "unit-2"), return_exceptions=True))[0]
+            still = agent.module_state
+            recovered = await give(runtime.transport, "fillingmoduleaas", "recover", "test", "clear", seconds=120)
+            after = agent.module_state
+            await agent.stop()
+            return running, aborted, failed, state, again, still, recovered, after
+    running, aborted, failed, state, again, still, recovered, after = run(main())
+    assert running and aborted["accepted"], aborted
+    assert isinstance(failed, Exception) and state == ABORTED, (failed, state)
+    assert isinstance(again, Failed) and "a person's reset" in str(again) and still == ABORTED
+    assert recovered["accepted"] and after == EXECUTE

@@ -3,7 +3,7 @@ filling module on FORTE with its simulator, its AASs published to the lab stack 
 its interface where the DMP's container reaches it, Dispensing run by invoking its Operations and
 followed in InfluxDB. The setup is the DMP's own live test's (cell/tests/test_dmp_live.py).
 
-    python -m pytest line-agents/tests/test_dmp_executor.py --module-forte-exe <a FORTE with every module>
+    python -m pytest tests/test_dmp_executor.py --module-forte-exe <a FORTE with every module>
 """
 from pathlib import Path
 import sys

@@ -17,7 +17,8 @@ run it.
 
 Each also gives its agent the module's state (``aaspire_mas.protocols.modules.ModulePort``):
 ``bring_up`` (to Execute, in the agent's start-up and on a ``recover`` order) and ``watch`` (each change);
-``stop`` (to Stopped, the line stopped) and ``set_mode`` (stopped, then the line's unit mode set).
+``stop`` (to Stopped, the line stopped) and ``set_mode`` (stopped, then the line's unit mode set); ``abort`` (at
+once, under the session that runs a skill then). A step never clears an aborted module: a person's reset does.
 
 ``simulated_reconfigure`` stands in for a reconfiguration with no module: the described skills are
 marked built in the agent's AAS.
@@ -26,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from contextlib import contextmanager
 import csv
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -160,14 +162,32 @@ class OpcUaExecutor(Executor):
         others = [s for env in components for s in env["submodels"]]
         self.resource = describe(Environment(shell, module["submodels"], others))
         self.timeout = timeout
+        self._occupying = None               # the module as this executor occupies it now: an abort goes through it
 
     @property
     def host(self) -> str:
         return urllib.parse.urlsplit(self.resource.endpoint).hostname
 
+    @contextmanager
+    def _occupied_as(self, module):
+        """``module``, occupied: what an ordered abort goes through meanwhile (only its occupant may abort it)."""
+        self._occupying = module
+        try:
+            yield module
+        finally:
+            if self._occupying is module:
+                self._occupying = None
+
     async def abort(self, why: str = "", session: str = "abort") -> str | None:
-        """The module aborted at once (occupied for the call, released after); None, or why not."""
+        """The module aborted at once: under the session that occupies it (a skill that runs, a bring-up), else
+        occupied for the call and released after; None, or why not."""
         from modlink import Module
+        if self._occupying is not None:
+            answer = await self._occupying.command("Abort", check=False)
+            if answer.accepted:
+                return None
+            if self._occupying is not None:                       # still occupied: why it was refused is the answer
+                return f"Abort refused ({answer.transport_error or f'ErrorID {answer.error_id}'})"
         async with self.resource.connect() as link:
             if not await link.wait_connected(10):
                 return f"{self.resource.endpoint} does not answer"
@@ -191,7 +211,8 @@ class OpcUaExecutor(Executor):
             if not answer.accepted:
                 raise ModuleError(f"occupied by another session (ErrorID {answer.error_id})", module.state)
             try:
-                await module.bring_to_execute(timeout)
+                with self._occupied_as(module):
+                    await module.bring_to_execute(timeout)
             except (RuntimeError, asyncio.TimeoutError) as e:
                 raise ModuleError(str(e) or "it did not reach Execute", module.state) from e
             finally:
@@ -209,7 +230,8 @@ class OpcUaExecutor(Executor):
             if not answer.accepted:
                 raise ModuleError(f"occupied by another session (ErrorID {answer.error_id})", module.state)
             try:
-                await act(module)
+                with self._occupied_as(module):
+                    await act(module)
             except (RuntimeError, asyncio.TimeoutError) as e:
                 raise ModuleError(str(e) or "it did not get there", module.state) from e
             finally:
@@ -244,7 +266,7 @@ class OpcUaExecutor(Executor):
                     yield as_int(change.value), ""
 
     async def run(self, offer: Offer, session: str) -> Result:
-        from modlink import Module
+        from modlink import Module, ModuleState
         skill = self.resource.skills.get(offer.skill)
         if skill is None:
             raise Failed(f"{self.resource.id_short} has no skill {offer.skill} on its interface")
@@ -253,8 +275,11 @@ class OpcUaExecutor(Executor):
             module = Module(link, self.resource.root, session=session, resource=self.resource)
             await module.occupy()
             try:
-                await module.bring_to_execute()
-                run = await module.run(skill.name, *skill.arguments(offer.arguments), timeout=self.timeout)
+                with self._occupied_as(module):
+                    if await module.wait_state(*ModuleState, timeout=10) in (ModuleState.ABORTING, ModuleState.ABORTED):
+                        raise Failed(f"{self.resource.id_short} is Aborted: cleared only by a person's reset")
+                    await module.bring_to_execute()
+                    run = await module.run(skill.name, *skill.arguments(offer.arguments), timeout=self.timeout)
             finally:
                 await module.release(check=False)
         if not run.succeeded:
@@ -301,6 +326,7 @@ class DmpExecutor(Executor):
         self.org, self.bucket, self.timeout, self.poll = org, bucket, timeout, poll
         self.asset = module["assetAdministrationShells"][0]["idShort"]
         self.skills = next(s for s in module["submodels"] if s.get("idShort") == "Skills")
+        self._session: str | None = None                # what occupies the module now: an abort goes under it
 
     @staticmethod
     def _token() -> str | None:
@@ -402,20 +428,33 @@ class DmpExecutor(Executor):
     def _accepted(answer: dict) -> bool:
         return str(answer.get("Accepted")).lower() == "true"
 
+    def _release(self, session: str) -> None:
+        self._session = None
+        self.invoke("Release.Start.Start", Session=session)
+
     def _bring_up(self, session: str) -> int:
-        try:
-            answer = self.invoke("Occupy.Start.Start", Session=session)
-        except OSError as e:
-            raise ModuleError(f"the AAS server or the DMP does not answer: {e}", UNREACHABLE) from e
-        if not self._accepted(answer):
-            raise ModuleError(f"occupied by another session (ErrorID {answer.get('ErrorID')})", self.state())
-        try:
-            self._to_execute(session)
-        except Failed as e:
-            raise ModuleError(str(e), self.state()) from e
-        finally:
-            self.invoke("Release.Start.Start", Session=session)
+        self._occupied(session, lambda: self._to_execute(session))
         return EXECUTE
+
+    def _abort(self) -> str | None:
+        running = self._session
+        session = running or "abort"
+        try:
+            if running is None and not self._accepted(answer := self.invoke("Occupy.Start.Start", Session=session)):
+                return f"occupied by another session (ErrorID {answer.get('ErrorID')})"
+            try:
+                answer = self.invoke("Abort.Start.Start", Session=session)
+            finally:
+                if running is None:
+                    self.invoke("Release.Start.Start", Session=session)
+        except OSError as e:
+            return f"the AAS server or the DMP does not answer: {e}"
+        return None if self._accepted(answer) else f"Abort refused (ErrorID {answer.get('ErrorID')})"
+
+    async def abort(self, why: str = "") -> str | None:
+        """The module aborted, through the AAS server and the DMP: under the session that runs a skill, else
+        occupied for the call; None, or why not."""
+        return await asyncio.to_thread(self._abort)
 
     async def bring_up(self, session: str, timeout: float) -> int:
         return await asyncio.to_thread(self._bring_up, session)
@@ -437,12 +476,13 @@ class DmpExecutor(Executor):
             raise ModuleError(f"the AAS server or the DMP does not answer: {e}", UNREACHABLE) from e
         if not self._accepted(answer):
             raise ModuleError(f"occupied by another session (ErrorID {answer.get('ErrorID')})", self.state())
+        self._session = session
         try:
             act()
         except Failed as e:
             raise ModuleError(str(e), self.state()) from e
         finally:
-            self.invoke("Release.Start.Start", Session=session)
+            self._release(session)
         return self.state()
 
     async def stop(self, session: str, timeout: float) -> int:
@@ -476,7 +516,10 @@ class DmpExecutor(Executor):
         answer = self.invoke("Occupy.Start.Start", Session=session)
         if not accepted(answer):
             raise Failed(f"{self.asset} was not occupied (ErrorID {answer.get('ErrorID')})")
+        self._session = session
         try:
+            if self.state() == ABORTED_MODULE:
+                raise Failed(f"{self.asset} is Aborted: cleared only by a person's reset")
             self._to_execute(session)
             started = datetime.now(timezone.utc) - timedelta(seconds=1)
             answer = self.invoke(f"{offer.skill}.Start.Start", Session=session, **offer.arguments)
@@ -491,7 +534,7 @@ class DmpExecutor(Executor):
                        if r["field"].startswith(prefix)}
             return Result(offer.skill, results)
         finally:
-            self.invoke("Release.Start.Start", Session=session)
+            self._release(session)
 
     async def run(self, offer: Offer, session: str) -> Result:
         return await asyncio.to_thread(self._run, offer, session)
