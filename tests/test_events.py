@@ -1,8 +1,8 @@
 """An agent starts when its module's AAS is published, and stops when it is deleted: the manager
 listens to the AAS server's events (MQTT) and reads the server only then (its polling every ten
 minutes here). With the lab stack on this computer (deploy/aas.py up: the AAS server and Mosquitto, with
-the example line published); a copy of the filling module's AAS under ids of its own is published and
-deleted again.
+the example line published) and --stack; a copy of the filling module's AAS under ids of its own is
+published and deleted again.
 """
 import base64
 import copy
@@ -60,7 +60,9 @@ def copy_of_filling() -> dict:
     return json.loads(text)
 
 
-def test_an_agent_starts_when_its_modules_aas_is_published(tmp_path):
+def test_an_agent_starts_when_its_modules_aas_is_published(tmp_path, request):
+    if not request.config.getoption("--stack"):
+        pytest.skip("Pass --stack to publish to the lab stack on this computer")
     try:
         urllib.request.urlopen(f"{AAS}/shells?limit=1", timeout=3).close()
     except OSError:

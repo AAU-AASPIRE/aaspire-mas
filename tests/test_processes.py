@@ -4,7 +4,7 @@ product agent or whoever orders in another (it connects), with the lab stack on 
 HTTP as well. The example line's shuttles carry the vial between the modules (their transports are in
 the history beside the steps).
 
-    python -m pytest line-agents/tests/test_processes.py
+    python -m pytest tests/test_processes.py --stack
 """
 import json
 import os
@@ -33,7 +33,9 @@ HANDLING = ("Receiving", "Transporting", "Releasing")          # what carries th
 
 
 @pytest.fixture
-def manager(tmp_path):
+def manager(tmp_path, request):
+    if not request.config.getoption("--stack"):
+        pytest.skip("Pass --stack to run orders against the lab stack on this computer")
     try:
         urllib.request.urlopen(f"{AAS}/shells?limit=1", timeout=3).close()
     except OSError:
