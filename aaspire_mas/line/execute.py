@@ -45,6 +45,7 @@ from aaspire_mas.protocols.modules import EXECUTE as MODULE_EXECUTE, UNREACHABLE
 from .aas import Offer
 
 MANAGEMENT_PORT = 61499
+OCCUPY_SECONDS = 10.0             # how long a step waits for a module somebody else occupies for a moment (the web UI)
 HMI = Path(__file__).resolve().parents[3] / "aaspire-tools"           # modlink, in aaspire-tools beside this repository
 
 
@@ -113,7 +114,7 @@ class Executor:
 
 class SimulatedExecutor(Executor):
     """No module: a skill takes ``seconds``; ``fail`` names skills that fail; ``results`` what a skill
-    reports, by its name (its outputs by name, e.g. an inspection's {"TopPassed": True})."""
+    reports, by its name (its outputs by name, e.g. an inspection's {"Passed": True}), or a function of the offer."""
 
     def __init__(self, seconds: float = 0.2, fail: tuple[str, ...] = (), results: dict[str, dict] | None = None,
                  module: SimulatedModule | None = None):
@@ -148,7 +149,32 @@ class SimulatedExecutor(Executor):
         self.ran.append((offer.skill, dict(offer.arguments)))
         if offer.skill in self.fail:
             raise Failed(f"{offer.skill} failed (simulated)")
-        return Result(offer.skill, dict(self.results.get(offer.skill, {})))
+        found = self.results.get(offer.skill, {})
+        return Result(offer.skill, dict(found(offer) if callable(found) else found))
+
+
+class SimulatedInspection:
+    """What an inspection module's skills report with no module: every unit passes, but the next after ``FailNext``
+    and every nth (``every``, or ``FailEvery``'s ``Vials``; 0: none), as the module's camera service forces them."""
+
+    def __init__(self, every: int = 0):
+        self.every, self.armed, self.seen, self.image = every, False, 0, 0
+
+    @property
+    def results(self) -> dict:
+        return {"Inspection": self, "FailNext": self, "FailEvery": self}
+
+    def __call__(self, offer: Offer) -> dict:
+        if offer.skill == "FailNext":
+            self.armed = True
+            return {}
+        if offer.skill == "FailEvery":
+            self.every, self.armed, self.seen = int(offer.arguments.get("Vials", 0)), False, 0
+            return {}
+        self.seen, self.image = self.seen + 1, self.image + 1
+        forced = self.armed or (self.every > 0 and self.seen % self.every == 0)
+        self.armed = False
+        return {"Passed": not forced, "ImageNo": self.image, "Forced": forced}
 
 
 class OpcUaExecutor(Executor):
@@ -265,6 +291,15 @@ class OpcUaExecutor(Executor):
                 elif change.path == path:
                     yield as_int(change.value), ""
 
+    async def _occupy(self, module) -> None:
+        """The module occupied for a step, waiting ``OCCUPY_SECONDS`` for whoever has it."""
+        until = time.monotonic() + OCCUPY_SECONDS
+        while not (answer := await module.occupy(check=False)).accepted:
+            if answer.transport_error or time.monotonic() > until:
+                raise Failed(f"{self.resource.id_short} is not free: Occupy refused "
+                             f"({answer.transport_error or f'ErrorID {answer.error_id}'})")
+            await asyncio.sleep(0.2)
+
     async def run(self, offer: Offer, session: str) -> Result:
         from modlink import Module, ModuleState
         skill = self.resource.skills.get(offer.skill)
@@ -273,7 +308,7 @@ class OpcUaExecutor(Executor):
         async with self.resource.connect() as link:
             await link.wait_connected(10)
             module = Module(link, self.resource.root, session=session, resource=self.resource)
-            await module.occupy()
+            await self._occupy(module)
             try:
                 with self._occupied_as(module):
                     if await module.wait_state(*ModuleState, timeout=10) in (ModuleState.ABORTING, ModuleState.ABORTED):

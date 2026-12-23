@@ -161,7 +161,8 @@ async def _main(args, driver) -> int:
                           supervisor=supervisor, stocks=load_stock(args.stock) if args.stock else None,
                           table=args.table, shuttles=args.shuttles, driver=driver,
                           at=dict(a.split("=", 1) for a in args.at), threaded=driver is not None,
-                          hands_off=args.hands_off if driver is not None else 0.0, layout=args.layout)
+                          hands_off=args.hands_off if driver is not None else 0.0, layout=args.layout,
+                          reject_every=args.reject_every)
         await manager.start()                                         # 4. resource agents, the order agent
         streaming = None
         if args.table_mqtt and manager.transport is not None:         # the table for the web UI's live view
@@ -205,6 +206,8 @@ def main(argv=None) -> int:
     parser.add_argument("--router", action="store_true", help="--connect names the line's router: this process is its client")
     parser.add_argument("--executor", choices=("opcua", "dmp", "simulated"), default="opcua",
                         help="how skills run: over the module's OPC UA, through the AAS server and the DMP, or simulated")
+    parser.add_argument("--reject-every", type=int, default=0, metavar="N",
+                        help="with --executor simulated: every Nth unit does not pass its inspection (0: none)")
     parser.add_argument("--every", type=float, default=5.0, help="seconds between reading the AAS server")
     parser.add_argument("--mqtt", help="the broker the AAS server publishes its events to (host:port): an agent starts "
                                        "as soon as its module's AAS is published")

@@ -217,6 +217,23 @@ def expected_duration(module: dict, name: str, arguments: dict[str, float] | Non
         return None
 
 
+def images(module: dict, results: dict) -> dict[str, str]:
+    """Where the images a skill's results name are read (its ``ImageNo``): by the module's HTTP interface, a property
+    for each camera whose address takes the number. ``{"Image": address}``, with several cameras by each one's name."""
+    http = at(submodel(module, "AssetInterfacesDescription"), "interface_http")
+    try:
+        number = int(float(results.get("ImageNo") or 0))
+    except (TypeError, ValueError):
+        return {}
+    if http is None or number < 1:
+        return {}
+    base = str((at(http, "EndpointMetadata", "base") or {}).get("value") or "").rstrip("/")
+    found = {p["idShort"]: str((at(p, "forms", "href") or {}).get("value") or "")
+             for p in children(at(http, "InteractionMetadata", "properties"))}
+    found = {name: base + href.replace("{ImageNo}", str(number)) for name, href in found.items() if "{ImageNo}" in href}
+    return found if len(found) != 1 else {"Image": next(iter(found.values()))}
+
+
 class Refusal(list):
     """Why a resource offers nothing; ``busy``: only because of its own state now, which changes."""
     busy = False

@@ -24,13 +24,14 @@ entries are not projected.
 from __future__ import annotations
 
 import copy
+import mimetypes
 from typing import Any, Iterable
 
 from .vocabulary import CONCEPTS, reference
 
 RECORD = "UnitRecord"
 IN_PROCESS, OK, NOK, QUARANTINED = "InProcess", "OK", "NOK", "Quarantined"
-VERDICTS = {"done": OK, "failed": NOK, "quarantine": QUARANTINED}      # a released unit's outcome
+VERDICTS = {"done": OK, "failed": NOK, "rejected": NOK, "quarantine": QUARANTINED}      # a released unit's outcome
 KIND = "unit"                                                            # the trace entries' kind
 ADMITTED, STEP, DEVIATION, RELEASED = "admitted", "step", "deviation", "released"
 
@@ -98,8 +99,15 @@ def elements(name: str, each: str) -> dict:
 
 
 def results(values: dict) -> dict:
-    """The skill's results: described by the skill, not by the agents' vocabulary."""
-    return collection("Results", [{"modelType": "Property", "idShort": str(k), **_typed(v)} for k, v in values.items()])
+    """The skill's results: described by the skill, not by the agents' vocabulary; the address of a file (the image an
+    inspection judged by) as a File."""
+    return collection("Results", [_file(str(k), v) or {"modelType": "Property", "idShort": str(k), **_typed(v)}
+                                  for k, v in values.items()])
+
+
+def _file(name: str, value: Any) -> dict | None:
+    kind = mimetypes.guess_type(value)[0] if str(value).startswith(("http://", "https://")) else None
+    return {"modelType": "File", "idShort": name, "contentType": kind, "value": value} if kind else None
 
 
 def _typed(value: Any) -> dict:

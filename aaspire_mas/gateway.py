@@ -54,6 +54,9 @@ The line's state is published (kept) on ``line/state`` for the web UI (zenoh-ts)
     POST /line/stock                 {"agent": "stoppering", "action": "refill", "arguments": {"count": 7}, "by": ..., "why": ...}
                                      a module's stock refilled or changed ("stock": capacity, low, nest, level), in
                                      any state of the line: its agent's order (aaspire_mas.protocols.stock)
+    POST /line/skill                 {"agent": "inspectionmoduleaas", "skill": "FailNext", "arguments": {}, "by": ..., "why": ...}
+                                     a skill run on demand between two units' steps: FailNext (the next vial is
+                                     rejected), FailEvery ({"Vials": 5}: every fifth, 0: none), no other
     POST /line/shuttle               {"shuttle": 2, "by": ..., "why": ...}
                                      a shuttle out of service back in service, a person having cleared it: the
                                      table's transport agent's order (``agent``, default transport), in any state
@@ -268,6 +271,18 @@ class Gateway:
         return self._answer(what, by, why, bool(answer.get("accepted")), "" if answer.get("accepted")
                             else str(answer.get("why", "")), [answer])
 
+    async def skill(self, agent: str, skill: str, by: str, why: str, arguments: dict | None = None) -> dict:
+        """A skill of a module's run on demand (an inspection's FailNext, FailEvery): its agent's order."""
+        from .line.resource import RUN_SKILL
+        what = f"{skill} {agent}"
+        if not by or not why:
+            return self._answer(what, by, why, False, "it says who gives it and why")
+        answer = await order(self.transport, agent, RUN_SKILL, by, why, seconds=15.0, skill=skill,
+                             arguments=dict(arguments or {}))
+        answer = {"agent": agent, "action": what, **answer}
+        return self._answer(what, by, why, bool(answer.get("accepted")), "" if answer.get("accepted")
+                            else str(answer.get("why", "")), [answer])
+
     async def shuttle(self, shuttle, by: str, why: str, agent: str = "transport") -> dict:
         """A shuttle out of service back in service (``back in service``, to the table's transport agent): a person
         cleared it (the isolator, the vial on it), in any state of the line."""
@@ -424,6 +439,12 @@ class Gateway:
                                       str(data.get("why", "")), data.get("arguments") if isinstance(data.get("arguments"), dict) else {})
             return web.json_response(answer, status=200 if answer["accepted"] else 409)
 
+        async def skill(request):
+            data = await body(request)
+            answer = await self.skill(str(data.get("agent", "")), str(data.get("skill", "")), str(data.get("by", "")),
+                                      str(data.get("why", "")), data.get("arguments") if isinstance(data.get("arguments"), dict) else {})
+            return web.json_response(answer, status=200 if answer["accepted"] else 409)
+
         async def shuttle(request):
             data = await body(request)
             answer = await self.shuttle(data.get("shuttle"), str(data.get("by", "")), str(data.get("why", "")),
@@ -439,7 +460,7 @@ class Gateway:
         app = web.Application(middlewares=[cors])
         app.add_routes([web.get("/line", line), web.post("/line/command", command),
                         web.post("/line/orchestrator", orchestrator), web.post("/line/stock", stock),
-                        web.post("/line/shuttle", shuttle),
+                        web.post("/line/skill", skill), web.post("/line/shuttle", shuttle),
                         web.options("/line/command", command), web.options("/line/orchestrator", orchestrator),
                         web.options("/line/stock", stock), web.options("/line/shuttle", shuttle)])
         runner = web.AppRunner(app)
