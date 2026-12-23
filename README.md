@@ -50,7 +50,8 @@ line, it takes work after a person's `recover` (`python -m aaspire_mas.governanc
 since a Reset homes its axes. The rules are in `aaspire_mas/protocols/modules.py`, a batch with a module
 unplugged in `tests/test_disconnected.py`.
 
-With `--table auto` the table's route layout (the docks, the Infeed's queue, the waiting places) is made from where
+The agents of an AAS server's line run on the planar table with `python -m aaspire_mas --aas <server> --table auto
+[--driver pmc]` (`aaspire_mas/line/__main__.py`). With `--table auto` the table's route layout (the docks, the Infeed's queue, the waiting places) is made from where
 the modules' AASs place them, and made again while the line runs when a module stands somewhere new: the steps at the
 docks end, the shuttles stop for a moment and go on in the new layout. To see the layout for the modules as they stand
 now, and what is not good about it (reads only):
