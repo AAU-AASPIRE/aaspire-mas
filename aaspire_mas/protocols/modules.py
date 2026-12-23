@@ -85,6 +85,18 @@ async def kept_line(agent) -> dict:
         return {}
 
 
+async def follow_line(agent, halted=("Held", "Aborted", "Resetting")) -> str | None:
+    """A product or batch agent started (again) while the line is in one of the states ``halted``: paused until the
+    line's own order resumes it, as the ones that were there when the line halted; the state, or None."""
+    state = (await kept_line(agent)).get("state")
+    if state not in halted or agent.paused:
+        return None
+    agent.paused = True
+    agent._resumed.clear()
+    agent.trace("plan", event="paused", why=f"the line is {state}")
+    return state
+
+
 def name(state: int | None) -> str:
     return NAMES.get(state if state is not None else UNREACHABLE, str(state))
 
@@ -315,6 +327,10 @@ class Moduled:
             self.trace("module", event="not brought up: " + ("disconnected" if self.connected is False
                                                             else "it waits for a person's reset"))
             return
+        if self.taken_out:                                # (restarted after a crash: a person had taken it out)
+            self.unit_mode, self._stopped_by_order = mode if mode in UNIT_MODES else self.unit_mode, True
+            self.trace("module", event="not brought up: taken out of the line")
+            return
         if mode in UNIT_MODES and mode != PRODUCTION:
             self.unit_mode, self._stopped_by_order = mode, True
             if hasattr(port, "set_mode"):
@@ -335,6 +351,26 @@ class Moduled:
             await self._bring_up(port, "starting")
         except ModuleError as e:
             raise NotReady(f"its module did not reach Execute: {e}") from e
+        await self._halted_meanwhile(port)
+
+    async def _halted_meanwhile(self, port: ModulePort) -> None:
+        """The line stopped or aborted while the module was brought up at the agent's start (its orders do not
+        reach an agent that is starting): the module aborted or stopped after all."""
+        state = (await kept_line(self)).get("state")
+        if state not in LINE_HALTED:
+            return
+        self.trace("module", event="the line is " + state + " meanwhile")
+        self._stopped_by_order = True
+        try:
+            if state == "Aborted" and hasattr(port, "abort"):
+                self._aborts += 1
+                await port.abort("the line aborted while the module was brought up")
+                self.module_state = ABORTED
+            elif hasattr(port, "stop"):
+                self.module_state = await asyncio.wait_for(
+                    port.stop(self.module_session("stopping"), self.start_seconds), self.start_seconds)
+        except (ModuleError, asyncio.TimeoutError, OSError) as e:
+            raise NotReady(f"the line is {state} and its module was not halted: {e or 'in time'}") from e
 
     async def _bring_up(self, port: ModulePort, when: str) -> None:
         self._bringing_up = True
@@ -369,7 +405,7 @@ class Moduled:
         await self.events.publish(MODULE_STATE, state=name(state), before=name(before) if before is not None else "",
                                   why=why)
         ordered = self._stopped_by_order and state in (STOPPING, STOPPED)
-        if state in FAULTS and not self._bringing_up and not ordered and self.unit_mode == PRODUCTION:
+        if state in FAULTS and not self._bringing_up and not ordered and not self.taken_out and self.unit_mode == PRODUCTION:
             await self.events.publish(MODULE_FAULT, state=name(state), before=name(before) if before is not None else "",
                                       why=why or f"the module left Execute: {name(state)}")
         if hasattr(self, "publish_state"):

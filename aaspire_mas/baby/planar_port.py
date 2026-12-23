@@ -418,6 +418,9 @@ class CoordinatedTablePort:
         self.priority[shuttle] = tuple(priority)
         self.legs[shuttle] = [list(leg) for leg in legs]
         self.waiting[shuttle] = False
+        if shuttle in self.docked and legs and self.docked[shuttle][1][1] == legs[0][1]:
+            self.docked.pop(shuttle)               # it stands there already (its unit's agent restarted, say): not
+            self.gone.discard(shuttle)             # left, arrived again (leaving would take the new leg off, too)
         return self._schedule(shuttle, now - self.t0)
 
     def reroute(self, shuttle, legs, end, now):

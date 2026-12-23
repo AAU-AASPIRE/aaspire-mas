@@ -59,6 +59,7 @@ import uuid
 from aaspire_mas import Agent, OneShot, units
 from aaspire_mas.agent import NOTHING
 from aaspire_mas.protocols.cnp import Initiator, LateProposals, Round
+from aaspire_mas.protocols.modules import follow_line
 
 from ..protocols import bidding as i40
 from .aas import HELD_BY, Offer, request, state_element, state_of, steps, transport_request
@@ -193,6 +194,7 @@ class ProductAgent(Agent):
         if not self.admitted:
             self.admitted = True
             units.record(self, units.ADMITTED)                  # its own AAS begins
+        await follow_line(self)                      # restarted while the line is held or aborted: paused
         self.add_behaviour(Order())
         self.add_behaviour(LateProposals())          # a proposal after its round: rejected
 

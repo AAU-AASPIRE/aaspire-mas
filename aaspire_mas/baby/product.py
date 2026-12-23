@@ -48,7 +48,7 @@ from aaspire_mas.protocols.bookings import BOOKING, REQUESTER as BOOKING_REQUEST
 from aaspire_mas.protocols.cnp import Initiator, LateProposals
 from aaspire_mas.protocols.events import (DOWN, LATE, PLAN_CHANGED, RECONFIGURED, RELEASED, RELOCATED, STEP_FAILED,
                                           SUSPECTED, Events)
-from aaspire_mas.protocols.modules import MODULE_FAULT, MODULE_STATE
+from aaspire_mas.protocols.modules import MODULE_FAULT, MODULE_STATE, follow_line
 from aaspire_mas.protocols.stock import RESTOCKED, STOCK_LOW
 from aaspire_mas.protocols.planning import Graph, Planner, Slot, Task, leg_of, priority
 from aaspire_mas.message import I40Message, new_id
@@ -198,6 +198,7 @@ class RecipeProduct(Agent):
         self._events = await self.events.subscribe(RECONFIGURED, RELOCATED, STEP_FAILED, DOWN, MODULE_FAULT, MODULE_STATE,
                                                    STOCK_LOW, RESTOCKED, history=False)
         self.publishes(*(f"events/{k}/{self.address}" for k in (PLAN_CHANGED, LATE, SUSPECTED, RELEASED)))
+        await follow_line(self)                           # restarted while the line is held or aborted: paused
         for behaviour in (Work(), Renewals(self.settings.renew_seconds), Watch(), LateProposals()):
             self.add_behaviour(behaviour)
         if self.settings.transport:

@@ -140,3 +140,76 @@ def test_through_the_dmp_a_step_does_not_clear_an_aborted_module():
     with pytest.raises(Failed, match="a person's reset"):
         dmp_executor(dmp)._run(Offer("FillingModuleAAS", "Filling", "Dispensing", True, {}), "unit-1")
     assert [c for c, _ in dmp.calls] == ["Occupy", "Release"]
+
+
+# Started again while the line is halted ------------------------------------------------------------------------
+
+def test_an_abort_while_a_module_is_brought_up_at_its_agents_start_wins():
+    from aaspire_mas.baby import Skill, SkillResource
+    from aaspire_mas.protocols.modules import ABORTED, STOPPED, SimulatedModule
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            gateway = Gateway(runtime.transport, state=IDLE)
+            await gateway.publish()
+            module = SimulatedModule(state=STOPPED, seconds=5.0)
+            station = SkillResource("filler", [Skill("Fill", 4.0)], module=module)
+            starting = asyncio.ensure_future(station.start())
+            await runtime.clock.sleep(1)                                 # its order does not reach the agent yet
+            assert (await gateway.command("abort", "test", "a person in the cell"))["accepted"]
+            await starting
+            await runtime.clock.sleep(1)
+            seen = module.state, station.module_ok
+            assert (await gateway.command("reset", "test", "clear"))["accepted"]
+            return seen, station.module_ok
+    seen, after = run(main(), SimClock())
+    assert seen == (ABORTED, False) and after
+
+
+def test_an_agent_restarted_after_a_crash_stays_paused_and_taken_out_and_its_module_is_left_alone():
+    from aaspire_mas.baby import Skill, SkillResource
+    from aaspire_mas.governance import order as give
+    from aaspire_mas.protocols.modules import STOPPED, SimulatedModule
+    from aaspire_mas.supervisor import PERMANENT, Child, Supervisor
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            supervisor = Supervisor()
+            await supervisor.start()
+            module = SimulatedModule(state=STOPPED, seconds=1.0)
+            first = await supervisor.supervise(Child("filler", lambda previous: SkillResource(
+                "filler", [Skill("Fill", 4.0)], module=module), restart=PERMANENT))
+            for action in ("take out", "pause"):
+                assert (await give(runtime.transport, "filler", action, "test", "the operator's", 3.0))["accepted"]
+            await module.stop("operator", 10)
+            supervisor._crashed(first, "a fault of the test")
+            await runtime.clock.sleep(5)
+            now = supervisor.children["filler"].agent
+            return first, now, now.running, module, runtime.tracer.where(agent="filler", event="ModuleFault")
+    first, now, running, module, faults = run(main(), SimClock())
+    assert now is not first and running and now.paused and not now.available and module.state == STOPPED
+    assert not faults                                                    # what its operator does is no fault
+
+
+def test_a_product_agent_restarted_while_the_line_is_held_begins_no_step_until_unhold():
+    from aaspire_mas.gateway import HELD
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            planned = await planned_line.start_planned("lab", 2)
+            batch = await order(planned.line, 1, wip=1, steps=planned.steps, settings=planned.settings)
+            gateway = Gateway(runtime.transport)
+            await runtime.clock.sleep(5)
+            assert (await gateway.command("hold", "test", "a look"))["accepted"] and gateway.state == HELD
+            supervisor = planned.line.supervisor
+            name, child = next((n, c) for n, c in supervisor.children.items() if c.agent is batch.units[0])
+            child.agent.paused = False                                   # (crashed before the order reached it)
+            before = child.agent
+            supervisor._crashed(before, "a fault of the test")
+            await runtime.clock.sleep(5)
+            held = child.agent.paused
+            assert (await gateway.command("unhold", "test", "on"))["accepted"]
+            await asyncio.wait_for(batch.done.wait(), 900)
+            return before, held, batch
+    before, held, batch = run(main(), SimClock())
+    assert held and batch.units[0] is not before                         # the batch counts the agent that finished

@@ -78,6 +78,8 @@ class Supervisor(Agent):
 
     async def _start(self, child: Child, previous: Agent | None) -> Agent | None:
         agent = child.make(previous)
+        if previous is not None:
+            self._carry_over(previous, agent)
         agent.watchers.append(self._crashed)
         child.agent = agent
         try:
@@ -94,6 +96,15 @@ class Supervisor(Agent):
                    **({"previous_run": previous._chain.run} if previous else {}))
         await self._children_changed()
         return agent
+
+    @staticmethod
+    def _carry_over(previous: Agent, agent: Agent) -> None:
+        """A person's orders outlive a crash: paused it stays paused, taken out of the line it stays taken out."""
+        if previous.paused and not agent.paused:
+            agent.paused = True
+            agent._resumed.clear()
+        if getattr(previous, "available", True) is False and hasattr(agent, "available"):
+            agent.available = False
 
     async def _children_changed(self) -> None:
         """Its interface (its children) published again."""
