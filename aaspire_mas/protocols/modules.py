@@ -381,6 +381,8 @@ class Moduled:
         port = self.module_port()
         if port is None:
             return "it has no module"
+        if self.taken_out:
+            return "its module is taken out of the line: the operator's until it is put back"
         if self.connected is False:
             return "its module is disconnected"
         if self.unit_mode != PRODUCTION:
@@ -429,7 +431,7 @@ class Moduled:
         if port is not None and not hasattr(port, "set_mode"):
             return f"its module ({type(port).__name__}) takes no unit mode from here"
         before = self.unit_mode
-        if self.away:
+        if self.away or self.taken_out:
             port = None                                   # back, it is in the line's mode for its agent
         if port is not None:
             self._stopped_by_order, aborts = True, self._aborts

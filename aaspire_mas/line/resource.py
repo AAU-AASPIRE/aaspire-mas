@@ -407,6 +407,9 @@ class ResourceAgent(Stocked, Moduled, Stationed, Agent):
         planned = self.planned.pop(accept.conversation, None)
         if proposed is None:                                 # accepted after the proposal lapsed
             raise Failed(f"{self.name}'s proposal had lapsed")
+        if not self.module_ok:                               # it stopped or was aborted since it proposed
+            raise Failed(f"{self.name}'s module is {state_name(self.module_state)}")
+        aborts = self._aborts
         unit, step = accept.context.get("unit", accept.sender), accept.context.get("step", "")
         done: list[str] = []
         try:
@@ -417,6 +420,8 @@ class ResourceAgent(Stocked, Moduled, Stationed, Agent):
                     done = await self._reconfigure(proposed, planned, unit, step)
                 if refused := self.permitted("run", resource=self.name, skill=proposed.skill, arguments=proposed.arguments):
                     raise Failed(refused)
+                if self._aborts != aborts:                   # aborted while the skill was created
+                    raise Failed(f"{self.name}'s module was aborted")
                 self.bookings.mark(unit, step, STARTED)
                 proposed.arguments.update(self.stock_arguments(proposed.skill, start_inputs(self.module, proposed.skill)))
                 began = self.clock.monotonic()

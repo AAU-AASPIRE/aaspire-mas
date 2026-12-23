@@ -260,6 +260,9 @@ class SkillResource(Stocked, Moduled, Stationed, Agent):
         skill, _ = self.proposed.pop(accept.conversation, (None, 0.0))
         if skill is None:
             raise StepFailed(f"{self.address}'s proposal had lapsed")
+        if not self.module_ok:                                   # it stopped or was aborted since it proposed
+            raise StepFailed(f"{self.address}'s module is {state_name(self.module_state)}")
+        aborts = self._aborts
         unit, step = str(accept.context.get("unit") or accept.sender), str(accept.context.get("step") or "")
         clock = self.clock
         started, reconfigured = clock.now(), False
@@ -272,6 +275,8 @@ class SkillResource(Stocked, Moduled, Stationed, Agent):
                 reconfigured = True
             if refused := self.permitted("run", resource=self.address, skill=skill.name, arguments={}):
                 raise StepFailed(refused)
+            if self._aborts != aborts:                           # aborted while the skill was built
+                raise StepFailed(f"{self.address}'s module was aborted")
             self.bookings.mark(unit, step, STARTED)
             results = await self.execute(skill)
             await self.stock_taken(skill.name)
