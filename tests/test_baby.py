@@ -18,6 +18,8 @@ from aaspire_mas.protocols.events import RECONFIGURED, STEP_FAILED
 from aaspire_mas.supervisor import TRANSIENT, Child
 from aaspire_mas.trace import MemoryTracer
 
+from conftest import silent_until
+
 
 def runs_overlap(runs) -> bool:
     ordered = sorted(runs, key=lambda r: r.start)
@@ -70,6 +72,30 @@ def test_units_go_through_the_line_over_quotes_bookings_and_the_binding_call():
     assert {"decision", "sent", "received", "step", "event"} <= kinds
     booked = [e for e in entries if e.get("unit") == unit and e["kind"] == "sent" and e["message"]["frame"]["type"] == "book"]
     assert booked and any(e.get("what") == "next step" for e in entries if e.get("unit") == unit)
+
+
+def test_a_unit_whose_stations_do_not_answer_in_time_asks_again_instead_of_failing():
+    """No answer is not a no: a moment's silence of the line used to make a reject of every unit that planned in it."""
+    async def main():
+        async with Runtime(silent_until(5.0), tracer=MemoryTracer()) as runtime:
+            line = await baby.start(resources=baby.stations())
+            batch = await baby.order(line, 3)
+            await asyncio.wait_for(batch.done.wait(), 600)
+            return batch, [e for e in runtime.tracer.entries if e.get("event") == "silence"]
+    batch, silences = run(main(), SimClock())
+    assert all(u.complete for u in batch.units)
+    assert silences and "not everyone answered" in silences[0]["why"]
+
+
+def test_a_step_nobody_can_do_still_ends_the_unit_at_once():
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            line = await baby.start(resources=baby.stations())
+            batch = await baby.order(line, 1, steps=[Step("polish", "Polish", 1.0)])
+            await asyncio.wait_for(batch.done.wait(), 30)
+            return batch
+    batch = run(main(), SimClock())
+    assert not batch.units[0].complete and batch.units[0].history[-1].outcome == "nobody"
 
 
 def test_a_described_skill_is_created_only_when_a_proposal_that_needs_it_is_accepted():

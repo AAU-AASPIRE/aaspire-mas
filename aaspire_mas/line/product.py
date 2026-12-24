@@ -383,14 +383,14 @@ class Order(OneShot):
             await round_.reject(only=[p for p in round_.proposals if p.sender in left_out])   # not held for nothing
             if proposals or clock.monotonic() - started > agent.step_seconds:
                 break
-            if not round_.busy:
+            if not round_.busy and round_.ended != "deadline":       # (one that has not answered in time may still offer it)
                 if named is None and not planning and self.keys(required, planning=True):
                     planning = True                              # nobody offers it: ask those that can plan it
                     agent.decide(f"ask for a skill planned for {name}", "planning/*", alternatives=["planning/*", "give up"],
                                  criteria="nobody offers it, built or described")
                     continue
                 break
-            await clock.sleep(agent.again_seconds)               # busy (a step, or planning): ask again
+            await clock.sleep(agent.again_seconds)               # busy (a step, or planning) or silent: ask again
         refusals = len(round_.refusals) + len(round_.not_understood)
         done = Done(name, proposals=len(proposals), refusals=refusals)
         if not proposals:

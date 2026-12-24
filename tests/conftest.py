@@ -1,6 +1,7 @@
 """Live tests only launch an explicit executable, never attach to a user's PLC. The live options and
 helpers are the aseptic line's (its conftest.py); the agents' tests also use modsync's test
 helpers, found in aaspire-tools beside this repository."""
+import asyncio
 from contextlib import contextmanager
 import os
 from pathlib import Path
@@ -66,3 +67,20 @@ def launch_forte(executable, directory, runtime_dir=None, extra_args=()):
                     process.wait(timeout=5)
             log.seek(0)
             print("FORTE log:", log.read().decode(errors="replace")[-3000:])
+
+
+def silent_until(seconds: float, key: str = "cap/"):
+    """The in-process transport of a line whose agents answer no question under ``key`` in its first ``seconds``: their
+    computer busy, the network away for a moment. They are there all the time."""
+    from aaspire_mas.transport.inprocess import InProcessTransport
+
+    class Silent(InProcessTransport):
+        async def serve(self, keyexpr, handler):
+            async def later(request):
+                loop = asyncio.get_running_loop()
+                self.begun = getattr(self, "begun", None) or loop.time()
+                if keyexpr.startswith(key) and (left := self.begun + seconds - loop.time()) > 0:
+                    await asyncio.sleep(left)
+                return await handler(request)
+            return await super().serve(keyexpr, later)
+    return Silent()

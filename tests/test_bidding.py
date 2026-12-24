@@ -22,6 +22,7 @@ from aaspire_mas.line.aas import is_module                                      
 from aaspire_mas.line.execute import SimulatedExecutor, simulated_reconfigure      # noqa: E402
 from aaspire_mas.line.product import ProductAgent                                  # noqa: E402
 from aaspire_mas.line.resource import ResourceAgent                                # noqa: E402
+from conftest import silent_until                                                  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -69,6 +70,24 @@ def test_a_step_that_fails_everywhere_ends_the_order(line):
     assert [(d.step, d.outcome) for d in history] == [("Filling", "done"), ("Stoppering", "failed"),
                                                       ("Stoppering", "nobody")]     # asked again: no other module
     assert "simulated" in history[1].detail
+
+
+def test_modules_that_do_not_answer_in_time_are_asked_again(line):
+    """No answer is not a refusal: the order does not end because the line was silent for a moment."""
+    modules, products = line
+
+    async def main():
+        async with Runtime(silent_until(7.0)):
+            agents = [ResourceAgent(name.lower(), env, lambda env: SimulatedExecutor(0.05)) for name, env in modules.items()]
+            for agent in agents:
+                await agent.start()
+            order = ProductAgent("order1", products["Vial2mL"], None, answer_seconds=3)      # (asks by capability)
+            await order.start()
+            await asyncio.wait_for(order.finished.wait(), 60)
+            for agent in [order, *agents]:
+                await agent.stop()
+            return order.history
+    assert [d.outcome for d in run(main(), SimClock())] == ["done"] * 4
 
 
 def second_filling_module(env: dict) -> dict:

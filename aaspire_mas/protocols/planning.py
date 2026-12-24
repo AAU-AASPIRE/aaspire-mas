@@ -264,7 +264,7 @@ class Slot:
 @dataclass
 class Plan:
     slots: list[Slot] = field(default_factory=list)
-    waiting: bool = False                   # nothing doable now, but a resource is busy or unavailable
+    waiting: bool = False                   # nothing doable now, but a resource is busy, unavailable or has not answered
     why: str = ""                           # when there is no next step
 
     @property
@@ -297,6 +297,7 @@ class Planner:
         self.plan = Plan()
         self.booked: dict[str, tuple[str, Booking]] = {}        # by step: (resource agent, its booking)
         self.left_out: dict[str, set[str]] = {}                  # by step: resources that failed it
+        self.silent: set[str] = set()                            # the steps not every resource there has answered for
         self._lock = asyncio.Lock()
 
     # Quotes -------------------------------------------------------------------------------------------
@@ -307,11 +308,15 @@ class Planner:
         of it (the carrier's own aside): one standing nowhere on the table cannot be reached."""
         agent = self.agent
         answers: dict[str, I40Message] = {}
+        self.silent.discard(task.id)
         for key in task.keys:
+            asked = agent.clock.monotonic()
             request = I40Message(REQUEST, agent.address, "", new_id(), [*task.elements, timing_element(after, task.duration, key_for(priority_key, task.id))],
                                  QUOTE_REQUESTER, QUOTE_PROVIDER, protocol=QUOTING)
             async for answer in agent.ask(key, request, self.quote_seconds):
                 answers.setdefault(answer.sender, answer)
+            if agent.clock.monotonic() - asked >= 0.95 * self.quote_seconds:     # (it ends sooner once all have answered)
+                self.silent.add(task.id)
         left_out = self.left_out.get(task.id, set())
         found = []
         for quote in quotes_of(answers.values()):
@@ -385,9 +390,13 @@ class Planner:
             if not sequence:
                 ready = {t.id for t in graph.ready()}
                 every = [q for t, qs in zip(tasks, answers) if t.id in ready for q in qs]
-                plan.waiting = any(q.kind in (UNAVAILABLE, BUSY) for q in every)
+                silent = sorted(ready & self.silent)         # one that has not answered may still be able to
+                plan.waiting = bool(silent) or any(q.kind in (UNAVAILABLE, BUSY) for q in every)
                 plan.why = "; ".join(sorted({f"{q.agent}: {q.kind}{' (' + '; '.join(q.reasons) + ')' if q.reasons else ''}"
                                              for q in every})) or "nobody quoted " + ", ".join(sorted(ready))
+                if silent:
+                    plan.why += f" (not everyone answered in {self.quote_seconds:g} s for {', '.join(silent)})"
+                    agent.trace("plan", event="silence", why=plan.why)
                 break
             head = sequence[0]
             agent.decide("next step", f"{head.task.id} at {head.quote.agent}",
