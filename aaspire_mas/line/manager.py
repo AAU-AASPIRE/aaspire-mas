@@ -45,6 +45,7 @@ from dataclasses import replace
 import hashlib
 import json
 import logging
+import math
 import os
 
 from aaspire_mas.protocols.stock import Stock
@@ -59,6 +60,7 @@ from .orders import OrderAgent
 from .product import ProductAgent
 from .resource import ResourceAgent, plan_skill
 
+SERVICE_NEAR_MM = 180.0                # the table's place for service is this near the line's service point (planar.autolayout)
 ORDERS = "orders"                     # the order agent's name
 ORDER_TYPE = "ProductionOrder"        # an Order AAS's asset type (the web UI's order manager)
 ORDER_SCHEMA = "production-order/1.0"
@@ -347,21 +349,25 @@ class Manager:
     async def _lay_out(self, placed: list[dict]) -> list[str]:
         """With ``auto``: the route layout made from where the modules stand, when one of them stands where the table has
         no dock; the first at once, one while the table runs handed to the transport agent. What changed."""
-        from .table import docked, flyways, lay_out, stations_of
+        from .table import docked, flyways, lay_out, service_point, stations_of
         here = {a.address: a.module for a in self.agents.values() if a.connected is not False}
         named, docks, assumed = stations_of(placed, here, self.at)
         self.placed = {agent: (s, docks[s]) for agent, s in named.items()}
-        has = self._has()
-        wanted = json.dumps(docks, sort_keys=True)
-        if wanted == self.asked or (docks and all(docked(has, s, d) for s, d in docks.items())):
+        has, service, held = self._has(), service_point(placed), self._spec().get("service")
+        wanted = json.dumps([docks, service], sort_keys=True)
+        # (its place for service is a free slot near the point: another one only once the point is not near it)
+        served = service is None if held is None else service is not None and math.dist(held, service) <= SERVICE_NEAR_MM
+        if wanted == self.asked or (docks and served and all(docked(has, s, d) for s, d in docks.items())):
             return []
         if self.layout is not None and self.transport is None:     # the shuttles were brought to the one given
             return []                                     # (made anew once they run)
         self.asked = wanted
         shuttles = len(self.transport.port.shuttles) if self.transport is not None else self.shuttle_count
         try:
-            spec, say = await asyncio.to_thread(lay_out, flyways(self.table_env), docks, shuttles, list(has))
-            same = {name: tuple(st["dock"]) for name, st in spec["stations"].items()} == has
+            spec, say = await asyncio.to_thread(lay_out, flyways(self.table_env), docks, shuttles, list(has),
+                                                service)
+            same = ({name: tuple(st["dock"]) for name, st in spec["stations"].items()} == has
+                    and spec.get("service") == held)
             if self.transport is not None and not same:
                 await self.transport.lay_out(spec)
         except ValueError as e:
@@ -374,8 +380,11 @@ class Manager:
 
     def _has(self) -> dict[str, tuple]:
         """With ``auto``: the docks of the route layout the table has now."""
-        spec = self.transport.port.graph.spec if self.transport is not None else self.layout
-        return {name: tuple(st["dock"]) for name, st in spec["stations"].items()} if spec else {}
+        return {name: tuple(st["dock"]) for name, st in self._spec().get("stations", {}).items()}
+
+    def _spec(self) -> dict:
+        """With ``auto``: the route layout the table has now."""
+        return (self.transport.port.graph.spec if self.transport is not None else self.layout) or {}
 
     def _on_layout(self, taken: bool, why: str) -> None:
         """The transport agent: the table has the new layout, or could not take it (then it is made and asked again)."""
@@ -467,7 +476,7 @@ class Manager:
                 table = child.agent if child is not None and child.agent is not None else self.transport
                 if table.table_state != "Execute":
                     return 0
-                return sum(s not in table.out for s in table.port.shuttles)
+                return sum(s not in table.out | table.serving for s in table.port.shuttles)
             found = [a for a in self.agents.values() if any("/Transporting/" in k for k in a.keys)]
             if not found:
                 return otherwise

@@ -60,6 +60,7 @@ The line's state is published (kept) on ``line/state`` for the web UI (zenoh-ts)
     POST /line/shuttle               {"shuttle": 2, "by": ..., "why": ...}
                                      a shuttle out of service back in service, a person having cleared it: the
                                      table's transport agent's order (``agent``, default transport), in any state
+                                     with "to": "service": to where a person takes it off the table, once it is empty
 
     python -m aaspire_mas.gateway --connect tcp/localhost:7447 --http 8096      # where the line was left
     python -m aaspire_mas.gateway --connect tcp/localhost:7447 --state Idle      # a fresh line, Idle
@@ -283,15 +284,17 @@ class Gateway:
         return self._answer(what, by, why, bool(answer.get("accepted")), "" if answer.get("accepted")
                             else str(answer.get("why", "")), [answer])
 
-    async def shuttle(self, shuttle, by: str, why: str, agent: str = "transport") -> dict:
+    async def shuttle(self, shuttle, by: str, why: str, agent: str = "transport", to_service: bool = False) -> dict:
         """A shuttle out of service back in service (``back in service``, to the table's transport agent): a person
-        cleared it (the isolator, the vial on it), in any state of the line."""
-        from .baby.transport_agent import BACK_IN_SERVICE
-        what = f"{BACK_IN_SERVICE} shuttle {shuttle}"
+        cleared it (the isolator, the vial on it), in any state of the line. ``to_service``: to the place where a person takes
+        it off the table, once it carries no unit."""
+        from .baby.transport_agent import BACK_IN_SERVICE, TO_SERVICE
+        action = TO_SERVICE if to_service else BACK_IN_SERVICE
+        what = f"{action} shuttle {shuttle}"
         if not by or not why:
             return self._answer(what, by, why, False, "it says who gives it and why")
-        answer = await order(self.transport, agent, BACK_IN_SERVICE, by, why, shuttle=shuttle)
-        answer = {"agent": agent, "action": BACK_IN_SERVICE, **answer}
+        answer = await order(self.transport, agent, action, by, why, shuttle=shuttle)
+        answer = {"agent": agent, "action": action, **answer}
         return self._answer(what, by, why, bool(answer.get("accepted")), "" if answer.get("accepted")
                             else str(answer.get("why", "")), [answer])
 
@@ -392,8 +395,10 @@ class Gateway:
                           "taken_out": bool(state.get("taken_out")), "stock": state.get("stock") or {},
                           # as the registration found it (absent: nobody registers it)
                           **{k: state[k] for k in ("connected", "waits_for_reset") if state.get(k) is not None},
-                          # the table's: its shuttles, those out of service and those just back (hands off)
-                          **{k: state[k] for k in ("shuttles", "out", "resting") if k in state}})
+                          # the table's: its shuttles, those out of service and those just back (hands off), whether it
+                          # has a place for service, those on their way there and those there
+                          **{k: state[k] for k in ("shuttles", "out", "resting", "service", "to_service", "at_service")
+                             if k in state}})
         return sorted(found, key=lambda m: m["agent"])
 
     def view(self) -> dict:
@@ -448,7 +453,7 @@ class Gateway:
         async def shuttle(request):
             data = await body(request)
             answer = await self.shuttle(data.get("shuttle"), str(data.get("by", "")), str(data.get("why", "")),
-                                        str(data.get("agent") or "transport"))
+                                        str(data.get("agent") or "transport"), str(data.get("to") or "") == "service")
             return web.json_response(answer, status=200 if answer["accepted"] else 409)
 
         @web.middleware

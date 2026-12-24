@@ -135,6 +135,15 @@ def stations_of(envs: list[dict], modules: dict[str, dict], given: dict[str, str
     return {a: s for a, s in named.items() if s in docks}, docks, assumed
 
 
+def service_point(envs: list[dict]) -> tuple[float, float] | None:
+    """Where a person takes a shuttle off the table and puts it back: the line's coordinate that means a service point
+    (mm, the table's frame); None where the line has none."""
+    from modreg.frames import coordinates
+    from .aas import MEANS, coordinate_on_table, meanings
+    name = next((n for e in envs for n, c in coordinates(e).items() if f"{MEANS}/ServicePoint" in meanings(c)), None)
+    return coordinate_on_table(envs, name) if name else None
+
+
 def docked(has: dict, name: str, dock: tuple) -> bool:
     """Whether the docks ``has`` (a route layout's) hold this station where ``dock`` puts it (rz None: any way)."""
     there = has.get(name)
@@ -148,13 +157,13 @@ def _is_table(env: dict) -> bool:
     return any(f"{MEANS}/TableBase" in meanings(c) for c in coordinates(env).values())
 
 
-def lay_out(table, docks: dict, shuttles: int, first=()) -> tuple[dict, list[str]]:
+def lay_out(table, docks: dict, shuttles: int, first=(), service=None) -> tuple[dict, list[str]]:
     """(The route layout for these stations, what to tell a person): the ``first`` stations keep their place where two
-    are in each other's way, before them the two ends. ValueError if there is none."""
+    are in each other's way, before them the two ends; ``service``: the line's ``service_point``. ValueError if there is none."""
     from aaspire_mas.baby import planar_port  # noqa: F401  (finds planar-controller)
     from planar.autolayout import lay_out as laid_out
     order = sorted(docks, key=lambda s: (s not in ENDS.values(), s not in first, s))
-    found = laid_out(table, {s: docks[s] for s in order}, shuttles, "Laid out from where the modules' AASs place them.")
+    found = laid_out(table, {s: docks[s] for s in order}, shuttles, "Laid out from where the modules' AASs place them.", service)
     return found.spec, [f"{s} is not served: {why}" for s, why in found.left_out.items()] + found.problems
 
 
@@ -176,7 +185,7 @@ def from_server(server, shuttles: int, columns=None, given: dict[str, str] | Non
     if columns is None:
         raise ValueError("the AAS server has no planar table")
     _, there, assumed = stations_of(envs, modules, given)
-    spec, say = lay_out(columns, there, shuttles)
+    spec, say = lay_out(columns, there, shuttles, service=service_point(envs))
     return spec, assumed + say
 
 
@@ -318,7 +327,7 @@ def layout_message(table: str | dict) -> dict:
             "holes": sorted([c, r] for c, r in found.holes),
             "docks": {name: st["dock"] for name, st in spec["stations"].items()},
             "queues": {name: st["queue"] for name, st in spec["stations"].items() if st.get("queue")},
-            "waiting": spec.get("buffers", [])}
+            "waiting": spec.get("buffers", []), **({"service": spec["service"]} if spec.get("service") else {})}
 
 
 async def stream_table(transport, url: str, topic: str, period: float = 0.2, heartbeat: float = 5.0,

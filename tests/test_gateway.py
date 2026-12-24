@@ -375,3 +375,23 @@ def test_a_shuttle_is_taken_back_in_service_through_the_gateway_once_cleared():
     assert "who gives it" in refused[0]["refused"] and "not out of service" in refused[1]["refused"]
     assert back["accepted"] and back["orders"][0]["agent"] == "transport" and out == []
     assert [c["command"] for c in commands] == ["back in service shuttle 2"] * 3
+
+
+def test_a_shuttle_is_ordered_to_service_through_the_gateway(monkeypatch):
+    from aaspire_mas.baby.planned_line import start_planned
+    from test_transport_agent import serviced
+    serviced(monkeypatch)
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            planned = await start_planned("lab", 3)
+            gateway = Gateway(runtime.transport, state=EXECUTE)
+            sent = await gateway.shuttle(2, "operator", "its magnets are to be cleaned", to_service=True)
+            on_its_way = next(m for m in await gateway.machines() if m["agent"] == "transport")
+            while not planned.transport.served:
+                await runtime.clock.sleep(0.5)
+            return sent, on_its_way, next(m for m in await gateway.machines() if m["agent"] == "transport")
+    sent, on_its_way, there = run(main(), SimClock())
+    assert sent["accepted"] and sent["command"] == "to service shuttle 2"
+    assert on_its_way["service"] is True and on_its_way["to_service"] == [2] and on_its_way["out"] == []
+    assert there["to_service"] == [] and there["at_service"] == [2] and there["out"] == [2]

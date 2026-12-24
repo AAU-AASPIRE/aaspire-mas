@@ -756,3 +756,99 @@ def test_the_table_is_streamed_for_the_live_view_as_the_planar_controller_stream
     assert [(s["id"], s["state"]) for s in first["shuttles"]] == [(1, "Idle"), (2, "Idle"), (3, "Idle")]
     assert all(isinstance(s["x"], float) for s in first["shuttles"])
     assert [s["state"] for s in last["shuttles"]] == ["Idle", "Aborted", "Idle"]
+
+
+def serviced(monkeypatch, at=(690, 420)):
+    """The lab's stations with the layout made for them and a place for service (None: the line has no point for one)."""
+    from aaspire_mas.baby import planned_line
+    from planar.autolayout import lay_out
+    stations = {"Infeed": (120, 120, None), "Outfeed": (600, 120, None), "Stoppering": (60, 360, 90), "Filling": (360, 900, 0),
+                "Stoppering2": (660, 600, -90), "Capping": (120, 900, 0)}
+    spec = lay_out(planned_line.layout("lab"), stations, 3, service=at).spec
+    monkeypatch.setattr(planned_line, "routes", lambda table: spec)
+    return spec
+
+
+def test_a_shuttle_is_sent_to_service_once_its_vial_is_off_taken_off_and_put_back(monkeypatch):
+    """Ordered while it carries a vial: the vial is finished first, the shuttle is given no other and stands out of
+    service at the place for it; lifted off, the next one can go there; put back, it carries again."""
+    import asyncio
+    from aaspire_mas.baby.transport_agent import BACK_IN_SERVICE, TO_SERVICE
+    spec = serviced(monkeypatch)
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            planned = await start_planned("lab", 3)
+            port, transport, clock = planned.port, planned.transport, runtime.clock
+            batch = await order(planned.line, 12, wip=3, steps=planned.steps, settings=planned.settings)
+            while not transport.units:
+                await clock.sleep(0.1)
+            unit, shuttle = next(iter(transport.units.items()))
+            say = [await transport.control(TO_SERVICE, {"shuttle": s}) for s in (shuttle, shuttle, 9, "x")]
+            while shuttle not in transport.served:
+                assert transport.units.get(unit) == shuttle or shuttle not in transport.units.values()
+                await clock.sleep(0.1)
+            r = port.driver.read()[shuttle]
+            there, done = (round(r.x * 1000), round(r.y * 1000)), next(u for u in batch.units if u.unit == unit).complete
+            other = next(s for s in port.shuttles if s != shuttle)
+            second = await transport.control(TO_SERVICE, {"shuttle": other})
+            await clock.sleep(60.0)
+            waits = other in transport.serving | set(transport.units.values()) and other not in transport.served
+            read = port.driver.read                              # a person takes the first one off
+            port.driver.read = lambda: {x: q for x, q in read().items() if x != shuttle}
+            called_back = await transport.control(BACK_IN_SERVICE, {"shuttle": other})       # the other one after all not
+            await clock.sleep(1.0)
+            port.driver.read = read
+            back, back_at = await transport.control(BACK_IN_SERVICE, {"shuttle": shuttle}), clock.now()
+            await asyncio.wait_for(batch.done.wait(), 1800.0)
+            return say, there, done, second, waits, called_back, back, back_at, shuttle, batch, planned
+    say, there, done, second, waits, called_back, back, back_at, shuttle, batch, planned = run(main(), SimClock())
+    assert say == [None, f"shuttle {shuttle} is on its way to the service place already", "no shuttle 9 on the table",
+                   "which shuttle? 'x'"]
+    assert list(there) == spec["service"] and done
+    assert (second, waits, called_back, back) == (None, True, None, None)
+    assert all(u.complete for u in batch.units) and planned.port.driver.collisions == []
+    assert any(u.shuttle == shuttle for u in batch.units if u.released_at > back_at)          # it carries again
+    assert not planned.transport.out and not planned.transport.serving and not planned.transport.served
+
+
+def test_shuttles_go_to_service_one_after_the_other_as_each_is_taken_off(monkeypatch):
+    from aaspire_mas.baby.transport_agent import TO_SERVICE
+    serviced(monkeypatch)
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            planned = await start_planned("lab", 3)
+            port, transport, off = planned.port, planned.transport, set()
+            read = port.driver.read
+            port.driver.read = lambda: {x: q for x, q in read().items() if x not in off}
+            for s in port.shuttles:
+                assert await transport.control(TO_SERVICE, {"shuttle": s}) is None
+            order_ = []
+            for _ in port.shuttles:
+                for _ in range(600):
+                    await runtime.clock.sleep(0.1)
+                    if len(transport.served) > len(order_):
+                        break
+                order_.append(next(iter(transport.served - off)))
+                await runtime.clock.sleep(5.0)
+                assert len(transport.served) == len(order_)      # one stands there: the next one waits
+                off.add(order_[-1])
+            return order_, port.shuttles, transport.out
+    order_, shuttles, out = run(main(), SimClock())
+    assert sorted(order_) == shuttles and out == set(shuttles)
+
+
+def test_a_line_without_a_place_for_service_says_so_and_a_restarted_agent_knows_who_is_out(monkeypatch):
+    from aaspire_mas.baby.transport_agent import TO_SERVICE, TransportAgent
+    serviced(monkeypatch, None)
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            planned = await start_planned("lab", 3)
+            transport = planned.transport
+            transport.out.add(2)
+            again = TransportAgent("transport", planned.port, transport.stations, previous=transport, runtime=runtime)
+            return await transport.control(TO_SERVICE, {"shuttle": 1}), again.out
+    refused, out = run(main(), SimClock())
+    assert "no place for service" in refused and out == {2}

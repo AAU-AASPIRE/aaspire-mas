@@ -270,6 +270,7 @@ class CoordinatedTablePort:
         self._no_way_since: dict[int, float] = {}        # sent anywhere, with no route there since
         self._last_t = 0.0
         self.out: set[int] = set()             # shuttles out of service (switched off, a fault not cleared)
+        self.serving: set[int] = set()         # on their way to the place for service (``serve``)
         self._faulted: dict[int, float] = {}   # since when a shuttle reads in a fault
         self.blocks: dict[int, list[str]] = {}  # the stations a shuttle out of service blocks (on their dock)
         self.buffers = self._waiting_places()  # name: (x, y) m
@@ -284,6 +285,11 @@ class CoordinatedTablePort:
         self._missed: list[tuple] = []         # what a tick that failed had seen: told by the next
         self.timelines, self.executor = {}, _NoTracks()
 
+    @property
+    def service(self) -> str | None:
+        """The place where a person takes a shuttle off the table and puts it back (the route layout's)."""
+        return getattr(self.graph, "service", None)
+
     def _waiting_places(self) -> dict[str, tuple[float, float]]:
         g = self.graph
         lay = getattr(g, "routing", g.layout)       # the xbot-sized slots (the graph's cells may be finer)
@@ -294,6 +300,8 @@ class CoordinatedTablePort:
             owned = {c for p in g.places.values() if p.kind != "spot" for c in p.cells}
             unused = getattr(g, "unused_cells", frozenset())
             cells = sorted(c for c in lay.cells if not fine_of(c) & owned and not fine_of(c) & unused)
+            if self.service is not None:             # kept free for a shuttle to be taken off
+                cells = [c for c in cells if c != lay.cell_at(g.places[self.service].x, g.places[self.service].y)]
         return {f"B:{c[0]},{c[1]}": tuple(v * 1.0 for v in lay.center(c)) for c in cells}
 
     # another route layout ------------------------------------------------------------------------------
@@ -363,6 +371,8 @@ class CoordinatedTablePort:
         self._route_legs = self._times = None
         self._held_since.clear()
         self._no_way_since.clear()
+        if self.service is None:
+            self.serving.clear()
         for x, r in self.driver.read().items():
             if x not in self.out:
                 self.at[x] = self._where(r.x, r.y)
@@ -623,6 +633,8 @@ class CoordinatedTablePort:
                 self._onwards(x, t)
                 if x not in self.moving and x not in self.docked:   # (not one that has just docked)
                     self._out_of_the_way(x, t)
+            elif x in self.serving:
+                self._to_service(x, t)
             else:
                 self._home(x, t)
         return self._said(t, seen)
@@ -647,6 +659,8 @@ class CoordinatedTablePort:
         there = self.driver.read()
         for x in self.shuttles:
             if x in self.out:
+                if x not in there and self.at[x] == self.service:      # taken off there: free for the next one
+                    self.at[x] = f"lost:{x}"
                 continue
             r = there.get(x)
             bad = r is None or r.state == "off" or (r.state == "fault" and "OBSTACLE" not in r.detail)
@@ -656,6 +670,7 @@ class CoordinatedTablePort:
             since = self._faulted.setdefault(x, t)
             if (r is not None and r.state == "off") or t - since > OUT_AFTER_S:
                 self.out.add(x)
+                self.serving.discard(x)
                 if x in self.visiting:
                     self._cancel(x)
                 self.moving.pop(x, None)
@@ -667,6 +682,29 @@ class CoordinatedTablePort:
                     if self.at[x] == st.dock:              # on a station's dock: that station blocked
                         self.events.append((t, x, "blocked", name))
                         self.blocks.setdefault(x, []).append(name)
+
+    def serve(self, shuttle: int) -> None:
+        """This shuttle, which carries nothing, to the place for service as soon as that is free: there it is out of
+        service (``served``), until ``back``."""
+        self.serving.add(shuttle)
+
+    def unserve(self, shuttle: int) -> None:
+        """Not to the place for service after all: home."""
+        self.serving.discard(shuttle)
+        if shuttle in self.moving and not self.legs[shuttle]:
+            self._cancel(shuttle)
+
+    def _to_service(self, x, t) -> None:
+        """On its way to the place for service; while another stands there it waits as one with nothing to do."""
+        if self.at.get(x) == self.service:
+            self.serving.discard(x)
+            self.out.add(x)
+            self.coord.pin(x, True)
+            self.events.append((t, x, "served", self.service))
+        elif self._taken(self.service, x):
+            self._home(x, t)
+        else:
+            self._send(x, self.service, None, t)
 
     def back(self, shuttle: int, now: float) -> tuple[str | None, list[str]]:
         """A shuttle out of service back in service (a person cleared it: switched on again, or put back on
