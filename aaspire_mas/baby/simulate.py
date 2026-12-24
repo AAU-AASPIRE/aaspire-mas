@@ -241,7 +241,7 @@ def one(line: dict, seed: int, log: bool = False, wall: float | None = None) -> 
 
     from . import RecipeProduct, Settings, Skill, Step, order, planar_port, planned_line  # noqa: F401  (planar_port finds planar)
     from .resource import StepFailed
-    from planar.autolayout import lay_out
+    from planar.autolayout import lay_out, standing
     from planar.layout import Layout
 
     streams = lambda name: random.Random(f"{name} {seed}")                       # noqa: E731  (each its own, whatever else differs)
@@ -268,8 +268,7 @@ def one(line: dict, seed: int, log: bool = False, wall: float | None = None) -> 
     planned_line.LAB_SKILLS = {**{a: [Skill(SKILLS[m["kind"]], m["seconds"])] for a, m in module_of.items()},
                                **({"scrap": [Skill("Rejecting", unload)]} if reject else {})}
     planned_line.MODULES = {**{a: a for a in module_of}, "infeed": "Loading", "outfeed": "Unloading", "scrap": "Scrapping"}
-    infeed = laid.spec["stations"]["Infeed"]
-    stand = [infeed["dock"][:2], *infeed.get("queue", [])][:shuttles]
+    stand = standing(laid.spec)[:shuttles]
     driver = _driver(planned_line.layout("simulated"), {k + 1: (x / 1000, y / 1000, 0.0) for k, (x, y) in enumerate(stand)}, motion)
     transport = _transport(network, streams("network"))
     faults: list[dict] = []

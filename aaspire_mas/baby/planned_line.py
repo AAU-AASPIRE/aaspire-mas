@@ -191,10 +191,10 @@ def arrange(driver, spec: dict, ids: list, settle_s: float = 90.0) -> None:
             time.sleep(0.1)
         raise SystemExit("the shuttles did not come to rest while setting up")
 
-    infeed = spec["stations"]["Infeed"]
-    places = [infeed["dock"][:2]] + infeed.get("queue", [])
+    from planar.autolayout import standing
+    infeed, places = spec["stations"]["Infeed"], standing(spec)
     if len(places) < len(ids):
-        raise SystemExit(f"the Infeed's dock and queue hold {len(places)} shuttles; there are {len(ids)}")
+        raise SystemExit(f"the Infeed's dock, its queue and the waiting places hold {len(places)} shuttles; there are {len(ids)}")
     rz = start_heading(spec)
     r = driver.read()
     turn = [] if rz is None else [i for i in ids if abs(math.remainder(r[i].rz - math.radians(rz), 2 * math.pi)) > 0.01]
@@ -209,7 +209,7 @@ def arrange(driver, spec: dict, ids: list, settle_s: float = 90.0) -> None:
         for i in turn:
             driver.rotate(i, math.radians(rz))
         settle(settle_s)
-    print(f"setting up: {len(ids)} shuttles to the Infeed's dock and queue", flush=True)
+    print(f"setting up: {len(ids)} shuttles to the Infeed's dock, its queue and the waiting places", flush=True)
     driver.auto_drive(ids, [(p[0] / 1000, p[1] / 1000) for p in places[:len(ids)]], 0.5, 2.0)
     settle(settle_s)
 
@@ -229,7 +229,7 @@ async def start_planned(table: str = "lab", shuttles: int = 3, driver=None, rule
                         period: float = 0.05, ends: bool = True, changeover: float = CHANGEOVER_S,
                         learn: bool = True, learned: str | None = None, modules: dict | None = None) -> Planned:
     """The line on the table: resource agents at the stations, the transport agent on the table (``driver``:
-    planar's simulated one by default, the shuttles in the Infeed's queue), ticking the table every ``period`` s
+    planar's simulated one by default, the shuttles where they wait, at the Infeed first), ticking the table every ``period`` s
     (shorter: each move sent sooner after the one before it ends; 20 ms about 2% quicker in simulation).
 
     ``ends``: the Infeed and the Outfeed are stations with a resource agent each (the robot's, ``ENDS``): a
@@ -245,9 +245,8 @@ async def start_planned(table: str = "lab", shuttles: int = 3, driver=None, rule
     at = poses(spec)
     if driver is None:
         from planar.sim_driver import SimDriver
-        infeed = spec["stations"]["Infeed"]
-        places = [infeed["dock"][:2]] + infeed.get("queue", [])
-        driver = SimDriver(layout(table), {k + 1: (p[0] / 1000, p[1] / 1000, 0.0) for k, p in enumerate(places[:shuttles])})
+        from planar.autolayout import standing
+        driver = SimDriver(layout(table), {k + 1: (p[0] / 1000, p[1] / 1000, 0.0) for k, p in enumerate(standing(spec)[:shuttles])})
     # coordinated: the controller's own planner finds the paths, the port only sequences (the default);
     # timed: the table plans every path in space and time (planar.planned; gets stuck: see the design log)
     port = (CoordinatedTablePort(layout(table), spec, driver, **(motion_options or {})) if motion == "coordinated"

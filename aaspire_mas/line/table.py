@@ -253,7 +253,7 @@ def transport_agent(name: str, table: str | dict, stations: dict[str, str], driv
                     period: float = 0.05, threaded: bool = False, previous=None, learned: str | None = None,
                     hands_off: float = 0.0, moves: dict | None = None):
     """The table's transport agent (its port: the coordinated table on ``driver``, planar's simulated one with
-    ``shuttles`` in the Infeed's queue by default; ``moves``: how the shuttles move, ``motion`` of the table's
+    ``shuttles`` where they wait, at the Infeed first, by default; ``moves``: how the shuttles move, ``motion`` of the table's
     AAS)."""
     from aaspire_mas.baby.planar_port import CoordinatedTablePort
     from aaspire_mas.baby.transport_agent import TransportAgent
@@ -264,9 +264,8 @@ def transport_agent(name: str, table: str | dict, stations: dict[str, str], driv
     else:
         if driver is None:
             from planar.sim_driver import SimDriver
-            infeed = spec["stations"]["Infeed"]
-            places = [infeed["dock"][:2]] + infeed.get("queue", [])
-            driver = SimDriver(layout(table), {k + 1: (p[0] / 1000, p[1] / 1000, 0.0) for k, p in enumerate(places[:shuttles])})
+            from planar.autolayout import standing
+            driver = SimDriver(layout(table), {k + 1: (p[0] / 1000, p[1] / 1000, 0.0) for k, p in enumerate(standing(spec)[:shuttles])})
         port = CoordinatedTablePort(layout(table), spec, driver, **port_options(moves or MOTION))
     learning = TravelLearning.load(learned, start=getattr(port, "slack", 1.3))
     return TransportAgent(name, port, stations, threaded=threaded, period=period, previous=previous,

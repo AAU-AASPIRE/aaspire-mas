@@ -94,7 +94,7 @@ def test_the_layout_has_each_dock_at_its_module_s_point_and_no_station_is_shut_i
     spec, say = lay_out(flyways(example_line.table("lab")), docks, 3)
     has = {name: tuple(st["dock"]) for name, st in spec["stations"].items()}
     assert say == [] and set(has) == set(docks) and all(docked(has, s, d) for s, d in docks.items())
-    assert len(spec["stations"]["Infeed"]["queue"]) == 2 and len(spec["buffers"]) >= 2
+    assert "queue" not in spec["stations"]["Infeed"] and len(spec["buffers"]) >= 2     # they wait anywhere, in any order
 
 
 def test_from_the_aas_server_a_module_away_has_no_dock(modules):
@@ -178,13 +178,13 @@ def test_a_module_moved_round_the_table_while_the_batch_runs_gets_its_dock_there
 # The table alone: from one layout to another --------------------------------------------------------------------
 
 def table_port(docks: dict):
-    """The table on the layout for these docks, three shuttles standing at the Infeed's dock and in its queue."""
+    """The table on the layout for these docks, three shuttles standing at the Infeed's dock and where they wait."""
     from aaspire_mas.baby.planar_port import CoordinatedTablePort
     from aaspire_mas.line.table import layout
+    from planar.autolayout import standing
     from planar.sim_driver import SimDriver
     spec, _ = lay_out(flyways(example_line.table("lab")), docks, 3)
-    infeed = spec["stations"]["Infeed"]
-    places = [infeed["dock"][:2], *infeed["queue"]]
+    places = standing(spec)[:3]
     driver = SimDriver(layout(spec), {k + 1: (x / 1000, y / 1000, 0.0) for k, (x, y) in enumerate(places)})
     port = CoordinatedTablePort(layout(spec), spec, driver)
     port.start(0.0)
@@ -206,6 +206,18 @@ def test_shuttles_standing_where_the_new_layout_has_no_place_move_to_one_before_
     laid = [e for e in ticks(port, 25) if e[2] in ("laid out", "layout refused")]
     assert [e[2] for e in laid] == ["laid out"] and port.graph.spec == new and port.new is None
     assert all(port.graph.place_at(r.x, r.y) for r in driver.read().values()) and driver.collisions == []
+
+
+def test_an_empty_shuttle_with_no_place_at_the_infeed_waits_elsewhere_not_on_the_outfeed():
+    """It stood on the Outfeed's dock for good, and the last vials never got there (24 Dec)."""
+    port, driver = table_port(HERE)
+    x, y = HERE["Outfeed"][:2]
+    port.submit(3, (0.0,), [("unload", "Outfeed", 0.0, 1.0, False)], "Infeed", 0.0)
+    ran = ticks(port, 40)
+    assert any(e[1:] == (3, "left", "Outfeed") for e in ran)
+    there = {k: (round(r.x * 1000), round(r.y * 1000)) for k, r in driver.read().items()}
+    waiting = {tuple(round(v * 1000) for v in at) for at in port.buffers.values()}
+    assert there[1] == HERE["Infeed"][:2] and there[3] != (x, y) and there[3] in waiting and driver.collisions == []
 
 
 def test_a_layout_the_shuttles_cannot_come_to_in_time_is_refused_and_the_table_goes_on(monkeypatch):
