@@ -852,3 +852,32 @@ def test_a_line_without_a_place_for_service_says_so_and_a_restarted_agent_knows_
             return await transport.control(TO_SERVICE, {"shuttle": 1}), again.out
     refused, out = run(main(), SimClock())
     assert "no place for service" in refused and out == {2}
+
+
+@pytest.mark.parametrize("infeed_free", [True, False])
+def test_a_shuttle_back_in_service_does_not_move_until_the_hands_are_off_then_clears_the_place(monkeypatch, infeed_free):
+    """It drove home at once, a person's hands still at it, when the Infeed was free (24 Dec)."""
+    import math
+    from aaspire_mas.baby.transport_agent import BACK_IN_SERVICE, TO_SERVICE
+    serviced(monkeypatch)
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            planned = await start_planned("lab", 3)
+            port, transport, clock, off = planned.port, planned.transport, runtime.clock, set()
+            transport.hands_off, read = 10.0, port.driver.read
+            port.driver.read = lambda: {x: r for x, r in read().items() if x not in off}
+            for s in (1, 3, 2) if infeed_free else (2,):
+                off |= transport.served                              # the one before taken off
+                assert await transport.control(TO_SERVICE, {"shuttle": s}) is None
+                while s not in transport.served:
+                    await clock.sleep(0.1)
+            stood = read()[2]
+            assert await transport.control(BACK_IN_SERVICE, {"shuttle": 2}) is None
+            moved = []
+            for _ in range(20):
+                await clock.sleep(1.0)
+                moved.append(math.dist((stood.x, stood.y), (read()[2].x, read()[2].y)))
+            return moved
+    moved = run(main(), SimClock())
+    assert max(moved[:9]) < 0.001 and moved[-1] > 0.1

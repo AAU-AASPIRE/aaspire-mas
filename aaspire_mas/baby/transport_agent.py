@@ -472,7 +472,7 @@ class TransportAgent(Agent):
         back = getattr(self.port, "back", None)
         if back is None:
             return "this table cannot take a shuttle back in service"
-        why, freed = await self._table(back, shuttle, self.clock.now())
+        why, freed = await self._table(back, shuttle, self.clock.now(), self.hands_off)
         if why:
             return why
         self.out.discard(shuttle)

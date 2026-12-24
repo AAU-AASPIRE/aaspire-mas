@@ -271,6 +271,7 @@ class CoordinatedTablePort:
         self._last_t = 0.0
         self.out: set[int] = set()             # shuttles out of service (switched off, a fault not cleared)
         self.serving: set[int] = set()         # on their way to the place for service (``serve``)
+        self.resting: dict[int, float] = {}    # back in service: not moved at all until then (the person's hands)
         self._faulted: dict[int, float] = {}   # since when a shuttle reads in a fault
         self.blocks: dict[int, list[str]] = {}  # the stations a shuttle out of service blocks (on their dock)
         self.buffers = self._waiting_places()  # name: (x, y) m
@@ -344,7 +345,7 @@ class CoordinatedTablePort:
             elif place is not None:
                 taken |= new.places[place].cells
         for x in off:                                         # to the nearest place of both layouts
-            if x in self.out or t < self.retry_at.get(x, 0.0):
+            if x in self.out or x in self.resting or t < self.retry_at.get(x, 0.0):
                 continue
             r = readings[x]
             both = [p for p in self.graph.places.values() if p.kind in ("slot", "lane")
@@ -616,6 +617,9 @@ class CoordinatedTablePort:
             else:
                 self._held_since.pop(x, None)
         self._out_of_service(t)
+        for x in [x for x, until in self.resting.items() if until <= t]:
+            del self.resting[x]
+            self.coord.pin(x, x in self.out)
         if self.aborted:                               # everybody stands; a new route layout waits, too
             return self._said(t, seen)
         if self.new is not None and self._lay_out(t):  # standing still for a new route layout: nobody sent on
@@ -624,7 +628,7 @@ class CoordinatedTablePort:
             return self._said(t, seen)
         there = self.driver.read()
         for x in sorted(self.shuttles, key=lambda s: (self._due(s), self.priority[s], s)):
-            if x in self.moving or x in self.out or x not in there:
+            if x in self.moving or x in self.out or x in self.resting or x not in there:
                 continue
             if x in self.docked:
                 self._dwell(x, t)
@@ -706,10 +710,10 @@ class CoordinatedTablePort:
         else:
             self._send(x, self.service, None, t)
 
-    def back(self, shuttle: int, now: float) -> tuple[str | None, list[str]]:
+    def back(self, shuttle: int, now: float, hands_off: float = 0.0) -> tuple[str | None, list[str]]:
         """A shuttle out of service back in service (a person cleared it: switched on again, or put back on
         the table): the PMC asked to recover it; read fine, it takes legs again and the stations it blocked
-        are free. (Why not, the stations freed.)"""
+        are free. It does not move for ``hands_off`` seconds, not even home. (Why not, the stations freed.)"""
         if shuttle not in self.out:
             return f"shuttle {shuttle} is not out of service", []
         if shuttle not in self.driver.read():
@@ -724,7 +728,9 @@ class CoordinatedTablePort:
             return f"shuttle {shuttle} still reads {r.state} ({r.detail or 'no detail'})", []
         self.out.discard(shuttle)
         self._faulted.pop(shuttle, None)
-        self.coord.pin(shuttle, False)             # (held at the dock it went out on: free to move again)
+        self.coord.pin(shuttle, hands_off > 0)     # (held at the dock it went out on: free to move again)
+        if hands_off > 0:
+            self.resting[shuttle] = now - self.t0 + hands_off
         self.at[shuttle] = self._where(r.x, r.y) or f"lost:{shuttle}"
         return None, self.blocks.pop(shuttle, [])
 
@@ -868,13 +874,13 @@ class CoordinatedTablePort:
         self.events.append((t, x, "abandoned" if abandoned else "left", station))
 
     def _home(self, x, t):
-        """Nothing left to do: into the end station's queue; with no place free there, off the dock it stands on to the
-        nearest free waiting place, and on as soon as there is one."""
+        """Nothing left to do: into the end station's queue; with no place free there, off the dock it stands on (or the
+        place for service) to the nearest free waiting place, and on as soon as there is one."""
         chain, here = self._chain(self.end), self.at.get(x)
         place = self._up_to(chain, here, x, first=0)
         if place is not None:
             self._send(x, place, self.graph.stations[self.end].rz, t, heading=self.home_rz)
-        elif here not in chain and here in {st.dock for st in self.graph.stations.values()}:
+        elif here is not None and here not in chain and here in {self.service, *(st.dock for st in self.graph.stations.values())}:
             r = self.driver.read()[x]
             free = [b for b in self.buffers if not self._taken(b, x)]
             if free:
