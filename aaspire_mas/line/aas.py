@@ -49,7 +49,8 @@ MEANS = "https://smartproductionlab.aau.dk/semantics"
 MODULE_TYPE = "Resource/Module"          # the end of a module's assetType
 PRODUCT_TYPE = "/Product"                # the end of a product type's
 PROCESS_TYPE = "/Process"                # the end of a Process AAS's
-SYSTEM_TYPE = "Resource/System"          # the end of a line's
+SYSTEM_TYPE = "Resource/System"          # a line's, or the table's (a class below it)
+SHUTTLE_TYPE = "Resource/Component/Shuttle"
 TRANSPORTING = f"{MEANS}/Transporting"
 RECEIVING, RELEASING = f"{MEANS}/Receiving", f"{MEANS}/Releasing"
 HELD_BY, HOLDING, OCCUPANCY = f"{MEANS}/HeldBy", f"{MEANS}/Holding", f"{MEANS}/Occupancy"
@@ -113,6 +114,16 @@ def is_type(shell: dict) -> bool:
 def is_module_type(asset_type: str) -> bool:
     """Resource/Module, or a class below it (a station type, e.g. Resource/Module/FillingModule)."""
     return re.search(r"/Resource/Module(/|$)", asset_type) is not None
+
+
+def is_system_type(asset_type: str) -> bool:
+    """Resource/System, or a class below it (the line, Resource/System/FillingLine; the table, .../PlanarTable)."""
+    return re.search(rf"/{SYSTEM_TYPE}(/|$)", asset_type) is not None
+
+
+def is_shuttle_type(asset_type: str) -> bool:
+    """A shuttle of the execution model (Resource/Component/Shuttle/PlanarShuttle); modreg's is a module."""
+    return re.search(rf"/{SHUTTLE_TYPE}(/|$)", asset_type) is not None
 
 
 def is_module(env: dict) -> bool:
@@ -399,14 +410,45 @@ def _arguments(skill: dict, requirement: Capability) -> dict[str, float]:
 STATION_POINTS = ("ProcessingPoint", "PlacePoint", "PickPoint", "TransferPoint")
 
 
+def holder(envs: list[dict]):
+    """Where the line's shuttles hold the product, off their centre: the ``Mount`` of the first shuttle's AAS that has
+    one there (a ``Pose`` relative to the mover; the shuttles are alike). None: over the centre, or not said."""
+    from modreg.frames import coordinates, pose_of
+    for env in envs:
+        for c in coordinates(env).values():
+            if f"{MEANS}/Mount" in meanings(c) and is_shuttle_type(shell_of(env)["assetInformation"].get("assetType") or ""):
+                pose = pose_of(c)
+                if any(pose.position[:2]) or pose.heading:
+                    return pose
+    return None
+
+
+def _point(env: dict) -> str | None:
+    """The name of a module's point (STATION_POINTS, the first it has)."""
+    from modreg.frames import coordinates
+    found = coordinates(env)
+    return next((name for kind in STATION_POINTS for name, c in found.items() if f"{MEANS}/{kind}" in meanings(c)), None)
+
+
+def for_the_product(envs: list[dict], module: str) -> bool:
+    """Whether the module's point is where the product goes, turned towards the module (the execution model's, D81), and
+    the shuttles' AASs say where they hold it; else the point is where a shuttle's centre goes (the cell's specs)."""
+    from modreg.frames import coordinates, pose_of
+    env = next((e for e in envs if shell_of(e)["idShort"] == module), None)
+    point = _point(env) if env else None
+    return point is not None and pose_of(coordinates(env)[point]).heading != 0.0 and holder(envs) is not None \
+        and f"{MEANS}/TransferPoint" not in meanings(coordinates(env)[point])
+
+
 def station(envs: list[dict], module: str) -> tuple[float, float, float] | None:
-    """Where a shuttle stands to hand the product to ``module`` (its AAS's idShort): under its point
-    (STATION_POINTS, the first it has) in the planar table's frame, (x, y, rz) in mm and degrees; None
-    if the AASs do not place it on the table."""
+    """Where a shuttle stands to hand the product to ``module`` (its AAS's idShort), (x, y, rz) of its centre in the
+    planar table's frame, in mm and degrees; None if the AASs do not place it on the table. Under the module's point
+    (STATION_POINTS, the first it has); or, where that is the product's (``for_the_product``), so that what the shuttle
+    holds is there, turned as the point is."""
     from modreg.frames import coordinates, relative
     env = next((e for e in envs if shell_of(e)["idShort"] == module), None)
     found = coordinates(env) if env else {}
-    point = next((name for kind in STATION_POINTS for name, c in found.items() if f"{MEANS}/{kind}" in meanings(c)), None)
+    point = _point(env) if env else None
     root = next(((shell_of(e)["idShort"], name) for e in envs for name, c in coordinates(e).items()
                  if f"{MEANS}/TableBase" in meanings(c)), None)
     if point is None or root is None:
@@ -415,6 +457,9 @@ def station(envs: list[dict], module: str) -> tuple[float, float, float] | None:
         pose = relative(envs, root, (module, point))
     except (KeyError, ValueError, StopIteration):
         return None                                   # not placed on the table
+    if for_the_product(envs, module):
+        pose = pose @ holder(envs).inverse()
+        return tuple(round(v, 3) + 0.0 for v in (*pose.position[:2], 180.0 - (180.0 - pose.heading) % 360.0))
     x, y, _ = pose.position
     # an old TransferPoint gave the shuttle's turn; a module's point turns with the module, not the shuttle
     rz = (pose.heading + 180.0) % 360.0 - 180.0 if f"{MEANS}/TransferPoint" in meanings(found[point]) else 0.0
@@ -428,7 +473,7 @@ def coordinate_on_table(envs: list[dict], name: str) -> tuple[float, float] | No
                  if f"{MEANS}/TableBase" in meanings(c)), None)
     for env in envs:
         kind = shell_of(env).get("assetInformation", {}).get("assetType") or ""
-        if root is not None and kind.endswith(SYSTEM_TYPE) and name in coordinates(env):
+        if root is not None and is_system_type(kind) and name in coordinates(env):
             try:
                 x, y, _ = relative(envs, root, (shell_of(env)["idShort"], name)).position
             except (KeyError, ValueError, StopIteration):

@@ -133,7 +133,8 @@ def _describe(args, found, ids) -> None:
                               found.flyway_size * 1000)
         print(f"the table on the AAS server: {found.cols} x {found.rows} flyways, shuttles {', '.join(map(str, ids))} "
               f"({sum(d.startswith(('PUT', 'POST')) for d in done)} written, "
-              f"{sum(d.startswith('DELETE') for d in done)} deleted)", flush=True)
+              f"{sum(d.startswith('DELETE') for d in done)} deleted, "
+              f"{sum(d.startswith('KEPT') for d in done)} the execution model's, left as they are)", flush=True)
     except Exception as e:                    # the run goes on with the AASs the server has
         print(f"the table not described on the AAS server: {e}", flush=True)
 

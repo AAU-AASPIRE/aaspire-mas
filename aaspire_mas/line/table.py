@@ -106,7 +106,7 @@ def stations_of(envs: list[dict], modules: dict[str, dict], given: dict[str, str
     named as its module (``FillingModule``: Filling), the one that loads Infeed and the one that unloads Outfeed
     (``given`` names come first). Where nobody loads or unloads, or that module's point is off the table, the end is where
     the line's AAS has it (its coordinates Infeed and Outfeed)."""
-    from .aas import coordinate_on_table, shell_of, station
+    from .aas import coordinate_on_table, for_the_product, shell_of, station
     from .resource import capability_keys
     named, docks, assumed = {}, {}, []
     columns = next((flyways(e) for e in envs if _is_table(e)), None)
@@ -128,7 +128,7 @@ def stations_of(envs: list[dict], modules: dict[str, dict], given: dict[str, str
             continue
         named[agent] = at
         any_way = at in ENDS.values() or any("/Rejecting/" in k for k in capability_keys(env, "x"))     # a robot's
-        docks[at] = (point[0], point[1], None if any_way else facing(envs, name))
+        docks[at] = point if for_the_product(envs, name) else (point[0], point[1], None if any_way else facing(envs, name))
     for at in ENDS.values():
         if at not in docks and (point := coordinate_on_table(envs, at)) is not None:
             docks[at] = (*point, None)
@@ -161,12 +161,12 @@ def lay_out(table, docks: dict, shuttles: int, first=()) -> tuple[dict, list[str
 def from_server(server, shuttles: int, columns=None, given: dict[str, str] | None = None) -> tuple[dict, list[str]]:
     """(The route layout for the modules connected now, what to tell a person), from the AAS server (``AasServer``).
     ``columns``: the table's flyways where they are known better than from its AAS (the PMC's)."""
-    from .aas import SYSTEM_TYPE, connected, is_module, is_module_type, is_type, shell_of
+    from .aas import connected, is_module, is_module_type, is_shuttle_type, is_system_type, is_type, shell_of
     from .manager import carries, is_table
     envs, modules = [], {}
     for shell in server.shells():
         kind = shell.get("assetInformation", {}).get("assetType") or ""
-        if is_type(shell) or not (kind.endswith(SYSTEM_TYPE) or is_module_type(kind)):
+        if is_type(shell) or not (is_system_type(kind) or is_shuttle_type(kind) or is_module_type(kind)):
             continue
         env = server.environment(shell)
         envs.append(env)
@@ -211,7 +211,8 @@ def describe_table(server, columns: int, rows: int, holes, shuttles, flyway: flo
     under way): the table's AAS (its flyways, columns by rows without the holes; its shuttles) and a
     ``PlanarShuttle<N>`` for each shuttle, as modreg describes the planar controller's (``planar.describe_all``);
     the AAS of a shuttle it no longer has deleted. How the shuttles move stays as the table's AAS said it (``motion``).
-    What was done, as ``AasServer`` says it."""
+    An AAS of the execution model (aas-model's: another type, with the shuttle's holder and what the planner reads) has
+    the same id and is left as it is. What was done, as ``AasServer`` says it."""
     from modreg import model
     from modreg.planar import Table, describe_all
     from .aas import AasServer as Reader                 # noqa: F401  (the same server, read as the agents read it)
@@ -223,13 +224,25 @@ def describe_table(server, columns: int, rows: int, holes, shuttles, flyway: flo
                       turn_accel=moves["TurnAcceleration"], slack=moves["TravelSlack"], overhead=moves["TravelOverhead"],
                       **({"travel_time": moves["TravelTime"]} if isinstance(moves.get("TravelTime"), str) else {}))
     done = []
+    kept = {s["id"] for s in shells if of_the_execution_model(s)}
     for profile in describe_all(described):
-        done += server.publish(model.build(profile))
+        env = model.build(profile)
+        if env["assetAdministrationShells"][0]["id"] in kept:
+            done.append(f"KEPT shells {env['assetAdministrationShells'][0]['id']}")
+        else:
+            done += server.publish(env)
     for shell in shells:
         found = SHUTTLE_AAS.fullmatch(shell.get("idShort", ""))
-        if found and int(found.group(1)) not in described.shuttles:
+        if found and int(found.group(1)) not in described.shuttles and shell["id"] not in kept:
             done += server.remove(environment(server, shell))
     return done
+
+
+def of_the_execution_model(shell: dict) -> bool:
+    """A table's or shuttle's AAS as aas-model makes it, by its asset type (modreg's are Resource/Module)."""
+    from .aas import is_shuttle_type, is_system_type
+    kind = shell.get("assetInformation", {}).get("assetType") or ""
+    return is_shuttle_type(kind) or is_system_type(kind)
 
 
 def environment(server, shell: dict) -> dict:

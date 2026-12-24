@@ -51,7 +51,8 @@ from aaspire_mas.protocols.stock import Stock
 from aaspire_mas.runtime import Runtime
 from aaspire_mas.supervisor import PERMANENT, TEMPORARY, Child, Supervisor
 
-from .aas import PROCESS_TYPE, PRODUCT_TYPE, SYSTEM_TYPE, AasServer, connected, is_module, is_module_type, is_type, station, submodel
+from .aas import (PROCESS_TYPE, PRODUCT_TYPE, AasServer, connected, is_module, is_module_type, is_shuttle_type, is_system_type,
+                  is_type, station, submodel)
 from .batch import BatchAgent
 from .execute import DmpExecutor, OpcUaExecutor, SimulatedExecutor, SimulatedInspection, simulated_reconfigure
 from .orders import OrderAgent
@@ -246,8 +247,10 @@ class Manager:
             kind = shell.get("assetInformation", {}).get("assetType") or ""
             if kind == ORDER_TYPE and shell["id"] not in self.taken_orders:
                 released.append(shell)
-            if kind.endswith(SYSTEM_TYPE):
-                placed.append(await asyncio.to_thread(self.server.environment, shell))
+            if is_system_type(kind) or is_shuttle_type(kind):     # the line, its table, where the shuttles hold a unit
+                placed.append(env := await asyncio.to_thread(self.server.environment, shell))
+                if self.table and is_table(env):
+                    self.table_id, self.table_env = shell["id"], env
             if not is_module_type(kind):
                 continue
             present.add(shell["id"])
