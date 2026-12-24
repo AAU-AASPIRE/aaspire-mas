@@ -13,7 +13,7 @@ import pytest
 from aaspire_mas import Agent, OneShot, Runtime, SimClock, run
 from aaspire_mas.agent import NotReady
 from aaspire_mas.protocols.events import DOWN, UP, Events
-from aaspire_mas.supervisor import PERMANENT, TEMPORARY, Child, Supervisor
+from aaspire_mas.supervisor import Child, Supervisor
 from aaspire_mas.trace import MemoryTracer
 
 

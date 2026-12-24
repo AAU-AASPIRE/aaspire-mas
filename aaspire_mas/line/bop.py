@@ -330,18 +330,6 @@ class Walk:
                 total += node.duration or 0.0
                 ahead._assume(node)
 
-    def expected_path(self) -> list[Node]:
-        """The steps left on the expected path, in an order they may run in (by Order within a round)."""
-        ahead, path = self._copy(), []
-        while True:
-            ahead.resolve(expected=True)
-            ready = ahead.ready()
-            if not ready:
-                return path
-            for node in ready:
-                path.append(node)
-                ahead._assume(node)
-
     # The graph ----------------------------------------------------------------------------------------
 
     def _take(self, node: Node, expected: bool) -> Taken | None:

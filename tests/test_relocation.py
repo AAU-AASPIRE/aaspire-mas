@@ -2,7 +2,6 @@
 Configurator saves it) reaches its resource agent at the manager's next sync: the agent's station,
 interface and quotes say where it is now, and Relocated tells the units. A change that comes while the
 agent is busy is applied at a later sync, not lost."""
-import asyncio
 import copy
 import json
 from pathlib import Path

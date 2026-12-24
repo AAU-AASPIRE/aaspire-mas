@@ -49,7 +49,6 @@ import json
 from typing import Awaitable, Callable, Iterable
 
 from ..message import I40Message, new_id
-from . import bidding as b
 from .bookings import BOOK, CANCEL, MAKE_FIRM, RENEW, TENTATIVE, Booking, booked_of, request as booking_request
 from .quotes import BUSY, PROVIDER as QUOTE_PROVIDER, QUOTING, REQUEST, REQUESTER as QUOTE_REQUESTER, UNAVAILABLE, Quote, quotes_of
 from .travel import Pose, TravelModel

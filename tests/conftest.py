@@ -6,10 +6,8 @@ import os
 from pathlib import Path
 import socket
 import subprocess
-import time
-
-import pytest
 import sys
+import time
 
 # modsync's test helpers (test_modsync, test_modsync_desired, ...), in aaspire-tools beside this repository.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "aaspire-tools" / "tests"))

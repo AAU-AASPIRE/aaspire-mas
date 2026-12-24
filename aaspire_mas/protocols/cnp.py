@@ -45,12 +45,6 @@ class Round:
         return sum(any(e.get("idShort") == "Busy" and str(e.get("value")).lower() == "true" for e in r.elements)
                    for r in self.refusals)
 
-    async def award(self, chosen: I40Message | None, elements: list[dict] | None = None, role: str = b.REQUESTER) -> None:
-        """Accept ``chosen`` (with ``elements``, else what it proposed), reject every other proposal."""
-        await self.reject(but=chosen, role=role)
-        if chosen is not None:
-            await self.accept(chosen, elements, role)
-
     async def reject(self, but: I40Message | None = None, role: str = b.REQUESTER, only: list[I40Message] | None = None) -> None:
         """Reject the proposals (``only`` those), all ``but`` one."""
         for proposal in only if only is not None else self.proposals:

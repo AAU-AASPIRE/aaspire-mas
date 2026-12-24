@@ -215,7 +215,6 @@ def describe_table(server, columns: int, rows: int, holes, shuttles, flyway: flo
     the same id and is left as it is. What was done, as ``AasServer`` says it."""
     from modreg import model
     from modreg.planar import Table, describe_all
-    from .aas import AasServer as Reader                 # noqa: F401  (the same server, read as the agents read it)
     shells = server.listing("shells")
     table = next((s for s in shells if s.get("idShort") == TABLE_AAS), None)
     moves = motion(environment(server, table) if table else None)

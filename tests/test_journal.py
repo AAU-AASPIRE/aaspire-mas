@@ -3,7 +3,6 @@ keeping every entry once, acknowledged entries leaving the outbox; entries the r
 again; a broken chain is recorded, not hidden; a unit's whole history is one query. In memory, and in
 the lab stack's MongoDB when it runs on this computer (a database of the test's own, dropped after)."""
 import asyncio
-import json
 import socket
 import uuid
 
@@ -11,7 +10,7 @@ import pytest
 
 from aaspire_mas import Agent, OnMessage, Match, Runtime, SimClock, run
 from aaspire_mas.journal import JournalTracer, MemoryJournal, MongoJournal, Recorder
-from aaspire_mas.message import I40Message, new_id
+from aaspire_mas.message import I40Message
 from aaspire_mas.trace import Chain, MemoryTracer, verify
 
 
