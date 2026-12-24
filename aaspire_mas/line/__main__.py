@@ -170,7 +170,8 @@ async def _main(args, driver) -> int:
         if args.table_mqtt and manager.transport is not None:         # the table for the web UI's live view
             from .table import stream_table
             streaming = asyncio.get_running_loop().create_task(stream_table(
-                manager.transport, args.table_mqtt, f"aaspire/{args.line}/table"))
+                manager.transport, args.table_mqtt, f"aaspire/{args.line}/table",
+                remarks=lambda: manager.not_good))
         print(f"agents: {', '.join(sorted(runtime.agents))}; orders to {manager.taker.address if manager.taker else '-'}"
               f"{f' and http://localhost:{args.http}/orders' if args.http else ''}; watching {args.aas}", flush=True)
         try:

@@ -307,34 +307,36 @@ def settings(table: str | dict, transport: str, product_id: str = "", base=None)
 def table_message(transport, readings: dict, name: str = "PlanarTable") -> dict:
     """The table as planar-controller's MQTT publisher sends it (``planar/mqtt_publisher.py``), from the transport
     agent: each shuttle's pose (mm, degrees), its state (Execute carrying a unit, Idle free, Aborted out of service)
-    and the xbot's, and the table's state (the transport agent's)."""
-    carrying = set(transport.units.values())
+    and the xbot's, the unit it carries (its agent's name; not in planar-controller's), and the table's state (the transport
+    agent's)."""
+    carrying = {xid: unit for unit, xid in transport.units.items()}
     shuttles = []
     for xid in sorted(readings):
         r = readings[xid]
         state = "Aborted" if xid in transport.out else ("Execute" if xid in carrying else "Idle")
         shuttles.append({"id": int(xid), "name": f"PlanarShuttle{xid}", "state": state,
                          "x": round(r.x * 1000.0, 1), "y": round(r.y * 1000.0, 1), "rz": round(math.degrees(r.rz), 1),
-                         "xbot": r.detail or r.state})
+                         "xbot": r.detail or r.state, **({"unit": carrying[xid]} if xid in carrying else {})})
     return {"table": {"name": name, "state": transport.table_state}, "shuttles": shuttles}
 
 
-def layout_message(table: str | dict) -> dict:
+def layout_message(table: str | dict, remarks: list[str] = ()) -> dict:
     """The route layout's table as planar-controller publishes the PMC's (``<topic>/layout``), with where the shuttles
-    dock, queue and wait (mm)."""
+    dock, queue and wait (mm), and what a person is to know of the layout (``remarks``)."""
     found, spec = layout(table), route(table)
     return {"columns": found.cols, "rows": found.rows, "flyway": round(found.flyway_size * 1000.0, 3),
             "holes": sorted([c, r] for c, r in found.holes),
             "docks": {name: st["dock"] for name, st in spec["stations"].items()},
             "queues": {name: st["queue"] for name, st in spec["stations"].items() if st.get("queue")},
-            "waiting": spec.get("buffers", []), **({"service": spec["service"]} if spec.get("service") else {})}
+            "waiting": spec.get("buffers", []), **({"service": spec["service"]} if spec.get("service") else {}), **({"remarks": list(remarks)} if remarks else {})}
 
 
 async def stream_table(transport, url: str, topic: str, period: float = 0.2, heartbeat: float = 5.0,
-                       client=None) -> None:
+                       client=None, remarks=list) -> None:
     """The table on MQTT (retained, as planar-controller's publisher: ``topic`` and ``<topic>/layout``) while the
     agents drive it themselves (no planar controller runs), until cancelled: when it changed, at most every
-    ``period`` s, at least every ``heartbeat`` s; its layout once, and when it is laid out anew."""
+    ``period`` s, at least every ``heartbeat`` s; its layout once, and when it is laid out anew or
+    what is said of it (``remarks()``) changed."""
     import asyncio
     import json
     import time
@@ -344,9 +346,9 @@ async def stream_table(transport, url: str, topic: str, period: float = 0.2, hea
     last, sent, laid = None, -math.inf, None
     while True:
         port = transport.port
-        if port.graph is not laid:
-            laid = port.graph
-            client.publish(f"{topic}/layout", json.dumps(layout_message(laid.spec), separators=(",", ":")), qos=1, retain=True)
+        if (now_laid := (port.graph, list(remarks()))) != laid:
+            laid = now_laid
+            client.publish(f"{topic}/layout", json.dumps(layout_message(port.graph.spec, laid[1]), separators=(",", ":")), qos=1, retain=True)
         readings = await transport._table(port.driver.read)
         found = table_message(transport, readings)
         now = time.monotonic()

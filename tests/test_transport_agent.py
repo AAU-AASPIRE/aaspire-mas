@@ -735,19 +735,25 @@ def test_the_table_is_streamed_for_the_live_view_as_the_planar_controller_stream
         def publish(self, topic, payload, qos=0, retain=False):
             self.sent.append((topic, json.loads(payload), retain))
 
+    said = []
+
     async def main():
         async with Runtime(tracer=MemoryTracer()) as runtime:
             planned = await start_planned("lab", 3)
             client = Client()
             task = asyncio.get_running_loop().create_task(
-                stream_table(planned.transport, "mqtt://x", "aaspire/lab/table", client=client))
+                stream_table(planned.transport, "mqtt://x", "aaspire/lab/table", client=client, remarks=lambda: said))
             await runtime.clock.sleep(1.0)
             planned.transport.out.add(2)
+            planned.transport.units["vial-1"] = 3
+            await runtime.clock.sleep(1.0)
+            said.append("Capping has no queue")
             await runtime.clock.sleep(1.0)
             task.cancel()
             return client.sent
     sent = run(main(), SimClock())
-    (topic, layout, retained), *states = sent
+    (topic, layout, retained), *states = [s for s in sent if "remarks" not in s[1]]
+    assert "remarks" not in layout and [s[1]["remarks"] for s in sent if "remarks" in s[1]] == [["Capping has no queue"]]
     assert topic == "aaspire/lab/table/layout" and retained
     assert {k: layout[k] for k in ("columns", "rows", "flyway", "holes")} == {"columns": 3, "rows": 4, "flyway": 240.0, "holes": []}
     assert layout["docks"]["Filling"] == [60, 420, 90] and set(layout["queues"]) >= {"Infeed"}   # what the agents add
@@ -755,7 +761,8 @@ def test_the_table_is_streamed_for_the_live_view_as_the_planar_controller_stream
     assert first["table"] == {"name": "PlanarTable", "state": "Execute"}
     assert [(s["id"], s["state"]) for s in first["shuttles"]] == [(1, "Idle"), (2, "Idle"), (3, "Idle")]
     assert all(isinstance(s["x"], float) for s in first["shuttles"])
-    assert [s["state"] for s in last["shuttles"]] == ["Idle", "Aborted", "Idle"]
+    assert [s["state"] for s in last["shuttles"]] == ["Idle", "Aborted", "Execute"]
+    assert [s.get("unit") for s in last["shuttles"]] == [None, None, "vial-1"]        # which vial it carries
 
 
 def serviced(monkeypatch, at=(690, 420)):
