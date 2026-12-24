@@ -40,6 +40,7 @@ except ImportError as e:                                       # pragma: no cove
 
 IDLE = (math.inf,)                    # a shuttle carrying no unit: below every unit
 WAIT = "wait"                         # a leg to a waiting place (a buffer), off the stations' way
+NO_WAY_S = 3.0                        # a shuttle found no way for this long: the ones waiting on docks step aside
 HELD_S = 1.0                          # sent to a station with no route there this long: held up (``held_up``)
 LAY_OUT_S = 20.0                      # stopped for a new route layout this long at most
 OUT_AFTER_S = 3.0                     # a shuttle in a fault (not an obstacle stop) this long: out of service
@@ -266,6 +267,7 @@ class CoordinatedTablePort:
         self.waited = {x: 0.0 for x in self.shuttles}    # s standing with stations still to go (not at one)
         self.blocking = {x: 0.0 for x in self.shuttles}  # of it, s standing on a station's dock (others kept out)
         self._held_since: dict[int, float] = {}          # sent to a station, with no route there since
+        self._no_way_since: dict[int, float] = {}        # sent anywhere, with no route there since
         self._last_t = 0.0
         self.out: set[int] = set()             # shuttles out of service (switched off, a fault not cleared)
         self._faulted: dict[int, float] = {}   # since when a shuttle reads in a fault
@@ -360,6 +362,7 @@ class CoordinatedTablePort:
         self.factors = {k: f for k, f in self.factors.items() if not moved & set(k)}
         self._route_legs = self._times = None
         self._held_since.clear()
+        self._no_way_since.clear()
         for x, r in self.driver.read().items():
             if x not in self.out:
                 self.at[x] = self._where(r.x, r.y)
@@ -593,6 +596,10 @@ class CoordinatedTablePort:
             to_station = station not in (None, self.end, WAIT) and x not in self.docked and x not in self.out
             # sent there with no route (its dock taken), or not sent at all: no place free in its queue
             unrouted = way is not None and x in self.moving and not list(way(x))
+            if unrouted:
+                self._no_way_since.setdefault(x, t)
+            else:
+                self._no_way_since.pop(x, None)
             unsent = x not in self.moving and self.at.get(x) not in self._chain(station or "")
             if to_station and (unrouted or unsent):
                 self._held_since.setdefault(x, t)
@@ -785,8 +792,9 @@ class CoordinatedTablePort:
         self._send(x, best, None, t, heading=self._next_rz(x), then=self._then(x, 1))
 
     def _out_of_the_way(self, x, t):
-        """Waiting on a station's dock that another shuttle is to go to next: to the free buffer slot
-        nearest its own next station (no hold and wait on a station)."""
+        """Waiting on a station's dock that another shuttle is to go to next, or while another has found no way for
+        ``NO_WAY_S`` (this one may stand in it: the way out of a station can lead past the next one's dock): to the free
+        buffer slot nearest its own next station (no hold and wait on a station)."""
         here = self.at.get(x)
         station = next((n for n, st in self.graph.stations.items() if st.dock == here), None)
         if station is None:
@@ -795,6 +803,7 @@ class CoordinatedTablePort:
                      for s in self.shuttles)
         if station == self.end:
             wanted = wanted or any(s != x and not self.legs[s] for s in self.shuttles)
+        wanted = wanted or any(s != x and t - since >= NO_WAY_S for s, since in self._no_way_since.items())
         if not wanted or not self.buffers or self.legs[x][0][1] not in self.graph.stations:
             return
         nxt = self.graph.places[self.graph.stations[self.legs[x][0][1]].dock]

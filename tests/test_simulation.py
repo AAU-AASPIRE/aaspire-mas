@@ -65,6 +65,17 @@ def test_a_run_tells_all_that_happened_and_a_seed_gives_it_again():
     assert sum(run["parts"].values()) == pytest.approx(run["flow"], abs=0.01)
 
 
+def test_a_vial_that_waits_on_a_dock_steps_aside_for_one_with_no_other_way():
+    """The way out of Inspection at N1 leads past Stoppering 2's dock at N2: a vial done there waited for Capping, taken by
+    one that waited for Inspection, taken by one that could not get out, and the line stood still (24 Dec 2026)."""
+    docks = {"Stoppering": [660, 360, -90], "Capping": [120, 600, 90], "Filling": [60, 360, 90], "Inspection": [120, 840, 0]}
+    modules = [{**m, "dock": docks[m["id"]]} for m in LINE["modules"]]
+    modules.append({**modules[0], "id": "Stoppering 2", "dock": [360, 900, 0]})
+    run = run_of({**LINE, "modules": modules, "shuttles": 5, "vials": 8})
+    assert run["ok"], run["why"]
+    assert run["agents"]["collisions"] == 0 and len(run["log"]["units"]) == 8
+
+
 def test_vials_that_do_not_pass_go_to_the_scrap_bin():
     run = run_of({**LINE, "reject": 1})
     assert run["ok"] and run["rate"] == 0 and all(u["rejected"] for u in run["log"]["units"])
