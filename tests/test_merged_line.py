@@ -23,6 +23,7 @@ from aaspire_mas.line.aas import is_module, station                          # n
 from aaspire_mas.line.execute import SimulatedExecutor                       # noqa: E402
 from aaspire_mas.line.graph import GraphWalk, read                           # noqa: E402
 from aaspire_mas.line.resource import ResourceAgent                          # noqa: E402
+from aaspire_mas.line.story import stand_in                               # noqa: E402
 from aaspire_mas.line.tasks import WalkGraph                                 # noqa: E402
 from aaspire_mas.trace import MemoryTracer, verify                           # noqa: E402
 
@@ -32,12 +33,6 @@ PROCESS = json.loads((HERE / "Vial2mLProcess.json").read_text(encoding="utf-8"))
 LAB = "https://smartproductionlab.aau.dk/semantics/"
 GOOD = {"Filling": {"FillResult": LAB + "InTolerance"}, "Inspection": {"InspectionResult": "Passed"}}
 STEPS = ["Loading", "Filling", "Stoppering", "Capping", "Capture", "Unloading"]
-
-
-def stand_in(env: dict, name: str, capability: str) -> dict:
-    text = json.dumps(env).replace("InspectionModule", name).replace('/semantics/Inspection"', f'/semantics/{capability}"')
-    old = env["assetAdministrationShells"][0]["id"]
-    return json.loads(text.replace(old, old + name))
 
 
 @pytest.fixture(scope="module")

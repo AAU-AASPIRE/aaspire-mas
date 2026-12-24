@@ -3,12 +3,17 @@ agents in this process and in simulated time, every message they send with its k
 and why, and the way the shuttles go.
 
     python -m aaspire_mas.line.story --out story.json        # with aseptic-line, the tools and planar-controller beside it
+    python -m aaspire_mas.line.story --batch --out batch.json
 
 Two cases, each on the lab's table with the example line's AASs, the skills simulated:
 
 - ``one``: one vial, two stations (filling, stoppering), one shuttle: every kind of message once or twice;
 - ``choice``: two vials and a second stoppering module: a station chosen from two quotes, a slot booked round the
   other vial's.
+
+``--batch`` records six vials on the whole line instead, for the page an audience looks at: which station each vial
+chose and from which, a stoppering module that stops in the middle of it and comes back after a person's reset, one vial
+its inspection does not pass. Only what that page tells is kept.
 
 A skill takes what its module's spec says (``modgen.timing``), written into the modules' AASs as ``ExpectedDuration``.
 """
@@ -23,7 +28,7 @@ from pathlib import Path
 import sys
 
 from aaspire_mas import Runtime, SimClock, run
-from aaspire_mas.trace import Tracer
+from aaspire_mas.trace import MemoryTracer, Tracer
 from aaspire_mas.transport.inprocess import InProcessTransport
 
 from .aas import at, children, expected_duration, meanings, skill_element, submodel
@@ -35,6 +40,13 @@ RESULTS = {"Filling": {"FillWeight": 2.0, "FillResult": LAB + "InTolerance"}}
 # The specs' skills as modgen.timing adds them up: down 40 mm and home at 12.5 mm/s, the dose, the weighing; the
 # stopper loaded, down 40 mm, on to 50 mm, home.
 SECONDS = {"Filling": "Volume / 1 + 6.6", "Stoppering": "13.0"}
+BATCH = {"loading": 4.0, "filling": 8.6, "stoppering": 13.0, "stoppering-2": 13.0, "capping": 9.0, "inspection": 3.0, "unloading": 4.0}
+# What an audience is told of: an entry's kind, what happened, and what of it is kept.
+TOLD = {("unit", "admitted"): (), ("unit", "step"): ("step", "resource", "results", "outcome"), ("unit", "released"): ("outcome",),
+        ("unit", "deviation"): ("what", "step", "detail"), ("transport", "accepted"): ("shuttle", "to"),
+        ("step", "accepted"): ("step", "resource"), ("event", "ModuleFault"): ("resource", "state", "why"),
+        ("event", "ModuleState"): ("resource", "state", "before"), ("decision", "next step"): ("step", "chosen", "criteria", "alternatives", "plan"),
+        ("decision", "reject"): ("chosen", "why")}
 TABLE = "lab-places"
 PERIOD = 0.1                      # s between two looks at the shuttles
 
@@ -100,12 +112,14 @@ class Timed(SimulatedExecutor):
 
 # The AASs ---------------------------------------------------------------------------------------------------------
 
-def timed(env: dict) -> dict:
+def timed(env: dict, takes: float | None = None) -> dict:
+    """The module's skills with how long they take (``takes``: each of them so long)."""
     env = json.loads(json.dumps(env))
     for skill in submodel(env, "Skills")["submodelElements"]:
-        if skill["idShort"] in SECONDS and at(skill, "ExpectedDuration") is None:
+        if at(skill, "Deployment") is not None and (takes is not None or skill["idShort"] in SECONDS) \
+                and at(skill, "ExpectedDuration") is None:
             skill["value"].append({"modelType": "Property", "idShort": "ExpectedDuration", "valueType": "xs:string",
-                                   "value": SECONDS[skill["idShort"]]})
+                                   "value": SECONDS[skill["idShort"]] if takes is None else str(takes)})
     return env
 
 
@@ -150,18 +164,7 @@ async def _case(modules: dict[str, tuple[dict, str]], product: dict, units: int,
         table = transport_agent("transport", TABLE, stations, shuttles=units, moves=moves)
         await table.start()
         paths: dict[int, list] = {}
-
-        async def look():
-            while True:
-                for shuttle, r in table.port.driver.read().items():
-                    pose = [round(r.x * 1000, 1), round(r.y * 1000, 1), round(math.degrees(r.rz), 1)]
-                    path = paths.setdefault(int(shuttle), [])
-                    if len(path) > 1 and path[-1][1:] == pose and path[-2][1:] == pose:
-                        path[-1][0] = clock.now()                       # stands still: only its last look kept
-                    else:
-                        path.append([clock.now(), *pose])
-                await clock.sleep(PERIOD)
-        looking = asyncio.get_running_loop().create_task(look())
+        looking = asyncio.get_running_loop().create_task(_look(table, paths, clock))
         transport.kept.clear()
         t0 = clock.now()
         product_id = product["assetAdministrationShells"][0]["id"]
@@ -181,6 +184,23 @@ async def _case(modules: dict[str, tuple[dict, str]], product: dict, units: int,
                           "resource": a.name, "keys": a.keys} for a in agents),
                        {"id": "transport", "kind": "transport", "keys": [table.key()]}],
             "docks": {name: list(where[name]) for name in ("Infeed", "Outfeed", *stations.values())}})
+
+
+async def _look(table, paths: dict[int, list], clock, period: float = PERIOD) -> None:
+    """The way each shuttle goes, looked at every ``period`` s, until cancelled."""
+    while True:
+        for shuttle, r in table.port.driver.read().items():
+            pose = [round(r.x * 1000, 1), round(r.y * 1000, 1), round(math.degrees(r.rz), 1)]
+            path = paths.setdefault(int(shuttle), [])
+            if len(path) > 1 and path[-1][1:] == pose and path[-2][1:] == pose:
+                path[-1][0] = clock.now()                               # stands still: only its last look kept
+            else:
+                path.append([clock.now(), *pose])
+        await clock.sleep(period)
+
+
+def _paths(paths: dict[int, list], t0: float) -> dict:
+    return {str(s): [[round(t - t0, 3) + 0.0, *rest] for t, *rest in p if t >= t0 - 1] for s, p in paths.items()}
 
 
 def _written(kept: list[dict], units: dict, paths: dict, t0: float, end: float, about: dict) -> dict:
@@ -213,7 +233,7 @@ def _written(kept: list[dict], units: dict, paths: dict, t0: float, end: float, 
                 booked[name] = bookings.setdefault(booked[name], f"booking {len(bookings) + 1}")
         messages.append(found)
     return {**about, "end": when(end), "messages": messages,
-            "shuttles": {str(s): [[when(t), *rest] for t, *rest in p if t >= t0 - 1] for s, p in paths.items()}}
+            "shuttles": _paths(paths, t0)}
 
 
 def _plain(elements: list[dict], t0: float, units: dict) -> dict:
@@ -304,12 +324,93 @@ def record() -> dict:
             "one": run(_case(one, product, 1, moves), SimClock()), "choice": run(_case(two, product, 2, moves), SimClock())}
 
 
+# The batch an audience sees ----------------------------------------------------------------------------------------
+
+def stand_in(env: dict, name: str, capability: str) -> dict:
+    """A module the example line has no AAS of (a robot's): the inspection module's, offering ``capability``."""
+    text = json.dumps(env).replace("InspectionModule", name).replace('/semantics/Inspection"', f'/semantics/{capability}"')
+    old = env["assetAdministrationShells"][0]["id"]
+    return json.loads(text.replace(old, old + name))
+
+
+async def _batch(modules: dict[str, tuple[dict, str]], product: dict, units: int, shuttles: int, moves: dict,
+                 fault: tuple[str, float, float], reject: int) -> dict:
+    """``fault``: a module, when it stops and when a person resets it (s); ``reject``: which vial does not pass."""
+    from .planned import PlannedProduct
+    from .resource import ResourceAgent
+    from .table import docks, layout_message, route, settings, stations_by_pose, transport_agent
+    seen: list[int] = []
+
+    def inspected(offer) -> dict:
+        seen.append(1)
+        return {"InspectionResult": "Failed" if len(seen) == reject else "Passed"}
+
+    async with Runtime(tracer=MemoryTracer()) as runtime:
+        clock, where, agents = runtime.clock, docks(route(TABLE)), {}
+        for address, (env, station) in modules.items():
+            results = {"Filling": RESULTS["Filling"], **({skill["idShort"]: inspected for skill in submodel(env, "Skills")["submodelElements"]}
+                                                         if address == "inspection" else {})}
+            agents[address] = agent = ResourceAgent(address, timed(env, BATCH[address]), lambda env, a=address, r=results: SimulatedExecutor(BATCH[a], results=r))
+            agent.station = where[station]
+        for agent in agents.values():
+            await agent.start()
+        stations = stations_by_pose(route(TABLE), {a.address: a.station for a in agents.values()})
+        table = transport_agent("transport", TABLE, stations, shuttles=shuttles, moves=moves)
+        await table.start()
+        paths: dict[int, list] = {}
+        looking = asyncio.get_running_loop().create_task(_look(table, paths, clock, 2 * PERIOD))
+        t0 = clock.now()
+        product_id = product["assetAdministrationShells"][0]["id"]
+        vials = [PlannedProduct(f"vial-{n}", product, replace(settings(TABLE, "transport", product_id), answer_seconds=1.0, again_seconds=0.5))
+                 for n in range(1, units + 1)]
+
+        async def trouble():
+            name, stops, back = fault
+            await clock.sleep(stops)
+            await agents[name].abort_module("its emergency stop was pressed")
+            await clock.sleep(back - stops)
+            await agents[name].recover()
+        troubled = asyncio.get_running_loop().create_task(trouble())
+        for v in vials:
+            await v.start()
+        await asyncio.wait_for(asyncio.gather(troubled, *(v.finished.wait() for v in vials)), 3600)
+        await clock.sleep(1.0)
+        looking.cancel()
+        entries = []
+        for e in runtime.tracer.entries:
+            told = TOLD.get((e["kind"], e.get("event") or e.get("what")))
+            if told is not None and e["time"] >= t0:
+                entries.append({"time": round(e["time"] - t0, 3) + 0.0, "agent": e["agent"], "kind": e["kind"],
+                                **({"event": e["event"]} if e.get("event") else {"what": e.get("what")}),
+                                **{k: e[k] for k in told if e.get(k) is not None}})
+        return {"entries": entries, "shuttles": _paths(paths, t0), "end": round(clock.now() - t0, 3),
+                "table": layout_message(TABLE), "stations": {a.address: list(a.station) for a in agents.values()}}
+
+
+def batch() -> dict:
+    """Six vials on the whole line."""
+    from .table import motion
+    resources, products = example()
+    moves = motion(sys.modules["example_line"].table())
+    looks = resources["InspectionModule"]
+    modules = {"loading": (stand_in(looks, "LoadingModule", "Loading"), "Infeed"), "filling": (resources["FillingModule"], "Filling"),
+               "stoppering": (resources["StopperingModule"], "Stoppering"),
+               "stoppering-2": (second(resources["StopperingModule"], "Stoppering2Module"), "Stoppering2"),
+               "capping": (resources["CappingModule"], "Capping"), "inspection": (looks, "Inspection"),
+               "unloading": (stand_in(looks, "UnloadingModule", "Unloading"), "Outfeed")}
+    return {"made": "python -m aaspire_mas.line.story --batch",
+            **run(_batch(modules, products["Vial2mL"], 6, 3, moves, ("stoppering", 45.0, 80.0), 3), SimClock())}
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="python -m aaspire_mas.line.story", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", help="write the recording here (JSON); without it, the messages are listed")
+    parser.add_argument("--batch", action="store_true", help="six vials on the whole line, for the page an audience looks at")
     args = parser.parse_args(argv)
-    found = record()
+    if args.batch and not args.out:
+        parser.error("--batch is written to a file: --out batch.json")
+    found = batch() if args.batch else record()
     if args.out:
         Path(args.out).write_text(json.dumps(found, separators=(",", ":")) + "\n", encoding="utf-8", newline="\n")
         return 0
