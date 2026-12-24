@@ -91,11 +91,18 @@ def test_a_module_that_fails_is_recovered_and_the_vial_it_failed_is_given_up_wit
     assert all(u["t1"] > u["loads"][1] and u["unloads"] == [u["t1"]] * 2 for u in run["log"]["units"] if u["givenUp"])
 
 
-def test_a_line_with_no_way_between_two_stations_says_so_soon():
+def test_a_line_with_a_module_two_others_shut_in_is_not_run_and_says_which():
     docks = {"stoppering": [120, 900, 0], "capping": [360, 840, 0], "filling": [60, 360, 90], "inspection": [120, 600, 90]}
     run = run_of({**LINE, "modules": [{**m, "dock": docks[m["kind"]]} for m in LINE["modules"]]})
-    assert not run["ok"] and "got stuck" in run["why"] and "there is no way to Stoppering" in run["why"]
-    assert run["computing"] < 20
+    assert not run["ok"] and "Inspection: it would shut Stoppering in" in run["why"] and run["span"] == 0
+
+
+def test_more_shuttles_than_the_table_has_room_for_are_said_to_be_too_many():
+    docks = {"filling": [60, 600, 90], "stoppering": [360, 900, 0], "capping": [120, 360, 90], "inspection": [600, 600, -90]}
+    modules = [{**m, "dock": docks[m["kind"]]} for m in LINE["modules"]]
+    modules += [{**modules[2], "id": "Capping 2", "dock": [600, 360, -90]}, {**modules[3], "id": "Inspection 2", "dock": [120, 840, 0]}]
+    run = run_of({**LINE, "modules": modules, "shuttles": 7, "reject": 0.2})
+    assert not run["ok"] and run["why"].startswith("no room on the table for 7 shuttles")
 
 
 def test_the_service_gives_each_run_as_it_ends_and_ends_those_nobody_waits_for():

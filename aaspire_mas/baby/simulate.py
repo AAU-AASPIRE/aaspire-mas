@@ -256,7 +256,10 @@ def one(line: dict, seed: int, log: bool = False, wall: float | None = None) -> 
     motion = {**MOTION, **line.get("motion", {})}
     network = {**NETWORK, **line.get("network", {})}
     ends = {**ENDS, **({"Scrap": SCRAP} if reject else {})}
-    laid = lay_out(Layout(COLUMNS, ROWS, frozenset()), {**ends, **{m["id"]: tuple(m["dock"]) for m in modules}}, shuttles)
+    try:
+        laid = lay_out(Layout(COLUMNS, ROWS, frozenset()), {**ends, **{m["id"]: tuple(m["dock"]) for m in modules}}, shuttles)
+    except ValueError as e:                             # (planar's LineError: no room for so many, say)
+        return failed(seed, str(e))
     if laid.left_out:
         return failed(seed, "; ".join(f"{name}: {why}" for name, why in laid.left_out.items()))
 
@@ -428,7 +431,7 @@ def _told(line, seed, why, batch, began, now, planned, runtime, driver, transpor
     ok = not why and bool(whole)
     why = "; ".join(filter(None, [
         why and f"{why}: {len(whole)} of {line['vials']} vials done",
-        why and next((p for p in laid.problems if "there is no way" in p), ""),
+        why and next((p for p in laid.problems if "there is no way" in p), next(iter(laid.problems), "")),
         lost and f"{len(lost)} of {line['vials']} vials given up (vial {lost[0][0]}: {_given_up(lost[0][1], names)})"]))[:400]
     ends = sorted(v["t1"] for v in whole)
     span = ends[-1] if ok else max(at(now), 1.0)
