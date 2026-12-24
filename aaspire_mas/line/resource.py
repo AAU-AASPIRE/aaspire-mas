@@ -342,6 +342,8 @@ class ResourceAgent(Stocked, Moduled, Stationed, Agent):
                     return
                 self._plans[key] = found
                 self.note(f"planned {found[1]}")
+            except OSError as e:                         # the AAS server away, say: no answer yet, planned when asked again
+                self.note(f"not planned: {type(e).__name__}: {e}")
             except Exception as e:                       # noqa: BLE001 (NoPlan and the planner's errors: why)
                 self._plans[key] = f"{type(e).__name__}: {e}"
             finally:

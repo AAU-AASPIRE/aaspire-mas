@@ -322,3 +322,32 @@ def test_a_resource_serving_two_keys_of_one_call_answers_it_once(line):
             return rounds, filling.proposed
     rounds, held = run(main(), SimClock())
     assert rounds == [(1, 0)] * 20 and held == {}
+
+
+def test_a_server_that_was_away_is_no_answer_that_there_is_no_plan(line):
+    """The AAS server gone for a moment while a skill is planned: the next one who asks has it planned, and gets it."""
+    from aaspire_mas.line.aas import request
+    modules, _, _ = line
+    calls = []
+
+    def planner(module, components, required):
+        calls.append(required)
+        if len(calls) == 1:
+            raise ConnectionRefusedError("the AAS server is away")
+        raise ValueError("out of reach")                                  # an answer: kept
+
+    async def main():
+        async with Runtime():
+            filling = ResourceAgent("fillingmodule", modules["FillingModule"], lambda env: SimulatedExecutor(1.0),
+                                    planner=planner, components=[])
+            await filling.start()
+            asker = Agent("syringe-1")
+            await asker.start()
+            found = []
+            for _ in range(4):
+                found.append(quotes_of([a async for a in asker.ask("planning/*", quote_request(asker, request("BottomUpFilling")), 5)])[0])
+                await filling.plans_made()
+            return found, filling.log
+    found, log = run(main(), SimClock())
+    assert [q.kind for q in found] == ["Busy", "Busy", "CannotDo", "CannotDo"] and len(calls) == 2
+    assert any("ConnectionRefusedError" in note for note in log)
