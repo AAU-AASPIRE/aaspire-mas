@@ -25,8 +25,8 @@ from test_disconnected import Server                                           #
 
 MADE = ("stopperingStation", "cappingStation", "loadingStation", "unloadingStation", "inspectionStation",
         "PlanarShuttle1", "PlanarTable", "AAUFillingLine")
-CENTRES = {"Infeed": (120, 120, -90), "Outfeed": (600, 120, -90), "Filling": (60, 600, 180), "Stoppering": (120, 900, 90),
-           "Capping": (600, 900, 90), "Inspection": (660, 600, 0)}
+CENTRES = {"Infeed": (120, 120, 180), "Outfeed": (600, 120, 180), "Filling": (60, 600, 90), "Stoppering": (120, 900, 0),
+           "Capping": (600, 900, 0), "Inspection": (660, 600, -90)}
 
 
 @pytest.fixture(scope="module")
@@ -57,10 +57,10 @@ def test_every_station_is_served_the_shuttle_s_centre_off_the_point_by_its_holde
 
 
 def test_a_holder_on_the_shuttle_s_other_side_turns_it_a_quarter_its_centre_where_it_was(line):
-    spec, _ = from_server(Server(held(line, Y=30.0, Yaw=90.0).values()), 3)
+    spec, _ = from_server(Server(held(line, X=30.0).values()), 3)
     for name, (x, y, rz) in CENTRES.items():
         there = spec["stations"][name]["dock"]
-        assert there[:2] == pytest.approx([x, y]) and turned(there[2], rz - 90.0), name
+        assert there[:2] == pytest.approx([x, y]) and turned(there[2], rz + 90.0), name
 
 
 def test_the_product_is_on_the_module_s_point_wherever_it_is_held(line):
