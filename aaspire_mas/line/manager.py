@@ -56,6 +56,7 @@ from .aas import (PROCESS_TYPE, PRODUCT_TYPE, AasServer, connected, is_module, i
                   is_type, station, submodel)
 from .batch import BatchAgent
 from .execute import DmpExecutor, OpcUaExecutor, SimulatedExecutor, SimulatedInspection, simulated_reconfigure
+from .graph import left_out
 from .orders import OrderAgent
 from .product import ProductAgent
 from .resource import ResourceAgent, plan_skill
@@ -499,6 +500,9 @@ class Manager:
             raise KeyError(f"the AAS server holds no product {product}")
         env = await asyncio.to_thread(self.server.environment, shell)
         process = await self.process_for(shell["id"], shells)
+        if process is not None and (missing := left_out(process, env)):
+            print(f"agent manager: {shell['idShort']} is made by {process['assetAdministrationShells'][0]['idShort']}, "
+                  f"which leaves out {', '.join(missing)}: its units end without", flush=True)
         first = self._counted + 1
         self._counted += quantity
         names = [self.address(f"{shell['idShort']}-{n}") for n in range(first, first + quantity)]

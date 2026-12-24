@@ -32,7 +32,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from ..units import passed
-from .aas import at, children, meanings, resolve, semantic_ids, submodel
+from .aas import at, children, meanings, resolve, semantic_ids, steps, submodel
 from .bop import _required
 
 STRUCTURES = "ProcessStructures"         # the Process AAS's submodel of its possible structures (plan D77)
@@ -100,6 +100,14 @@ def structure(process: dict) -> dict | None:
     if len(structures) != 1:
         raise ValueError(f"{name}: {STRUCTURES} holds {len(structures)} structures; the agents take one")
     return structures[0]
+
+
+def left_out(process: dict, product: dict) -> list[str]:
+    """The product's steps no process of its Process AAS's graph carries out, by their names (a graph of one slice of
+    the product has them: its units are done without these)."""
+    graph = read(process, product)
+    capabilities = {p.capability for p in graph.processes.values()} if graph else set()
+    return [step.name for step in steps(product) if graph and not step.meaning & capabilities]
 
 
 def _keys(reference: dict | None) -> list[str]:
