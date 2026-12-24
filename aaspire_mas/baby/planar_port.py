@@ -821,10 +821,18 @@ class CoordinatedTablePort:
         self.events.append((t, x, "abandoned" if abandoned else "left", station))
 
     def _home(self, x, t):
-        chain = self._chain(self.end)
-        place = self._up_to(chain, self.at.get(x), x, first=0)
+        """Nothing left to do: into the end station's queue; with no place free there, off the dock it stands on to the
+        nearest free waiting place, and on as soon as there is one."""
+        chain, here = self._chain(self.end), self.at.get(x)
+        place = self._up_to(chain, here, x, first=0)
         if place is not None:
             self._send(x, place, self.graph.stations[self.end].rz, t, heading=self.home_rz)
+        elif here not in chain and here in {st.dock for st in self.graph.stations.values()}:
+            r = self.driver.read()[x]
+            free = [b for b in self.buffers if not self._taken(b, x)]
+            if free:
+                best = min(free, key=lambda b: abs(self.buffers[b][0] - r.x) + abs(self.buffers[b][1] - r.y))
+                self._send(x, best, None, t, heading=self.home_rz)
 
     def _up_to(self, chain, here, x, first):
         """In ``chain`` (a dock, then its queue), the place nearest the dock (from ``first`` on) that ``x``
