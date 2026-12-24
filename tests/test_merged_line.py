@@ -369,6 +369,20 @@ def order_aas(product_id: str, quantity: int, status: str = "Released") -> dict:
                 link("Product", "AssetAdministrationShell", product_id)]}]}
 
 
+class Writable(Server):
+    """An AAS server whose values are written."""
+
+    def __init__(self, envs):
+        super().__init__(envs)
+        self.written = []
+
+    def set_value(self, submodel_id, path, value):
+        self.written.append((path, value))
+        env = next(e for e in self.envs.values() if any(sm["id"] == submodel_id for sm in e["submodels"]))
+        sm = next(sm for sm in env["submodels"] if sm["id"] == submodel_id)
+        next(e for e in sm["submodelElements"] if e["idShort"] == path)["value"] = value
+
+
 def test_a_released_order_aas_is_produced_once_the_line_starts_and_its_status_written_back(line):
     """The user, 18 Dec: an order placed with the web UI's order manager and released there (its Order AAS's
     Status Released) is taken by the agents; while the line is Idle its batch waits, and the line's start (the
@@ -382,15 +396,6 @@ def test_a_released_order_aas_is_produced_once_the_line_starts_and_its_status_wr
     vial_id = VIAL["assetAdministrationShells"][0]["id"]
     created, released = order_aas(vial_id, 2, "Created"), order_aas(vial_id, 2)
     envs = [*modules.values(), *example_line.shuttles().values(), example_line.table(), VIAL, PROCESS, created]
-
-    class Writable(Server):
-        written: list = []                       # (one server in this test)
-
-        def set_value(self, submodel_id, path, value):
-            self.written.append((path, value))
-            env = next(e for e in self.envs.values() if any(sm["id"] == submodel_id for sm in e["submodels"]))
-            sm = next(sm for sm in env["submodels"] if sm["id"] == submodel_id)
-            next(e for e in sm["submodelElements"] if e["idShort"] == path)["value"] = value
 
     async def main():
         async with Runtime(tracer=MemoryTracer()) as runtime:
@@ -420,3 +425,99 @@ def test_a_released_order_aas_is_produced_once_the_line_starts_and_its_status_wr
     assert not_yet == [] and waiting == (1, 0, True) and started["accepted"]
     assert len(batch.units) == 2 and all(u.complete for u in batch.units)
     assert written == [("Status", "InProduction"), ("Status", "Completed")]
+
+
+def order_manager(server, supervisor, **options):
+    from aaspire_mas.line.manager import Manager
+    manager = Manager("http://aas.invalid", executor="simulated", reconfigure=False, supervisor=supervisor,
+                      table="lab", at={name.lower(): station for name, station in AT.items()}, **options)
+    manager.server = server
+    manager.executor_for = lambda env: SimulatedExecutor(1.0, results=GOOD)
+    return manager
+
+
+def order_line(line, order: dict) -> "Writable":
+    modules, _ = line
+    return Writable([*modules.values(), *example_line.shuttles().values(), example_line.table(), VIAL, PROCESS, order])
+
+
+def test_an_order_under_way_when_the_agents_stopped_is_released_again_by_a_person_and_its_rest_is_made(line):
+    """What was made is counted from the units' own AASs in the journal, which refer to the order. The agents started
+    again do not go on by themselves: vials may stand on the shuttles."""
+    pytest.importorskip("aaspire_mas.baby.planar_port", reason="planar-controller is not beside aaspire-mas",
+                        exc_type=ImportError)
+    from aaspire_mas.journal import JournalTracer, MemoryJournal, Recorder
+    from aaspire_mas.supervisor import Child, Supervisor
+    vial_id = VIAL["assetAdministrationShells"][0]["id"]
+    order = order_aas(vial_id, 5)
+    order_id = order["assetAdministrationShells"][0]["id"]
+    server, journal = order_line(line, order), MemoryJournal()
+
+    async def agents(until):
+        async with Runtime(tracer=JournalTracer()) as runtime:
+            supervisor = Supervisor()
+            await supervisor.start()
+            await supervisor.supervise(Child("recorder", lambda previous: Recorder(journal)))
+            manager = order_manager(server, supervisor, journal=journal)
+            await manager.start()
+            try:
+                await manager.sync()
+                return await until(manager, runtime.clock)
+            finally:
+                await manager.stop()
+
+    async def two_made(manager, clock):
+        while sum(d["status"] == "OK" for d in await journal.instances(batch=order_id)) < 2:
+            await clock.sleep(0.5)
+
+    async def started_again(manager, clock):
+        await clock.sleep(30.0)
+        assert manager.batches == []                                  # nothing by itself
+        ended = sum(d["status"] != "InProcess" for d in await journal.instances(batch=order_id))
+        begun = len(await journal.instances(batch=order_id))
+        server.set_value(f"{order_id}/submodels/OrderInformation", "Status", "Released")       # a person's
+        await manager.sync()
+        batch = manager.batches[0]
+        await asyncio.wait_for(batch.done.wait(), 3600)
+        await clock.sleep(1.0)
+        return ended, begun, batch
+
+    run(agents(two_made), SimClock())
+    assert server.written == [("Status", "InProduction")]
+    ended, begun, batch = run(agents(started_again), SimClock())
+    assert 2 <= ended < begun <= 5
+    assert batch.quantity == 5 - ended and [u.address.rpartition("-")[2] for u in batch.units] == [str(n) for n in range(begun + 1, begun + batch.quantity + 1)]
+    assert sum(d["status"] == "OK" for d in journal.units.values()) == 5
+    assert [v for _, v in server.written] == ["InProduction", "Interrupted", "Released", "InProduction", "Completed"]
+
+
+def test_while_the_other_orchestrator_is_in_charge_the_agents_take_no_order(line):
+    pytest.importorskip("aaspire_mas.baby.planar_port", reason="planar-controller is not beside aaspire-mas",
+                        exc_type=ImportError)
+    from aaspire_mas.gateway import IDLE, Gateway
+    from aaspire_mas.line.manager import NotInCharge
+    from aaspire_mas.supervisor import Supervisor
+    vial_id = VIAL["assetAdministrationShells"][0]["id"]
+    server = order_line(line, order_aas(vial_id, 1))
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            gateway = Gateway(runtime.transport, state=IDLE)
+            assert (await gateway.switch("bt", "operator", "the other one today"))["accepted"]
+            supervisor = Supervisor()
+            await supervisor.start()
+            manager = order_manager(server, supervisor)
+            await manager.start()
+            try:
+                said = await manager.sync()
+                with pytest.raises(NotInCharge, match="bt"):
+                    await manager.place(vial_id, 1)
+                left = list(manager.batches), list(server.written)
+                assert (await gateway.switch("mas", "operator", "back to the agents"))["accepted"]
+                again = await manager.sync()
+                return said, left, again, list(manager.batches)
+            finally:
+                await manager.stop()
+    said, left, again, batches = run(main(), SimClock())
+    assert left == ([], []) and any("left to the orchestrator bt" in line for line in said)
+    assert len(batches) == 1 and any("taken again" in line for line in again)

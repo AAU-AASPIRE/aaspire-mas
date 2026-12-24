@@ -26,7 +26,9 @@ Orders come to the order agent (``orders``, aaspire_mas.line.orders) as messages
 ``http`` (a port: ``POST /orders``, ``GET /orders``), or as Order AASs on the AAS server (the web UI's order
 manager: ``OrderInformation`` of schema ``production-order/1.0``) once released (its ``Status`` ``Released``):
 the manager writes ``InProduction`` when it places one and ``Completed`` or ``Failed`` when its batch is done
-(a batch placed while the line is not in Execute waits for the line's start); the manager starts a batch agent for each order,
+(a batch placed while the line is not in Execute waits for the line's start). One it finds ``InProduction`` at its start
+was interrupted: it writes ``Interrupted``, and once a person has released it again it makes what the journal has no end
+of. While the gateway has the line's other orchestrator in charge, no order is taken. The manager starts a batch agent for each order,
 which admits its units (``<product idShort>-<n>``, ``n`` counting up from 1 while the manager runs) up
 to the line's shuttles (or all at once on a line without them). The agents run in the runtime the
 manager is made in (its transport: in-process, or Zenoh to reach other processes). With
@@ -48,9 +50,11 @@ import logging
 import math
 import os
 
+from aaspire_mas.protocols.modules import kept_line
 from aaspire_mas.protocols.stock import Stock
 from aaspire_mas.runtime import Runtime
 from aaspire_mas.supervisor import PERMANENT, TEMPORARY, Child, Supervisor
+from aaspire_mas.units import IN_PROCESS, OK
 
 from .aas import (PROCESS_TYPE, PRODUCT_TYPE, AasServer, connected, is_module, is_module_type, is_shuttle_type, is_system_type,
                   is_type, station, submodel)
@@ -66,6 +70,12 @@ ORDERS = "orders"                     # the order agent's name
 ORDER_TYPE = "ProductionOrder"        # an Order AAS's asset type (the web UI's order manager)
 ORDER_SCHEMA = "production-order/1.0"
 RELEASED, IN_PRODUCTION, COMPLETED, FAILED = "Released", "InProduction", "Completed", "Failed"
+INTERRUPTED = "Interrupted"           # the agents stopped in the middle of it: released again by a person, its rest is made
+MAS = "mas"                           # the line's orchestrator, as the gateway names this one
+
+
+class NotInCharge(RuntimeError):
+    """The line's other orchestrator is in charge: no order is taken here."""
 
 
 def executor_kind(kind: str, server: str | None = None, reject_every: int = 0):
@@ -94,14 +104,15 @@ class Manager:
                  supervisor: Supervisor | None = None, stocks: dict[str, dict[str, Stock]] | None = None,
                  table: str | None = None, shuttles: int = 3, driver=None, at: dict[str, str] | None = None,
                  threaded: bool = False, hands_off: float = 0.0, layout: dict | None = None,
-                 reject_every: int = 0):
+                 reject_every: int = 0, journal=None):
         """``stocks``: what each module's skills use up or fill, by its AAS's idShort (``--stock``). ``table``: the
         planar table's route layout (planar-controller's): one transport agent carries the units on its shuttles
         (``driver``: the PMC, connected; else planar's simulated table with ``shuttles``), the modules at the
         stations their points are nearest (``at``: by agent, given), and the units plan (``PlannedProduct``); a shuttle back
         in service takes no leg for ``hands_off`` seconds. ``table`` ``auto``: the layout made from the AASs (``layout``:
         one made already, which the shuttles were brought to). ``reject_every``: with the simulated executor, every
-        nth unit does not pass its inspection."""
+        nth unit does not pass its inspection. ``journal``: the journal's store (``JournalStore``), asked how much of an
+        order that was interrupted is made."""
         self.server, self.runtime, self.supervisor = AasServer(server), runtime, supervisor
         self.table, self.shuttle_count, self.driver, self.at, self.threaded = table, shuttles, driver, dict(at or {}), threaded
         self.hands_off = hands_off
@@ -114,6 +125,8 @@ class Manager:
         self.table_id = ""                                # the table's AAS ID, which it speaks as
         self.table_env: dict | None = None                # the table's AAS: how its shuttles move, its travel formula
         self.stocks = stocks or {}
+        self.journal, self._journal_open = journal, False
+        self.other: str | None = None                     # the orchestrator in charge, if it is not this one
         self.executor_for = executor_kind(executor, server, reject_every)
         self.simulated = executor == "simulated"          # then a reconfiguration is simulated too
         self.every, self.reconfigure, self.mqtt, self.http = every, reconfigure, mqtt, http
@@ -128,6 +141,8 @@ class Manager:
         self.batches: list[BatchAgent] = []
         self._counted = 0                                 # units ordered while the manager runs
         self.taken_orders: dict[str, BatchAgent | None] = {}   # Order AASs placed, by their id
+        self._settled: set[str] = set()                   # Order AASs that no batch is made for, and none will be
+        self._said: dict[str, str] = {}                   # by order: what was said last of it
         self.points: dict[str, tuple[float, float, float] | None] = {}   # by agent: its point, as its AAS places it
         self.taker: OrderAgent | None = None
         self._task: asyncio.Task | None = None
@@ -173,6 +188,8 @@ class Manager:
                 return web.json_response({"error": str(e).strip("'\"")}, status=404 if "holds no" in str(e) else 400)
             except (ValueError, TypeError) as e:
                 return web.json_response({"error": str(e)}, status=400)
+            except NotInCharge as e:
+                return web.json_response({"error": str(e)}, status=409)
             except OSError as e:                        # the AAS server away
                 return web.json_response({"error": f"{type(e).__name__}: {e}"}, status=503)
             return web.json_response({"agents": agents}, status=201)
@@ -213,6 +230,9 @@ class Manager:
             self._events.disconnect()
         if self._web is not None:
             await self._web.cleanup()
+        if self._journal_open:
+            await self.journal.close()
+            self._journal_open = False
         for name, child in list(self.supervisor.children.items()):
             if child.agent is not None and getattr(child.agent, "last", False):
                 continue                                  # the recorder: the runtime stops it, after the flush
@@ -320,8 +340,18 @@ class Manager:
         if self.transport is not None:
             self._place_on_table()
         if self.taker is not None:                        # (the agents up: started, not at the first read)
-            for shell in released:
-                changed += await self._take_order(shell)
+            other = await self._other_in_charge()
+            if other != self.other:
+                self.other = other
+                changed.append(f"orders are left to the orchestrator {other}" if other else "orders are taken again")
+            for shell in released if other is None else []:
+                if shell["id"] not in self.taken_orders:  # (claimed before it is read: two reads at once place it once)
+                    self.taken_orders[shell["id"]] = None
+                    try:
+                        changed += await self._take_order(shell)
+                    finally:
+                        if self.taken_orders[shell["id"]] is None and shell["id"] not in self._settled:
+                            del self.taken_orders[shell["id"]]
         for line in changed:
             print(f"agent manager: {line}", flush=True)
         return changed
@@ -488,11 +518,21 @@ class Manager:
         """The resource agents that carry units (they offer Transporting): the line's WIP limit."""
         return sum(any("/Transporting/" in k for k in a.keys) for a in self.agents.values())
 
-    async def place(self, product: str, quantity: int = 1, report_to: tuple[str, str] | None = None) -> list[str]:
+    async def _other_in_charge(self) -> str | None:
+        """The orchestrator the gateway put in charge of the line (``line/state``), if it is not the agents."""
+        found = (await kept_line(self)).get("orchestrator")
+        return found if found and found != MAS else None
+
+    async def place(self, product: str, quantity: int = 1, report_to: tuple[str, str] | None = None,
+                    batch_id: str = "", made: int = 0) -> list[str]:
         """A batch of ``quantity`` units of ``product`` (its AAS's idShort or id), reporting to
-        ``report_to`` (whoever ordered, the order's conversation): the names its product agents get."""
+        ``report_to`` (whoever ordered, the order's conversation): the names its product agents get. ``batch_id``: the
+        order's AAS, which its units' AASs refer to; ``made``: its units admitted before, from which the numbers go on.
+        ``NotInCharge`` while the line is the other orchestrator's."""
         if quantity < 1:
             raise ValueError("an order is of at least one product")
+        if (other := await self._other_in_charge()) is not None:
+            raise NotInCharge(f"the line's orchestrator is {other}: an order is placed there")
         shells = await asyncio.to_thread(self.server.shells)
         shell = next((s for s in shells if product in (s["idShort"], s["id"])
                       and is_product(s)), None)
@@ -503,55 +543,101 @@ class Manager:
         if process is not None and (missing := left_out(process, env)):
             print(f"agent manager: {shell['idShort']} is made by {process['assetAdministrationShells'][0]['idShort']}, "
                   f"which leaves out {', '.join(missing)}: its units end without", flush=True)
-        first = self._counted + 1
-        self._counted += quantity
+        first = max(self._counted, made) + 1
+        self._counted = first - 1 + quantity
         names = [self.address(f"{shell['idShort']}-{n}") for n in range(first, first + quantity)]
         name = self.address(f"batch-{shell['idShort']}-{first}")
         batch = await self.supervisor.supervise(Child(name, lambda previous: BatchAgent(
             name, env, quantity, self.supervisor, names, wip=self.carriers(quantity), report_to=report_to,
             product_options={"process": process} if process is not None else None,
             make_unit=self._planned(env, process, report_to) if self.table else None,
-            runtime=self.runtime), restart=TEMPORARY))
+            batch_id=batch_id, made=made, runtime=self.runtime), restart=TEMPORARY))
         self.batches.append(batch)
         asyncio.get_running_loop().create_task(self._follow(batch))
         return names
 
     async def _take_order(self, shell: dict) -> list[str]:
         """An Order AAS released (``Status`` ``Released``): its product placed, ``InProduction`` written; when its
-        batch is done, ``Completed`` (every unit) or ``Failed``. One that cannot be placed: ``Failed``."""
+        batch is done, ``Completed`` (every unit) or ``Failed``. One that cannot be placed: ``Failed``.
+
+        One ``InProduction`` that nobody here makes was under way when the agents stopped: ``Interrupted``. Vials may stand
+        on the shuttles, so it does not go on by itself: a person clears them and releases it again, and then what the
+        journal has no end of is made (a unit that was under way is made anew)."""
         from modreg.plancheck import at
         env = await asyncio.to_thread(self.server.environment, shell)
         information = submodel(env, "OrderInformation")
         if information is None or (at(information, "Schema") or {}).get("value") != ORDER_SCHEMA \
-                or (at(information, "Status") or {}).get("value") != RELEASED:
+                or (status := (at(information, "Status") or {}).get("value")) not in (RELEASED, IN_PRODUCTION):
             return []
-        self.taken_orders[shell["id"]] = None
+        order_id = shell["id"]
         product = (((at(information, "Product") or {}).get("value") or {}).get("keys") or [{}])[0].get("value", "")
         name = (at(information, "Name") or {}).get("value") or shell.get("idShort", "")
         try:
-            quantity = int((at(information, "Quantity") or {}).get("value") or 0)
-            await self.place(product, quantity)
+            ended, begun, good = await self._made(order_id)
+        except Exception as e:  # noqa: BLE001 (the store's own errors)
+            return self._once(order_id, f"order {name}: not taken yet, the journal does not say what of it is made: {type(e).__name__}")
+        ordered = (at(information, "Quantity") or {}).get("value") or 0
+        try:
+            quantity = int(ordered) - ended
+            if ended and quantity < 1:                        # all made, only its status was not written
+                self._settled.add(order_id)
+                await self._order_status(information, COMPLETED if good == ended else FAILED)
+                return [f"order {name}: all of it was made"]
+            if status == IN_PRODUCTION:
+                if not await self._order_status(information, INTERRUPTED):
+                    return []                                     # at the next read
+                how_much = (f"{ended} of {ordered} made, {begun - ended} under way: take the vials off the shuttles, then release it "
+                            "again" if self.journal is not None else "without a journal nobody knows how much is made")
+                return [f"order {name}: the agents stopped in the middle of it; {how_much}"]
+            await self.place(product, quantity, batch_id=order_id, made=begun)
+        except NotInCharge as e:                              # switched just now
+            return [f"order {name}: {e}"]
         except (KeyError, ValueError) as e:
+            self._settled.add(order_id)
             await self._order_status(information, FAILED)
             return [f"order {name}: not placed: {e}"]
         except OSError as e:
             if getattr(e, "code", 500) < 500:                 # the server's answer: what it refers to is not there
+                self._settled.add(order_id)
                 await self._order_status(information, FAILED)
                 return [f"order {name}: not placed: {e}"]
-            del self.taken_orders[shell["id"]]                # the server away for a moment: at the next read
+            # (the server away for a moment: at the next read)
             raise
         batch = self.batches[-1]
-        self.taken_orders[shell["id"]] = batch
+        self.taken_orders[order_id] = batch
         written = await self._order_status(information, IN_PRODUCTION)
-        asyncio.get_running_loop().create_task(self._order_done(information, batch, written))
-        return [f"order {name}: {quantity} of {product} placed ({batch.address})"]
+        asyncio.get_running_loop().create_task(self._order_done(information, batch, written, good == ended))
+        return [f"order {name}: {quantity} of {product} placed ({batch.address})"
+                + (f", {ended} were made before" if ended else "")]
 
-    async def _order_done(self, information: dict, batch: BatchAgent, written: bool = True) -> None:
+    async def _made(self, order_id: str) -> tuple[int, int, int]:
+        """Of an order's units, from their AASs in the journal: how many ended, how many were begun, how many ended well."""
+        if self.journal is None:
+            return 0, 0, 0
+        if not self._journal_open:
+            try:
+                await self.journal.open()
+            except Exception:
+                await self.journal.close()
+                raise
+            self._journal_open = True
+        found = [u["status"] for u in await self.journal.instances(batch=order_id)]
+        return sum(s != IN_PROCESS for s in found), len(found), sum(s == OK for s in found)
+
+    def _once(self, key: str, line: str) -> list[str]:
+        """What stays true from one read to the next is said once."""
+        if self._said.get(key) == line:
+            return []
+        self._said[key] = line
+        return [line]
+
+    async def _order_done(self, information: dict, batch: BatchAgent, written: bool = True, before: bool = True) -> None:
+        """``before``: whether the units made before an interruption were all good."""
         while not written and not batch.done.is_set():           # still Released on the server: written once it answers
             await asyncio.sleep(self.every)
             written = await self._order_status(information, IN_PRODUCTION)
         await batch.done.wait()
-        complete = all(getattr(u, "complete", False) for u in batch.units) and len(batch.units) == batch.quantity
+        complete = before and all(getattr(u, "complete", False) for u in batch.units) and len(batch.units) == batch.quantity
         while not await self._order_status(information, COMPLETED if complete else FAILED):
             await asyncio.sleep(self.every)
 

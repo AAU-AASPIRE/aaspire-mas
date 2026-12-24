@@ -35,9 +35,10 @@ class BatchAgent(Agent):
                  wip: int | Callable[[], int] = 1, report_to: tuple[str, str] | None = None,
                  product_options: dict | None = None,
                  make_unit: Callable[[int, str, Agent | None], Agent] | None = None, batch_id: str = "",
-                 runtime=None):
+                 made: int = 0, runtime=None):
         super().__init__(address, runtime)
         self.batch_id = batch_id                                 # the batch's AAS ID (its units' AAS refer to it)
+        self.made = made                                         # units admitted before: an order taken up again counts on
         self.product, self.quantity, self.supervisor, self.names = product, quantity, supervisor, names
         self._wip, self.report_to, self.product_options = wip, report_to, product_options or {}
         self.make_unit = make_unit
@@ -86,7 +87,7 @@ class Admit(OneShot):
     async def run(self) -> None:
         batch: BatchAgent = self.agent
         running: set[asyncio.Task] = set()
-        for n, name in enumerate(batch.names, 1):
+        for n, name in enumerate(batch.names, batch.made + 1):
             while len(running) >= batch.wip:                         # a shuttle frees: the next unit
                 if running:                                          # (the limit read again every second)
                     finished, running = await asyncio.wait(running, timeout=1.0, return_when=asyncio.FIRST_COMPLETED)

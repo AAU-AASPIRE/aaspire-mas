@@ -19,7 +19,8 @@ The start-up sequence of a process (docs: aaspire-internal docs/mas-startup.md):
    ``--every`` seconds), a **resource agent** per module (each through its start-up procedure to ready:
    its AAS, its executor, its capability keys, then its servers), then the **order agent**.
 5. Ready: what runs, from the agents' interfaces. Orders come as messages to ``orders``, over HTTP
-   (``--http``), or from ``--order``; each is a **batch agent** that admits **product agents**.
+   (``--http``), from ``--order``, or as released Order AASs; each is a **batch agent** that admits **product agents**.
+   An order that was in production when the agents stopped is marked ``Interrupted``: released again, its rest is made.
 
 **On the planar table** (``--table``; mas-review.md 8, step 1): one transport agent for the table (the PMC with
 ``--driver pmc``, else planar's simulated table) carries the units on its shuttles, which get no resource agent of
@@ -163,7 +164,7 @@ async def _main(args, driver) -> int:
                           table=args.table, shuttles=args.shuttles, driver=driver,
                           at=dict(a.split("=", 1) for a in args.at), threaded=driver is not None,
                           hands_off=args.hands_off if driver is not None else 0.0, layout=args.layout,
-                          reject_every=args.reject_every)
+                          reject_every=args.reject_every, journal=MongoJournal(args.mongo) if args.mongo else None)
         await manager.start()                                         # 4. resource agents, the order agent
         streaming = None
         if args.table_mqtt and manager.transport is not None:         # the table for the web UI's live view
