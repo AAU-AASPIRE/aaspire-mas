@@ -206,6 +206,8 @@ def test_shuttles_standing_where_the_new_layout_has_no_place_move_to_one_before_
     laid = [e for e in ticks(port, 25) if e[2] in ("laid out", "layout refused")]
     assert [e[2] for e in laid] == ["laid out"] and port.graph.spec == new and port.new is None
     assert all(port.graph.place_at(r.x, r.y) for r in driver.read().values()) and driver.collisions == []
+    # and its waiting places are the ones to wait on (the old layout's were kept until 25 Dec 2026, and refused for good)
+    assert {tuple(round(v * 1000) for v in at) for at in port.buffers.values()} == {tuple(b) for b in new["buffers"]}
 
 
 def test_an_empty_shuttle_with_no_place_at_the_infeed_waits_elsewhere_not_on_the_outfeed():

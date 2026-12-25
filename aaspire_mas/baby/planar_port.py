@@ -367,7 +367,8 @@ class CoordinatedTablePort:
         where = lambda g, s: (g.places[g.stations[s].dock].x, g.places[g.stations[s].dock].y)       # noqa: E731
         moved = {s for s in {*old.stations, *new.stations} if s not in old.stations or s not in new.stations
                  or math.dist(where(old, s), where(new, s)) > 0.001}
-        self.graph, self.buffers = new, self._waiting_places()
+        self.graph = new
+        self.buffers = self._waiting_places()                 # (the new layout's)
         self.factors = {k: f for k, f in self.factors.items() if not moved & set(k)}
         self._route_legs = self._times = None
         self._held_since.clear()
