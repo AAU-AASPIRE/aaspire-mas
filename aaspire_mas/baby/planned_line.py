@@ -225,7 +225,7 @@ class Planned:
 
 async def start_planned(table: str = "lab", shuttles: int = 3, driver=None, rule: str = "state",
                         policy: str = "earliest-finish", settings: Settings | None = None,
-                        threaded: bool = False, motion: str = "coordinated", motion_options: dict | None = None,
+                        threaded: bool = False, motion_options: dict | None = None,
                         period: float = 0.05, ends: bool = True, changeover: float = CHANGEOVER_S,
                         learn: bool = True, learned: str | None = None, modules: dict | None = None) -> Planned:
     """The line on the table: resource agents at the stations, the transport agent on the table (``driver``:
@@ -240,17 +240,14 @@ async def start_planned(table: str = "lab", shuttles: int = 3, driver=None, rule
     ``learned`` (a file of the moves of a run on the same layout) and saving them there; False: the table's
     fixed slack (before 8 Dec).
     ``modules``: the stations' agents with a module (``HeldModule``, by agent: ``ModuleResource``)."""
-    from .planar_port import CoordinatedTablePort, PlannedTablePort
+    from .planar_port import CoordinatedTablePort
     spec = routes(table)
     at = poses(spec)
     if driver is None:
         from planar.sim_driver import SimDriver
         from planar.autolayout import standing
         driver = SimDriver(layout(table), {k + 1: (p[0] / 1000, p[1] / 1000, 0.0) for k, p in enumerate(standing(spec)[:shuttles])})
-    # coordinated: the controller's own planner finds the paths, the port only sequences (the default);
-    # timed: the table plans every path in space and time (planar.planned; gets stuck: see the design log)
-    port = (CoordinatedTablePort(layout(table), spec, driver, **(motion_options or {})) if motion == "coordinated"
-            else PlannedTablePort(layout(table), spec, driver))
+    port = CoordinatedTablePort(layout(table), spec, driver, **(motion_options or {}))
     agents = {a: s for a, s in (AGENTS | (ENDS if ends else {})).items() if s in at}
     skills = LAB_SKILLS | LAB_ENDS
     line = await start(resources={a: skills[a] for a in agents}, stations={a: at[s] for a, s in agents.items()},
@@ -371,10 +368,9 @@ def print_fault(report: dict) -> None:
 
 
 async def batch_run(table: str, units: int, shuttles: int, rule: str, policy: str, driver=None,
-                    paths: str = "auto", period: float = 0.05, fault: Fault | None = None) -> dict:
+                    period: float = 0.05, fault: Fault | None = None) -> dict:
     async with Runtime(tracer=MemoryTracer()) as runtime:
-        planned = await start_planned(table, shuttles, driver, rule, policy, motion_options={"paths": paths},
-                                      period=period)
+        planned = await start_planned(table, shuttles, driver, rule, policy, period=period)
         t0 = runtime.clock.now()
         batch = await order(planned.line, units, wip=shuttles, steps=planned.steps, settings=planned.settings)
         seen: dict = {}
@@ -480,7 +476,7 @@ STALL_S = 120.0        # a live run with no step done and no shuttle docked for 
 
 
 async def live_run(table: str, units: int, shuttles: int, rule: str, policy: str, driver, out: Path,
-                   limit_s: float = 900.0, paths: str = "auto", period: float = 0.05, shown: dict | None = None,
+                   limit_s: float = 900.0, period: float = 0.05, shown: dict | None = None,
                    fault: Fault | None = None) -> dict:
     """The line on the agents' real clock, recorded as it goes. ``shown``: what the live window draws (the
     port, the shuttles' numbers, their tracks, the re-plans, the latest readings), kept up to date here and
@@ -488,8 +484,7 @@ async def live_run(table: str, units: int, shuttles: int, rule: str, policy: str
     shown = {} if shown is None else shown
     async with Runtime(tracer=MemoryTracer()) as runtime:
         clock = runtime.clock
-        planned = await start_planned(table, shuttles, driver, rule, policy, threaded=True,
-                                      motion_options={"paths": paths}, period=period)
+        planned = await start_planned(table, shuttles, driver, rule, policy, threaded=True, period=period)
         port = planned.port
         xids = {x: k + 1 for k, x in enumerate(port.shuttles)}
         port.table.log = NegotiationLog(runtime.tracer, port, xids)
@@ -564,7 +559,7 @@ def live(args, driver) -> dict:
     def agents():
         try:
             ended["found"] = asyncio.run(live_run(args.table, args.units, args.shuttles, args.priority, args.policy,
-                                                  driver, args.out, paths=args.paths, period=args.period,
+                                                  driver, args.out, period=args.period,
                                                   shown=shown, fault=args.fault))
         except BaseException as e:  # noqa: BLE001 (raised again on the main thread)
             ended["error"] = e
@@ -600,10 +595,6 @@ def main(argv=None) -> int:
     p.add_argument("--shuttles", type=int, default=3)
     p.add_argument("--priority", choices=("state", "slack", "fifo"), default="state")
     p.add_argument("--policy", default="earliest-finish")
-    p.add_argument("--paths", choices=("auto", "coordinator", "windowed"), default="auto",
-                   help="who finds the shuttles' paths: planar's windowed space-time search, or the controller's "
-                        "coordinator (LaCAM with PIBT); auto: the windowed one where the route layout is free "
-                        "(lab, sim, sim-full), else the coordinator")
     p.add_argument("--driver", choices=("sim", "pmc"), default="sim",
                    help="sim: planar's simulated driver, in simulated time; pmc: Planar Motor's PMC, real time")
     p.add_argument("--pmc-ip", default="127.0.0.1")
@@ -668,12 +659,12 @@ def main(argv=None) -> int:
                 found = live(args, driver)
             else:
                 found = run(batch_run(args.table, args.units, args.shuttles, args.priority, args.policy, driver,
-                                      paths=args.paths, period=args.period, fault=args.fault))
+                                      period=args.period, fault=args.fault))
         finally:
             driver.close()                          # every pmclib program must (planar-controller's pmc-sim.ps1)
     else:
         args.table = "lab" if args.table == "auto" else args.table
-        found = run(batch_run(args.table, args.units, args.shuttles, args.priority, args.policy, paths=args.paths,
+        found = run(batch_run(args.table, args.units, args.shuttles, args.priority, args.policy,
                               period=args.period, fault=args.fault), SimClock())
     for u in found["units"]:
         print(f"{u['unit']:8} {u['stopper']:9} open {u['open']:6.1f} s  waiting filled open {u['waiting filled open']:5.1f} s"

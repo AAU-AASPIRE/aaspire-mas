@@ -17,7 +17,7 @@ def test_no_motion_is_sent_to_a_shuttle_during_its_step_at_a_station(monkeypatch
         keep["port"] = p.port
         return p
     monkeypatch.setattr(pl, "start_planned", kept)
-    monkeypatch.setenv("BENCH_MOTION", json.dumps({"paths": "windowed", "stable_s": 0.5}))
+    monkeypatch.setenv("BENCH_MOTION", json.dumps({"stable_s": 0.5}))
     r = run(pb.scenario("sim-full", 6, 3, 1.0, 0), SimClock())
     assert r["complete"] == 6 and not r["collisions"]
     port = keep["port"]

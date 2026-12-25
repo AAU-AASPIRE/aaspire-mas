@@ -19,12 +19,11 @@ def places(planned) -> dict:
     return {x: (round(r.x, 4), round(r.y, 4)) for x, r in planned.port.driver.read().items()}
 
 
-@pytest.mark.parametrize("paths", ["windowed", "coordinator"])
-def test_an_abort_stops_the_shuttles_until_the_reset(paths):
+def test_an_abort_stops_the_shuttles_until_the_reset():
     async def main():
         async with Runtime(tracer=MemoryTracer()) as runtime:
             clock = runtime.clock
-            planned = await planned_line.start_planned("lab", 3, motion_options={"paths": paths})
+            planned = await planned_line.start_planned("lab", 3)
             batch = await order(planned.line, 4, wip=3, steps=planned.steps, settings=planned.settings)
             gateway = Gateway(runtime.transport)
             while not planned.port.moving or not planned.transport.legs:

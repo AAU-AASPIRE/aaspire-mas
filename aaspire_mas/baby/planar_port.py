@@ -1,4 +1,4 @@
-"""The transport agent's table in this process: planar-controller's planned mode (``planar.planned``) on its
+"""The transport agent's table in this process: planar-controller's windowed planner (``planar.windowed``) on its
 simulated driver or on Planar Motor's PMC (``planar.pmc_driver``). An optional link to planar-controller:
 imported only when a line runs with the table in the loop (the side-by-side workspace has it installed);
 the controller's OPC UA interface is the way for a deployed line.
@@ -33,7 +33,9 @@ def _find_planar() -> None:
 
 _find_planar()
 try:
-    from planar.planned import Order, PlannedTable, Planner, Request, RouteGraph, Visit
+    from planar.planned import Planner, Request, Reservations, RouteGraph, Timing, Visit
+    from planar.coordinator import Pose
+    from planar.windowed import WindowedTable
 except ImportError as e:                                       # pragma: no cover (planar-controller not there)
     raise ImportError("the planar table in this process needs planar-controller (its planar package): in "
                       "deps/planar-controller, beside aaspire-mas, or where PLANAR_CONTROLLER says") from e
@@ -46,171 +48,32 @@ LAY_OUT_S = 20.0                      # stopped for a new route layout this long
 OUT_AFTER_S = 3.0                     # a shuttle in a fault (not an obstacle stop) this long: out of service
 
 
-class PlannedTablePort:
-    """``TablePort`` on planar's PlannedTable. ``driver``: planar's ``SimDriver`` (advanced by ``tick``) or a
-    connected ``PmcDriver`` (real time). ``end``: where a shuttle carrying no unit waits (the Infeed)."""
-
-    def __init__(self, layout, route_spec, driver, end: str = "Infeed"):
-        self.graph = RouteGraph(layout, route_spec)
-        self.driver = driver
-        self.table = PlannedTable(self.graph, driver)
-        self.simulated = hasattr(driver, "advance")
-        self.shuttles = sorted(driver.read())
-        self.end = end
-        self.t0 = 0.0
-        self.seen = 0
-        self.visits: dict[tuple[int, str], Visit] = {}    # (shuttle, key): its visit, the same one while planned
-
-    def start(self, now: float) -> None:
-        self.t0 = now
-        for xid in self.shuttles:
-            self.table.orders[xid] = Order(xid, IDLE, [], self.end)
-        self.table.replan(0.0)
-
-    def _visits(self, shuttle: int, legs: list[tuple]) -> list[Visit]:
-        found = []
-        for key, station, earliest, duration, hold in legs:
-            visit = self.visits.get((shuttle, key))
-            if visit is None or visit.station != station:
-                visit = self.visits[(shuttle, key)] = Visit(station, duration, hold=hold)
-            visit.duration, visit.hold = duration, hold
-            visit.earliest = max(0.0, earliest - self.t0) if earliest else 0.0
-            found.append(visit)
-        return found
-
-    def _schedule(self, shuttle: int) -> list[tuple]:
-        return [(station, a + self.t0, b + self.t0, c + self.t0) for station, a, b, c in self.table.schedule(shuttle)]
-
-    def submit(self, shuttle: int, priority: tuple, legs: list[tuple], end: str | None, now: float) -> list[tuple]:
-        self._waits(shuttle, legs, now)
-        self.table.submit(shuttle, tuple(priority), self._visits(shuttle, [g for g in legs if g[1] != WAIT]), end,
-                          now - self.t0)
-        return self._schedule(shuttle)
-
-    def reroute(self, shuttle: int, legs: list[tuple], end: str | None, now: float) -> list[tuple]:
-        self._waits(shuttle, legs, now)
-        self.table.reroute(shuttle, self._visits(shuttle, [g for g in legs if g[1] != WAIT]), now - self.t0, end=end)
-        return self._schedule(shuttle)
-
-    def _waits(self, shuttle: int, legs: list[tuple], now: float) -> None:
-        """A waiting leg: no visit of the planner's (the shuttle stays where it is routed to): there at once."""
-        if any(g[1] == WAIT for g in legs):
-            self._pending = getattr(self, "_pending", []) + [(now, shuttle, "arrived", WAIT)]
-
-    def go(self, shuttle: int, now: float) -> None:
-        self.table.go(shuttle, now - self.t0)
-
-    def tick(self, now: float) -> list[tuple]:
-        t = now - self.t0
-        if self.simulated:
-            self.driver.advance(t)
-        self.table.tick(t)
-        events = self.table.events[self.seen:]
-        self.seen = len(self.table.events)
-        pending, self._pending = getattr(self, "_pending", []), []
-        return pending + [((when if when is not None else t) + self.t0, xid, what, detail)
-                          for when, xid, what, detail in events]
-
-    def idle(self, shuttle: int) -> bool:
-        """At the end of its route (in the Infeed's queue), with nothing left to do."""
-        order = self.table.orders.get(shuttle)
-        track = self.table.executor.tracks.get(shuttle)
-        if track is None:
-            return not (order and order.visits)
-        steps = track.timeline.steps
-        done = {s.visit for s in steps[:track.k] if s.kind == "dwell"}
-        left = [v for v in (order.visits if order else []) if v not in done]
-        return not left and track.k >= len(steps) - 1 and not track.running
-
-    def queue_rank(self, shuttle: int) -> int:
-        """0 at the end station's dock, k in its queue's k-th place, more elsewhere."""
-        r = self.driver.read().get(shuttle)
-        place = self.graph.place_at(r.x, r.y) if r is not None else None
-        st = self.graph.stations.get(self.end)
-        if place is None or st is None:
-            return 99
-        if place == st.dock:
-            return 0
-        return st.queue.index(place) + 1 if place in st.queue else 99
-
-    def pose(self, shuttle: int) -> tuple[float, float, float] | None:
-        """Where it stands: x, y (mm) and rz (degrees), as a station's pose is given."""
-        r = self.driver.read().get(shuttle)
-        return None if r is None else (r.x * 1000.0, r.y * 1000.0, math.degrees(r.rz))
-
-    def travel(self) -> list[dict]:
-        """The table's travel times between every two stations, for the units' quotes: each way routed
-        alone (along the lanes, with its turns), from one dock to the other."""
-        g, planner = self.graph, Planner(self.graph, **_timing(self))
-        found = []
-        for a, sa in g.stations.items():
-            pa = g.places[sa.dock]
-            for b, sb in g.stations.items():
-                if a == b or g.travel(sa.dock, sb.dock, station=b) == math.inf:
-                    continue                                   # no way there (the Infeed: only from the Outfeed)
-                route = planner.route(Request(0, 0, sa.dock, sa.rz or 0.0, [Visit(b, 0.0, hold=False)]), _Empty())
-                if route is None:
-                    continue
-                pb = g.places[sb.dock]
-                arrive = next(s.t0 for s in route.steps if s.kind == "dwell")
-                mm = sum(1000 * math.dist((g.places[s.frm].x, g.places[s.frm].y), (g.places[s.to].x, g.places[s.to].y))
-                         for s in route.steps if s.kind == "move")
-                found.append({"from": [pa.x * 1000, pa.y * 1000, sa.rz or 0.0], "to": [pb.x * 1000, pb.y * 1000, sb.rz or 0.0],
-                              "seconds": round(arrive, 3), "mm": round(mm, 1), "fromStation": a, "toStation": b})
-        return found
-
-
-def _timing(port) -> dict:
-    """The port's timing for the route graph's planner, where it has one (else the planner's own)."""
-    timing = getattr(port, "timing", None)
-    return {"timing": timing} if timing is not None else {}
-
-
-def _Empty():
-    from planar.planned import Reservations
-    return Reservations()
-
-
 class CoordinatedTablePort:
     """``TablePort`` that only sequences the shuttles: the agents decide who goes where and in which order
-    (their bookings); the paths, collision-free, and the turns come from a planner of planar-controller's
-    (``paths``): its windowed space-time search (``planar.windowed``), the default where the route layout
-    is free (planar-controller's layouts all are), or its reactive coordinator (``planar.coordinator``:
-    LaCAM with PIBT), the default on a layout of lanes only.
+    (their bookings); the paths, collision-free, and the turns come from planar-controller's windowed space-time
+    search (``planar.windowed``), on a free route layout (every slot a place; planar-controller's all are).
 
     Each shuttle, carrying a unit, goes through the stations of its legs in order:
 
     * to its next station's **dock** when the dock is free and it is the next there: of the shuttles whose
       next station that is, the one with the earliest booked start (then the higher priority);
     * else into that station's **queue**, the free place nearest the dock (closer than where it is);
-    * else it waits where it is (the coordinator moves a waiting shuttle aside when another must pass, and
-      back after);
+    * else it waits where it is;
     * docked, it is held (pinned) for the station's step: until the product agent's go (``hold``), or for
       the leg's time (the Infeed's loading, the Outfeed's unloading);
     * its legs done, home: into the end station's queue (the Infeed's), the free place nearest its dock,
       moving up as places ahead free, never past another.
 
-    With ``visits`` (the windowed planner only) a station visit is one goal: the dock by way of the
-    queue, the same rules applied by the planner at each re-plan (``WindowedTable.visit``), so a shuttle
-    moving up a queue is routed on as soon as the place ahead frees instead of stopping at each place.
-
     The times it gives back are estimates from the route graph (``travel``), with slack: nothing is held
     to them. The slack is ``slack`` times the route graph's time and ``slack_s`` more: live (7 Dec) a move with
     nothing in its way took 1.16 to 1.31 times the route graph's time, so no seconds are added (1.0 s before:
     the units' bookings 1.0 to 1.4 s too late). A wait for a dock is no travel: the station's busy window,
-    widened by its changeover, holds it. Events, as ``PlannedTable``'s: (time, shuttle, what, station).
+    widened by its changeover, holds it. Events: (time, shuttle, what, station).
     """
 
     def __init__(self, layout, route_spec, driver, end: str = "Infeed", slack: float = 1.3, slack_s: float = 0.0,
-                 speed: float = 0.5, accel: float = 2.0, paths: str = "auto", window_s: float = 5.0,
-                 replan_s: float = 1.0, stable_s: float = 0.5, simple: bool = False, joint: bool = False,
-                 joint_nodes: int = 60, visits: bool = False, keep_clear: bool = False, keep_s: float = 0.0,
-                 lookahead: bool = False, home_rz: float | None = None, trips: int = 0, turn_out: bool = False,
-                 turn_speed: float = 3.0, turn_accel: float = 10.0, travel_time: str | None = None,
-                 parameters: dict[str, float] | None = None):
-        import threading
-        from planar.coordinator import Coordinator, Pose
-        self._Pose = Pose
+                 speed: float = 0.5, accel: float = 2.0, stable_s: float = 0.5, turn_speed: float = 3.0, turn_accel: float = 10.0,
+                 travel_time: str | None = None, parameters: dict[str, float] | None = None):
         self.graph = RouteGraph(layout, route_spec)
         self.driver = driver = _OneRead(driver)          # (the planner's and its executor's reads too)
         self.simulated = hasattr(driver, "advance")
@@ -219,41 +82,13 @@ class CoordinatedTablePort:
         # How the shuttles move (the table's AAS: Speed, Acceleration, TurnSpeed, TurnAcceleration), for the route
         # graph's times and the planner's; a leg's time quoted by ``travel_time`` (the AAS's TravelTime, a formula
         # over Route and ``parameters``), else the route graph's time times its slack and ``slack_s`` more.
-        from planar.planned import Timing
         self.timing = Timing(speed=speed, accel=accel, turn_speed=turn_speed, turn_accel=turn_accel)
         self.travel_time, self.parameters = travel_time, dict(parameters or {})
         self.factors: dict[tuple[str, str], float] = {}   # (from, to) station: learned, used for ``slack`` there
         self._route_legs: list[dict] | None = None
         self._now = 0.0
-        if paths == "auto":                        # the windowed planner where the layout is free (it needs it)
-            paths = "windowed" if getattr(self.graph, "free", False) else "coordinator"
-        if paths == "windowed":                    # space-time search with a short horizon (planar.windowed)
-            from planar.windowed import WindowedTable
-            self.coord = WindowedTable(self.graph, driver, timing=self.timing,
-                                       window_s=window_s, replan_s=replan_s, stable_s=stable_s, simple=simple,
-                                       joint=joint, joint_nodes=joint_nodes, keep_clear=keep_clear,
-                                       keep_s=keep_s)
-            self.coord.priority = lambda x: (self._due(x), self.priority[x], x)    # the port's own order
-        elif paths == "coordinator":
-            self.coord = Coordinator(driver, threading.RLock(), clock=lambda: self._now, plan_timeout=0.3,
-                                     speed=speed, accel=accel)   # (the controller's defaults: 0.5 m/s, 2 m/s^2)
-        else:
-            raise ValueError(f"paths: auto, coordinator or windowed, not {paths}")
-        self.paths = paths
-        self.visits = visits and paths == "windowed"
-        # lookahead: sent to a place that does not say how to be turned there (the Infeed, the Outfeed, a
-        # buffer, home), turned as its next station wants (the planner turns it on the way, where it costs
-        # least); home_rz: so turned at home (deg: as the first station of a trip wants, say)
-        self.lookahead = lookahead and paths == "windowed"
-        # trips: each shuttle routed with its next ``trips`` stations in mind (the stations booked after the
-        # place it is sent to): where that place does not say how to be turned, it gets there turned as the
-        # way on is quickest (the turn made where it is on the way, as in the hand-made run)
-        self.trips = trips if paths == "windowed" else 0
-        # turn_out: off a station's dock, to a station that wants it turned another way, first back out to
-        # the turn spot in front of the dock (the flyway's centre) and turned there, then on (the user's way)
-        self.turn_out = turn_out and paths == "windowed"
-        self.home_rz = home_rz
-        self.visiting: dict[int, str] = {}     # shuttle: the station it is on its way to (``visits``)
+        self.coord = WindowedTable(self.graph, driver, timing=self.timing, stable_s=stable_s)
+        self.coord.priority = lambda x: (self._due(x), self.priority[x], x)    # the port's own order
         self.shuttles = sorted(driver.read())
         self.t0 = 0.0
         self.events: list[tuple] = []
@@ -313,8 +148,6 @@ class CoordinatedTablePort:
         any more, every shuttle stops at the end of its move, one standing where the new layout has no place moves to
         one, and all go on in the new layout (``laid out``). Not possible within ``LAY_OUT_S``: the table goes on as it
         was (``layout refused``). LineError if the layout is not one for this table."""
-        if self.paths != "windowed":
-            raise ValueError("another route layout while the table runs: with the windowed planner only")
         self.new = RouteGraph(self.graph.routing, spec)
 
     def _lay_out(self, t) -> bool:
@@ -392,15 +225,12 @@ class CoordinatedTablePort:
     def _stand(self, t: float) -> None:
         for x in list(self.moving):
             self._cancel(x)
-        if self.paths == "windowed":
-            self.coord.halt(t)
+        self.coord.halt(t)
 
     @property
     def still(self) -> bool:
         """No shuttle moves."""
-        if self.paths == "windowed":
-            return not self.moving and self.coord.still
-        return not self.moving and not any(r.state == "moving" for r in self.driver.read().values())
+        return not self.moving and self.coord.still
 
     def resume(self, now: float) -> str | None:
         """After an abort: shuttles are sent on again, from where they stand; None, or why not yet."""
@@ -443,9 +273,6 @@ class CoordinatedTablePort:
             return []
         self.legs[shuttle] = [list(leg) for leg in legs]
         self.waiting[shuttle] = False
-        going = self.visiting.get(shuttle)
-        if going is not None and (not self.legs[shuttle] or self.legs[shuttle][0][1] != going):
-            self._cancel(shuttle)                  # on its way to a station it is no longer to go to next
         if shuttle in self.docked:                 # held at a station: let go (abandoned, unless it was told go:
             # its unit done there, released at the Outfeed say)
             self._leave(shuttle, now - self.t0, abandoned=shuttle not in self.gone)
@@ -465,7 +292,7 @@ class CoordinatedTablePort:
         """The station a shuttle is sent to but waits to get into, with no route there for ``HELD_S`` (its
         dock taken, no place free in its queue), else None. (Not on its way to the Infeed: to be loaded.)"""
         since = self._held_since.get(shuttle)
-        if since is None or getattr(self, "_now", 0.0) - since < HELD_S or not self.legs[shuttle]:
+        if since is None or self._now - since < HELD_S or not self.legs[shuttle]:
             return None
         return self.legs[shuttle][0][1]
 
@@ -479,19 +306,27 @@ class CoordinatedTablePort:
             return {}
         here = min(g.places.values(), key=lambda p: math.hypot(p.x - r.x, p.y - r.y)).name
         planner, found = Planner(g, timing=self.timing), {}
-        for b, sb in g.stations.items():
-            if g.travel(here, sb.dock, station=b) == math.inf:
-                continue
-            route = planner.route(Request(0, 0, here, math.degrees(r.rz), [Visit(b, 0.0, hold=False)]), _Empty())
-            arrive = next((s.t0 for s in route.steps if s.kind == "dwell"), None) if route is not None else None
-            if arrive is not None:
-                found[b] = round(self.quoted(arrive, self.slack), 3)
+        for b in g.stations:
+            alone = self._alone(planner, here, math.degrees(r.rz), b)
+            if alone is not None:
+                found[b] = round(self.quoted(alone[0], self.slack), 3)
         return found
+
+    def _alone(self, planner, start: str, rz: float, station: str) -> tuple[float, float] | None:
+        """(s, m) from a place, turned ``rz`` (deg), into a station's dock with nothing in its way; None: no way."""
+        g = self.graph
+        if g.travel(start, g.stations[station].dock, station=station) == math.inf:
+            return None
+        route = planner.route(Request(0, 0, start, rz, [Visit(station, 0.0, hold=False)]), Reservations())
+        if route is None:
+            return None
+        way = lambda s: math.dist((g.places[s.frm].x, g.places[s.frm].y), (g.places[s.to].x, g.places[s.to].y))  # noqa: E731
+        return next(s.t0 for s in route.steps if s.kind == "dwell"), sum(way(s) for s in route.steps if s.kind == "move")
 
     def settling(self, shuttle) -> bool:
         """Nothing left to do, moving up the end station's queue (home)."""
         return (shuttle not in self.out and not self.legs[shuttle] and shuttle in self.moving
-                and self._going_to(shuttle) in self._chain(self.end))
+                and self.moving[shuttle] in self._chain(self.end))
 
     def swappable(self, shuttle) -> int | None:
         """Standing still in the end station's queue (not on its dock), to be loaded there next: empty, so
@@ -507,7 +342,7 @@ class CoordinatedTablePort:
         if place not in chain[1:]:
             return None
         p = self.graph.places[place]
-        track = getattr(getattr(self.coord, "executor", None), "tracks", {}).get(shuttle)
+        track = self.coord.executor.tracks.get(shuttle)
         if math.hypot(r.x - p.x, r.y - p.y) >= 0.002 or (track is not None and track.running):
             return None
         return chain.index(place)
@@ -520,13 +355,13 @@ class CoordinatedTablePort:
         for x, g in ((a, gb), (b, ga)):
             (self.gone.add if g else self.gone.discard)(x)
         for x in (a, b):
-            if x in self.visiting or x in self.moving:
+            if x in self.moving:
                 self._cancel(x)
 
     def queue_rank(self, shuttle) -> int:
         """Its place in the end station's chain (0: the dock); moving up it, the place it is going to."""
         chain = self._chain(self.end)
-        place = self._going_to(shuttle) if shuttle in self.moving else self.at.get(shuttle)
+        place = self.moving.get(shuttle) or self.at.get(shuttle)
         return chain.index(place) if place in chain else 99
 
     def quoted(self, route: float, factor: float) -> float:
@@ -548,9 +383,17 @@ class CoordinatedTablePort:
         return self.factors.get((a, b), self.slack) if a is not None else self.slack
 
     def route_seconds(self) -> dict[tuple[str, str], float]:
-        """The route graph's own times between the stations (no slack), routed once."""
+        """The route graph's own times between the stations (no slack): each way routed alone, once."""
         if self._route_legs is None:
-            self._route_legs = PlannedTablePort.travel(self)
+            g, planner, found = self.graph, Planner(self.graph, timing=self.timing), []
+            pose = lambda st: [g.places[st.dock].x * 1000, g.places[st.dock].y * 1000, st.rz or 0.0]     # noqa: E731
+            for a, sa in g.stations.items():
+                for b, sb in g.stations.items():
+                    alone = self._alone(planner, sa.dock, sa.rz or 0.0, b) if a != b else None
+                    if alone is not None:                 # (no way there: the Infeed, only from the Outfeed)
+                        found.append({"from": pose(sa), "to": pose(sb), "seconds": round(alone[0], 3),
+                                      "mm": round(1000 * alone[1], 1), "fromStation": a, "toStation": b})
+            self._route_legs = found
         return {(leg["fromStation"], leg["toStation"]): leg["seconds"] for leg in self._route_legs}
 
     def pose(self, shuttle: int) -> tuple[float, float, float] | None:
@@ -602,12 +445,11 @@ class CoordinatedTablePort:
     def _tick(self, t: float, seen: int) -> list[tuple]:
         self.coord.tick(t)
         self._from_coord()
-        way = getattr(self.coord, "way", None)
         for x in self.shuttles:
             station = self.legs[x][0][1] if self.legs[x] else None
             to_station = station not in (None, self.end, WAIT) and x not in self.docked and x not in self.out
             # sent there with no route (its dock taken), or not sent at all: no place free in its queue
-            unrouted = way is not None and x in self.moving and not list(way(x))
+            unrouted = x in self.moving and not self.coord.way(x)
             if unrouted:
                 self._no_way_since.setdefault(x, t)
             else:
@@ -648,12 +490,9 @@ class CoordinatedTablePort:
         """The planner's and its executor's troubles passed on as the port's events (into the record and the
         trace): a motion the PMC refused or stopped, a fault, a goal with no route (``unrouted``: not the
         port's ``blocked``, which is a station blocked)."""
-        found = getattr(self.coord, "events", None)
-        if not isinstance(found, list):
-            return
-        for e in found[self._coord_seen:]:
-            if len(e) == 4 and e[2] in ("refused", "fault", "stopped", "blocked"):
-                when, x, what, detail = e
+        found = self.coord.events
+        for when, x, what, detail in found[self._coord_seen:]:
+            if what in ("refused", "fault", "stopped", "blocked"):
                 self.events.append((when, x, "unrouted" if what == "blocked" else what, f"table: {detail}"))
         self._coord_seen = len(found)
 
@@ -676,8 +515,6 @@ class CoordinatedTablePort:
             if (r is not None and r.state == "off") or t - since > OUT_AFTER_S:
                 self.out.add(x)
                 self.serving.discard(x)
-                if x in self.visiting:
-                    self._cancel(x)
                 self.moving.pop(x, None)
                 self.docked.pop(x, None)
                 self.legs[x] = []
@@ -740,26 +577,12 @@ class CoordinatedTablePort:
         return [] if st is None else [st.dock, *st.queue]
 
     def _taken(self, place: str, but: int | None = None) -> bool:
-        return any(self._going_to(x) == place for x in self.moving if x != but) or \
+        return any(p == place for x, p in self.moving.items() if x != but) or \
             any(p == place for x, p in self.at.items() if x != but and x not in self.moving)
 
-    def _going_to(self, x):
-        """Where a moving shuttle is going: on a visit, where the planner has it go for now (by the port's
-        name: a buffer by its own)."""
-        if x not in self.visiting:
-            return self.moving[x]
-        target = self.coord.targets.get(x)
-        if target is None:
-            return self.moving[x]
-        p = self.graph.places[target]
-        return self._buffer_at(p.x, p.y) or target
-
     def _cancel(self, x):
-        if not hasattr(self.coord, "cancel"):          # the reactive coordinator: it ends the move and says so
-            self.coord.halt(x)                         # (``finished``, not ok: then it is moving no more)
-            return
+        """It goes there no more: it stands where its move in flight ends."""
         self.coord.cancel(x)
-        self.visiting.pop(x, None)
         self.moving.pop(x, None)
         self.at[x] = self._stands(x)
 
@@ -785,11 +608,6 @@ class CoordinatedTablePort:
             self.coord.pin(x, True)
             self.events.append((t, x, "arrived", station))
             return
-        if self.turn_out and self._turn_out(x, here, station, t):
-            return
-        if self.visits:                            # one goal: the planner takes it up the queue
-            self._send(x, dock, self.graph.stations[station].rz, t, visit=station, then=self._then(x, 1))
-            return
         nexts = [s for s in self.shuttles if s not in self.docked and s not in self.out and self.legs[s]
                  and self.legs[s][0][1] == station]
         # of the ones standing in its queue only the front one: any other would have to pass it (two units booked for
@@ -798,29 +616,11 @@ class CoordinatedTablePort:
         front = min(lined, key=lambda s: chain.index(self.at[s]), default=None)
         first = min((s for s in nexts if s not in lined or s == front), key=lambda s: (self._due(s), self.priority[s], s))
         if first == x and not self._taken(dock, x):
-            self._send(x, dock, self.graph.stations[station].rz, t, heading=self._next_rz(x),
-                       then=self._then(x, 1))
+            self._send(x, dock, self.graph.stations[station].rz, t)
             return
         place = self._up_to(chain, here, x, first=1)    # into the queue (not the dock: not its turn)
         if place is not None:
-            self._send(x, place, self.graph.stations[station].rz, t, heading=self._next_rz(x),
-                       then=self._then(x, 0))
-
-    def _turn_out(self, x, here, station, t) -> bool:
-        """On a station's dock, to a station that wants it turned another way: to the turn spot in front of
-        the dock, turned so (sent: True)."""
-        rz = self.graph.stations[station].rz
-        p = self.graph.places.get(here)
-        if rz is None or p is None or p.kind != "dock" or self.graph.stations[p.station].rz is None:
-            return False                           # (a module's dock only: not the Infeed's, the Outfeed's)
-        r = self.driver.read()[x]
-        if abs((math.degrees(r.rz) - rz + 180) % 360 - 180) < 1:
-            return False
-        spots = [e.to for e in self.graph.out[here] if self.graph.places[e.to].kind == "spot"]
-        if not spots:
-            return False
-        self._send(x, spots[0], rz, t, heading=rz, then=self._then(x, 0), turned=True)
-        return True
+            self._send(x, place, self.graph.stations[station].rz, t)
 
     def _wait_off(self, x, t):
         """A leg to a waiting place: to the free buffer nearest where it is (where it is, if it is on one or
@@ -834,7 +634,7 @@ class CoordinatedTablePort:
             return
         r = self.driver.read()[x]
         best = min(free, key=lambda b: abs(self.buffers[b][0] - r.x) + abs(self.buffers[b][1] - r.y))
-        self._send(x, best, None, t, heading=self._next_rz(x), then=self._then(x, 1))
+        self._send(x, best, None, t)
 
     def _out_of_the_way(self, x, t):
         """Waiting on a station's dock that another shuttle is to go to next, or while another has found no way for
@@ -856,7 +656,7 @@ class CoordinatedTablePort:
         if not free:
             return
         best = min(free, key=lambda b: abs(self.buffers[b][0] - nxt.x) + abs(self.buffers[b][1] - nxt.y))
-        self._send(x, best, None, t, heading=self.graph.stations[self.legs[x][0][1]].rz, then=self._then(x, 0))
+        self._send(x, best, None, t)
 
     def _dwell(self, x, t):
         since, (key, station, earliest, duration, hold) = self.docked[x]
@@ -880,13 +680,13 @@ class CoordinatedTablePort:
         chain, here = self._chain(self.end), self.at.get(x)
         place = self._up_to(chain, here, x, first=0)
         if place is not None:
-            self._send(x, place, self.graph.stations[self.end].rz, t, heading=self.home_rz)
+            self._send(x, place, self.graph.stations[self.end].rz, t)
         elif here is not None and here not in chain and here in {self.service, *(st.dock for st in self.graph.stations.values())}:
             r = self.driver.read()[x]
             free = [b for b in self.buffers if not self._taken(b, x)]
             if free:
                 best = min(free, key=lambda b: abs(self.buffers[b][0] - r.x) + abs(self.buffers[b][1] - r.y))
-                self._send(x, best, None, t, heading=self.home_rz)
+                self._send(x, best, None, t)
 
     def _up_to(self, chain, here, x, first):
         """In ``chain`` (a dock, then its queue), the place nearest the dock (from ``first`` on) that ``x``
@@ -900,21 +700,7 @@ class CoordinatedTablePort:
             best = i
         return None if best is None else chain[best]
 
-    def _then(self, x, after=0):
-        """The stations of the shuttle's legs after its leg ``after`` (``trips`` of them at most)."""
-        if not self.trips:
-            return ()
-        return tuple(leg[1] for leg in self.legs[x][after:] if leg[1] in self.graph.stations)[:self.trips]
-
-    def _next_rz(self, x, after=0):
-        """The way the shuttle's next station after its leg ``after`` wants it turned (deg), or None."""
-        for leg in self.legs[x][after + 1:]:
-            st = self.graph.stations.get(leg[1])
-            if st is not None:
-                return st.rz
-        return None
-
-    def _send(self, x, place, rz_deg, t, visit=None, heading=None, then=(), turned=False):
+    def _send(self, x, place, rz_deg, t):
         if t < self.retry_at.get(x, 0.0):
             return
         p = self.graph.places[place] if place in self.graph.places else _At(*self.buffers[place])
@@ -934,26 +720,15 @@ class CoordinatedTablePort:
 
         def finished(ok, error, results, x=x, place=place):
             self.moving.pop(x, None)
-            self.visiting.pop(x, None)
             if ok:
                 self.at[x] = place
             else:
                 self.at[x] = self._stands(x)
                 self.retry_at[x] = self._now + 1.0        # not sent again at once
                 self.events.append((self._now, x, "fault", f"to {place}: {getattr(error, 'name', error)}"))
-        if visit is not None:
-            aside = [self.graph.place_at(bx, by) for bx, by in self.buffers.values()]
-            more = {"then": then} if then else {}
-            error = self.coord.visit(x, self._chain(visit), finished, aside=[a for a in aside if a], **more)
-            self.visiting[x] = visit
-        else:
-            more = {"heading": heading} if (self.lookahead or turned) and heading is not None else {}
-            if then:
-                more["then"] = then
-            error = self.coord.submit(x, self._Pose(p.x, p.y, rz), finished, **more)
+        error = self.coord.submit(x, Pose(p.x, p.y, rz), finished)
         if getattr(error, "value", error):
             self.moving.pop(x, None)
-            self.visiting.pop(x, None)
             self.events.append((t, x, "refused", f"to {place}: {getattr(error, 'name', error)}"))
             self.retry_at[x] = t + 1.0
             return
@@ -970,18 +745,8 @@ class CoordinatedTablePort:
 
     @property
     def ways(self) -> dict:
-        """Each shuttle's way ahead as the coordinator plans it now (mm), for the live window."""
-        found = {}
-        for x in self.shuttles:
-            if hasattr(self.coord, "way"):
-                pts = list(self.coord.way(x))
-            else:
-                agent = self.coord.agents.get(x)
-                if agent is None:
-                    continue
-                pts = [self.coord.layout.center(a.to) for a in agent.actions]
-            found[x] = [(px * 1000, py * 1000) for px, py in pts]
-        return found
+        """Each shuttle's way ahead as the planner has it now (mm), for the live window."""
+        return {x: [(px * 1000, py * 1000) for px, py in self.coord.way(x)] for x in self.shuttles}
 
     @property
     def goals(self) -> dict:

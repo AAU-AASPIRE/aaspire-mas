@@ -50,7 +50,7 @@ def test_the_planned_lines_messages_too():
 
     async def main():
         async with Runtime(tracer=MemoryTracer()) as runtime:
-            planned = await start_planned("lab", 3, rule="state", motion_options={"paths": "auto"}, ends=True)
+            planned = await start_planned("lab", 3, rule="state", ends=True)
             batch = await baby.order(planned.line, 2, wip=2, steps=planned.steps, settings=planned.settings)
             await batch.done.wait()
             return runtime.tracer

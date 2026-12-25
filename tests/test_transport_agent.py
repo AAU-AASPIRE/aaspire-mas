@@ -14,10 +14,10 @@ from aaspire_mas.protocols.travel import TableTravel  # noqa: E402
 from aaspire_mas.trace import MemoryTracer  # noqa: E402
 
 
-def line_run(units=3, shuttles=3, rule="state", fail_stop=0, table="lab", paths="auto", ends=True):
+def line_run(units=3, shuttles=3, rule="state", fail_stop=0, table="lab", ends=True):
     async def main():
         async with Runtime(tracer=MemoryTracer()) as runtime:
-            planned = await start_planned(table, shuttles, rule=rule, motion_options={"paths": paths}, ends=ends)
+            planned = await start_planned(table, shuttles, rule=rule, ends=ends)
             if fail_stop:
                 planned.line.resources["stopper-1"].skills["Stopper"].fails = fail_stop
             events = await planned.line.supervisor.events.subscribe(STEP_FAILED)
@@ -272,24 +272,10 @@ def test_the_route_layout_is_the_one_made_for_the_table_the_pmc_has():
 
 
 def test_the_windowed_planner_finds_the_paths_on_the_full_table():
-    planned, batch, t0, tracer, _ = line_run(table="sim-full", paths="windowed")
+    planned, batch, t0, tracer, _ = line_run(table="sim-full")
     assert all(u.complete for u in batch.units)
     assert planned.port.driver.collisions == []
     assert planned.port.coord.plans > 3                  # routed again as it went
-
-
-def test_by_default_the_windowed_planner_on_a_free_layout_and_the_coordinator_when_asked():
-    from aaspire_mas.baby.planar_port import CoordinatedTablePort
-    from aaspire_mas.baby.planned_line import layout, routes
-    from planar.coordinator import Coordinator
-    from planar.sim_driver import SimDriver
-    from planar.windowed import WindowedTable
-    for table in ("sim-full", "sim", "lab"):
-        port = CoordinatedTablePort(layout(table), routes(table), SimDriver(layout(table), {1: (0.06, 0.18, 0.0)}))
-        assert isinstance(port.coord, WindowedTable), table
-    port = CoordinatedTablePort(layout("lab"), routes("lab"), SimDriver(layout("lab"), {1: (0.06, 0.18, 0.0)}),
-                                paths="coordinator")
-    assert isinstance(port.coord, Coordinator)
 
 
 def test_a_shuttle_with_no_place_free_in_its_station_s_queue_is_held_up():
@@ -343,32 +329,11 @@ def test_the_travel_from_where_a_shuttle_is_counts_the_way_the_table_goes():
     from aaspire_mas.baby.planned_line import layout, routes
     from planar.sim_driver import SimDriver
     t = "sim-full-corner-clear-turned"
-    port = CoordinatedTablePort(layout(t), routes(t), SimDriver(layout(t), {1: (0.18, 0.54, math.pi / 2)}), visits=True)
+    port = CoordinatedTablePort(layout(t), routes(t), SimDriver(layout(t), {1: (0.18, 0.54, math.pi / 2)}))
     here = port.travel_from(1)
     infeed = {leg["toStation"]: leg["seconds"] for leg in port.travel() if leg["fromStation"] == "Infeed"}
     assert here["Stoppering2"] < here["Filling"] and infeed["Filling"] < infeed["Stoppering2"]
     assert set(here) == set(port.graph.stations)
-
-
-def test_with_turn_out_a_shuttle_leaving_a_module_backs_out_to_the_flyway_centre_and_turns_there():
-    """The user's way: off Filling (turned 90) to Stoppering (0), first to the turn spot in front of Filling's
-    dock, turned 0 there; not so off the Infeed's dock (no module, no spot of its own in front)."""
-    import math
-    from aaspire_mas.baby.planar_port import CoordinatedTablePort
-    from aaspire_mas.baby.planned_line import layout, routes
-    from planar.sim_driver import SimDriver
-    t = "sim-full-corner"
-    port = CoordinatedTablePort(layout(t), routes(t), SimDriver(layout(t), {1: (0.06, 0.36, math.pi / 2),
-                                                                          2: (0.06, 0.06, 0.0)}),
-                                visits=True, turn_out=True)
-    port.start(0.0)
-    sent = []
-    port._send = lambda x, place, rz, t, **k: sent.append((x, place, rz, k.get("turned")))
-    assert port._turn_out(1, "D:Filling", "Stoppering", 0.0)
-    spot = port.graph.places[sent[0][1]]
-    assert sent == [(1, sent[0][1], 0.0, True)] and spot.kind == "spot"
-    assert math.isclose(spot.y, 0.36) and math.isclose(spot.x, 0.12)        # straight out in front of it
-    assert not port._turn_out(2, "D:Infeed", "Filling", 0.0)
 
 
 def test_calls_at_the_same_time_on_the_wall_clock_get_different_shuttles():
