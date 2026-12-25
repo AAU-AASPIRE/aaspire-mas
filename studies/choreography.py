@@ -23,7 +23,7 @@ The rules:
    slowest step, so the line has two since 11 Dec); where two shuttles want the same
    slots, the one carrying the vial loaded first goes first.
 
-    python -m aaspire_mas.baby.choreography [--shuttles 3] [--vials 6] [--speed 0.5] [--stoppers 121121]
+    python studies/choreography.py [--shuttles 3] [--vials 6] [--speed 0.5] [--stoppers 121121]
                                             [--out golden.json]
 
 What it showed (the design log, 2 Dec, two fillers then, a 3 s stoppering): 3 shuttles, 6 vials in 69.2 s at

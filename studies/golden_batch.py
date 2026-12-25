@@ -24,7 +24,7 @@
   table.
   Its makespan minus the bound is the most it can be off the true optimum.
 
-    python -m aaspire_mas.baby.golden_batch [--table sim-full-turnaware] [--shuttles 6] [--vials 12]
+    python studies/golden_batch.py [--table sim-full-turnaware] [--shuttles 6] [--vials 12]
                                             [--speed 0.5] [--seconds 120] [--gap 0 0.5 1] [--slack 1 1.15 1.3]
                                             [--infeed 0] [--tick 0.05]
 
@@ -44,7 +44,7 @@ import time
 
 import aaspire_mas.baby.planar_port  # noqa: F401  (finds planar-controller)
 from aaspire_mas.baby import planned_bench as pb, planned_line as pl
-from aaspire_mas.baby.central_bench import RECIPE, STOPPERS
+from central_bench import RECIPE, STOPPERS
 from planar.planned import (HEADINGS, INF, Planner, Request, Reservations, RouteGraph, Step, Timeline,
                             Timing, Visit)
 
@@ -256,7 +256,7 @@ class Golden:
         return max(inspected), timelines
 
     def drive(self, timelines, limit=600.0, tick=0.05):
-        from aaspire_mas.baby.central_bench import Central
+        from central_bench import Central
         c = Central.__new__(Central)
         c.table, c.shuttles, c.vials, c.graph, c.timing = self.table, self.shuttles, self.vials, self.graph, self.timing
         return Central.drive(c, timelines, limit, tick)

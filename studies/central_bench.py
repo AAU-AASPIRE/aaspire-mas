@@ -7,7 +7,7 @@ v % n. With ``--tries`` more, random swaps in the vials' order are planned too a
 plan is then driven on the simulated table by the executor (by dependencies, as the windowed planner's
 routes are), and measured as ``planned_bench`` measures the line (the makespan: the last step's end).
 
-    python -m aaspire_mas.baby.central_bench [--table sim-full-turnaware] [--shuttles 6] [--vials 12]
+    python studies/central_bench.py [--table sim-full-turnaware] [--shuttles 6] [--vials 12]
                                              [--tries 30] [--speed 0.5]
 
 What it showed (the design log, 2 Dec): a few per cent shorter than the agents, at 0.5 m/s; at 1 m/s
