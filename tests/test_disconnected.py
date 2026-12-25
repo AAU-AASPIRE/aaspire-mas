@@ -215,13 +215,13 @@ def test_the_line_stops_without_a_module_that_is_away(resources):
 STATIONS = {"LoadingModule": "Infeed", "FillingModule": "Filling", "StopperingModule": "Stoppering",
             "Stoppering2Module": "Stoppering2", "CappingModule": "Capping", "InspectionModule": "Inspection",
             "UnloadingModule": "Outfeed"}
-SECONDS = {"Loading": 2.0, "Filling": 4.0, "Stoppering": 8.0, "Capping": 3.0, "Inspection": 2.0, "Unloading": 2.0}
+SECONDS = {"Loading": 2.0, "Filling": 10.0, "Stoppering": 15.0, "Capping": 3.0, "Inspection": 2.0, "Unloading": 2.0}
 
 
-def unplugged_batch(units: int = 9, unplug: float = 32.0, plug_in: float = 62.0, reset: float = 72.0) -> dict:
-    """``units`` vials on three shuttles through the example line with a second stoppering module, which is unplugged,
-    plugged in and reset by a person at those seconds of the batch: every step (who, where, when), what the manager
-    said when, and the second module's agent. In simulated time; the skills take ``SECONDS``."""
+def unplugged_batch(units: int = 9, into: float = 3.0, plug_in: float = 30.0, reset: float = 40.0) -> dict:
+    """``units`` vials on three shuttles through the example line with a second stoppering module, which is unplugged
+    ``into`` s into its first step, plugged in and reset by a person so many seconds later: every step (who, where,
+    when), what the manager said when, and the second module's agent. In simulated time; the skills take ``SECONDS``."""
     from test_merged_line import GOOD, PROCESS, VIAL, stand_in
     from aaspire_mas.line.aas import is_module
     found, _ = example_line.build()
@@ -246,19 +246,22 @@ def unplugged_batch(units: int = 9, unplug: float = 32.0, plug_in: float = 62.0,
                 results=GOOD)
             await manager.start()
             try:
-                began, said = runtime.clock.monotonic(), []
+                began, said, when = runtime.clock.monotonic(), [], {}
                 await manager.place("Vial2mL", units)
                 agent = manager.agents[shell["id"]]
 
                 async def person():
                     async def until(second):
                         await runtime.clock.sleep(max(0.0, began + second - runtime.clock.monotonic()))
-                    await until(unplug)
+                    while not agent.busy:
+                        await runtime.clock.sleep(0.5)
+                    await runtime.clock.sleep(into)
+                    when["unplug"] = unplug = runtime.clock.monotonic() - began
                     server.put(registered(second, False))
-                    await until(plug_in)
+                    await until(unplug + plug_in)
                     said.append(("away", agent.connected, agent.address in manager.transport.stations))
                     server.put(registered(second, True))
-                    await until(reset)
+                    await until(unplug + reset)
                     said.append(("back", agent.connected, agent.module_ok, agent.waits_for_reset))
                     said.append(("reset", (await order(runtime.transport, agent.address, "recover", "operator",
                                                        "plugged in again"))["accepted"]))
@@ -271,7 +274,7 @@ def unplugged_batch(units: int = 9, unplug: float = 32.0, plug_in: float = 62.0,
                 return {"began": began, "wall": runtime.clock.now() - runtime.clock.monotonic(), "steps": steps,
                         "said": said, "complete": [u.complete for u in manager.batches[0].units],
                         "collisions": list(manager.transport.port.driver.collisions),
-                        "unplug": unplug, "plug_in": plug_in, "reset": reset, "ok": agent.module_ok}
+                        "unplug": when["unplug"], "reset": when["unplug"] + reset, "ok": agent.module_ok}
             finally:
                 await manager.stop()
     return run(main(), SimClock())

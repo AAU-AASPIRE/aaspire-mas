@@ -97,11 +97,21 @@ def test_planned_vials_book_the_aas_lines_stations_around_each_other(line):
     assert all(a[1] <= b[0] + 1e-6 for a, b in zip(fills, fills[1:]))     # one at a time at the filler
 
 
+def untimed(env: dict) -> dict:
+    """``env`` with no ExpectedDuration for any skill: a module whose spec times none."""
+    env = json.loads(json.dumps(env))
+    for skill in next((s for s in env["submodels"] if s["idShort"] == "Skills"), {}).get("submodelElements") or []:
+        if isinstance(skill.get("value"), list):
+            skill["value"] = [e for e in skill["value"] if e["idShort"] != "ExpectedDuration"]
+    return env
+
+
 def timed(env: dict, skill: str, expression: str) -> dict:
     """``env`` with its skill's ExpectedDuration (as modreg writes it from the module's spec, modgen.timing)."""
     env = json.loads(json.dumps(env))
     skills = next(s for s in env["submodels"] if s["idShort"] == "Skills")
     found = next(e for e in skills["submodelElements"] if e["idShort"] == skill)
+    found["value"] = [e for e in found["value"] if e["idShort"] != "ExpectedDuration"]
     found["value"].append({"modelType": "Property", "idShort": "ExpectedDuration", "valueType": "xs:string",
                            "value": expression})
     return env
@@ -111,8 +121,8 @@ def test_a_station_quotes_its_skills_expected_duration_for_the_steps_own_values(
     """The filling's Filling as its spec times it (needle down and up at the axis speed, the dose at the flow
     rate): the vial's 2 mL make 8.6 s, which the vial's plan and bookings count."""
     modules, stations = line
-    timed_line = ({**modules, "FillingModule": timed(modules["FillingModule"], "Filling", "Volume / 1 + 6.6")},
-                  stations)
+    timed_line = ({**{name: untimed(env) for name, env in modules.items()},
+                   "FillingModule": timed(modules["FillingModule"], "Filling", "Volume / 1 + 6.6")}, stations)
     (vial,), tracer = produce(timed_line, GOOD)
     assert vial.complete
     planned = [o for d in tracer.where(kind="decision") if d["what"] == "next step" for o in d["plan"]

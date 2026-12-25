@@ -30,7 +30,7 @@ def test_one_vial_talks_to_two_stations_and_the_transport_agent(recording):
     offered = of(one, "proposal", "filling")[0]["elements"]["Offer"]
     assert offered["Skill"] == "Filling" and offered["Arguments"] == {"Volume": 2.0}       # the module's AAS
     quote = next(m["elements"]["Quote"] for m in of(one, "inform", "filling") if m["elements"]["Quote"]["Skill"])
-    assert quote["Duration"] == pytest.approx(8.6) and quote["Kind"] == "Ready"
+    assert quote["Duration"] == pytest.approx(10.6) and quote["Kind"] == "Ready"
     assert all(0 <= m["t"] <= one["end"] for m in one["messages"])
 
 

@@ -66,6 +66,9 @@ def test_a_product_agent_asks_every_resource_agent_and_each_decides_whether_it_c
     assert {p["protocol"] for p in interfaces["fillingmodule"]["protocols"]} >= {b.BIDDING, QUOTING, BOOKING}
 
 
+FILLS = 10.6                          # the vial's 2 mL, as the filling module's AAS expects it (ExpectedDuration), s
+
+
 def quote_request(agent, required, product="vial-1", arrival=0.0, duration=10.0):
     return I40Message(REQUEST, product, "*", "q", [required, state_element({"EarliestArrival": arrival, "Duration": duration})],
                       protocol=QUOTING)
@@ -94,7 +97,8 @@ def test_quotes_bind_nothing_and_say_ready_after_reconfiguration_or_why_not(line
             return answers, everyone, filling.proposed, filling.bookings.live(asker.clock.now())
     answers, everyone, proposed, bookings = run(main(), SimClock())
     vial = answers["vial"][0]
-    assert (vial.kind, vial.resource, vial.skill, vial.setup, vial.duration) == ("Ready", "FillingModule", "Filling", 0.0, 10.0)
+    assert (vial.kind, vial.resource, vial.skill, vial.setup) == ("Ready", "FillingModule", "Filling", 0.0)
+    assert vial.duration == pytest.approx(FILLS)
     syringe = answers["syringe"][0]
     assert (syringe.kind, syringe.skill) == ("AfterReconfiguration", "BottomUpFilling") and syringe.setup > 0
     assert syringe.finish == syringe.earliest + syringe.setup + 10.0
@@ -126,7 +130,7 @@ def test_a_line_resource_quotes_the_planners_timing_around_the_other_units_booki
             answers = quotes_of([a async for a in asker.ask("cap/**/Filling/**", request, 2.0)])
             return answers[0], now
     quote, now = run(main(), SimClock())
-    assert quote.skill == "Filling" and quote.duration == 10.0
+    assert quote.skill == "Filling" and quote.duration == pytest.approx(FILLS)
     assert quote.earliest - now == pytest.approx(120.0 + filling_changeover(modules))   # after vial-2's, not its own
     assert quote.kind == "Busy"
 
