@@ -1,12 +1,12 @@
 """A hand-made golden batch: every move and turn of every shuttle written out by rule, on the simulated full
-table's stations (``sim-full``), timed by who holds which slot, and replayed on planar's simulated table
+table's docks (``sim-full``), timed by who holds which slot, and replayed on planar's simulated table
 (collisions and the PMC's turn rule checked). A reference run to follow, and the rules that make it.
 
 The rules:
 
 1. **One loop round the edge, clockwise.** Infeed, up the left to Filling (and Stoppering2), along the top
    (Stoppering, Capping), down the right (Inspection, Outfeed), back along the bottom.
-2. **The fixture faces the station.** 90 deg on the left, 0 on top, -90 on the right: a 90 deg turn after
+2. **The fixture faces the dock.** 90 deg on the left, 0 on top, -90 on the right: a 90 deg turn after
    the left edge, a 90 deg turn before the Inspection, 180 deg on the way back. The shuttles are set on the table
    turned 90 (facing Filling).
 3. **Turns only on flyway centres** (the PMC refuses a turn anywhere else, even 1 mm off), **where no one
@@ -15,11 +15,11 @@ The rules:
    * after Stoppering2 in its own flyway (the next one for it waits at Filling);
    * before the Inspection at (840, 600), the Inspection queue's flyway (the loop does not queue there);
    * on the way back at (600, 120), the far end of the Infeed's queue.
-4. **No stopping on the way into a dock.** A shuttle enters a station's flyway only when it can drive on
+4. **No stopping on the way into a dock.** A shuttle enters a dock's flyway only when it can drive on
    to the dock (``group``). Stoppering2's shuttles go on to Capping below the top edge's docks, then up.
 5. **The PMC's obstacle check obeyed.** No move into another's trail (its path and a slot behind it) while
    that one has longer than ``TRAIL_S`` to go (as planar's simulated table stops it).
-6. **The stoppering stations by a fixed pattern** (``--stoppers``, alternating by default; stoppering is the
+6. **The stoppering modules by a fixed pattern** (``--stoppers``, alternating by default; stoppering is the
    slowest step, so the line has two since 11 Dec); where two shuttles want the same
    slots, the one carrying the vial loaded first goes first.
 
@@ -28,7 +28,7 @@ The rules:
 
 What it showed (the design log, 2 Dec, two fillers then, a 3 s stoppering): 3 shuttles, 6 vials in 69.2 s at
 0.5 m/s with fillers 121121 (the agents 73-75 s, the proven bound 67.7 s), 65.0 s at 1 m/s; 6 shuttles, 12 vials
-89.5 s (bound 81.1 s). 11 Dec, one filler (8 s) and two stoppering stations (16 s), alternating: 3 shuttles,
+89.5 s (bound 81.1 s). 11 Dec, one filler (8 s) and two stoppering modules (16 s), alternating: 3 shuttles,
 6 vials 103.5 s at 0.5 m/s (golden_batch's bound 102.2 s), 97.5 s at 1 m/s; 6 shuttles, 12 vials 143.5 s.
 """
 import argparse
@@ -57,8 +57,8 @@ def T(rz):
     return ("turn", rz)
 
 
-def D(station):
-    return ("dwell", station)
+def D(dock):
+    return ("dwell", dock)
 
 
 def trip(stopper, last, park):
@@ -250,7 +250,7 @@ def _swept_by(sh):
 
 
 class _Shown:
-    """What the live window reads of a table (as the line's port gives it): the stations' events, and each
+    """What the live window reads of a table (as the line's port gives it): the docks' events, and each
     shuttle's way ahead as the run has it."""
 
     def __init__(self):
@@ -262,7 +262,7 @@ def live(sh, speed, out, ip="127.0.0.1", tick=0.01):
     """The run on the PMC, in the live window. Set up first: every shuttle turned 90 where it stands (a
     flyway centre: it must be), then all of them to the run's places by the PMC's own routing (the ones the
     run does not use to ``PARK``). Then each shuttle's moves and turns in order, each sent at its time in
-    the run (or as soon as the one before it is done, if late), a station's step lasting its time from when
+    the run (or as soon as the one before it is done, if late), a module's step lasting its time from when
     the shuttle is there. {makespan, latest (how late the latest command went, s), faults}."""
     import pathlib
     import sys
@@ -342,7 +342,7 @@ def live(sh, speed, out, ip="127.0.0.1", tick=0.01):
         busy = {k: 0.0 for k in sh}            # a command just sent: not idle yet in the PMC's reading
         sent = {}                              # k: its last move or turn (sent again after an obstacle stop)
         stops = []                             # (time, shuttle, what was stopped)
-        dwelling = {}                          # k: (station, until)
+        dwelling = {}                          # k: (dock, until)
         track_xy = {at[k]: [] for k in sh}
         ends, latest = [], 0.0
         t0 = time.monotonic()
@@ -364,9 +364,9 @@ def live(sh, speed, out, ip="127.0.0.1", tick=0.01):
                 if r[x].state in ("fault", "off"):
                     raise SystemExit(f"shuttle {k} (xbot {x}): {r[x].state} {r[x].detail} at {now:.1f} s: stopped")
                 if k in dwelling and now >= dwelling[k][1]:
-                    station = dwelling.pop(k)[0]
-                    shown.events.append((now, x, "left", station))
-                    if station == "Inspection":
+                    dock = dwelling.pop(k)[0]
+                    shown.events.append((now, x, "left", dock))
+                    if dock == "Inspection":
                         ends.append(now)
                 if k in dwelling or not todo[k] or now < busy[k] or r[x].state != "idle":
                     continue

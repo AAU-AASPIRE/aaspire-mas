@@ -25,9 +25,9 @@ python -m pytest                                                            # wi
 The broker runs in the lab stack ([deploy](https://github.com/AAU-AASPIRE/deploy), `aas/`).
 
 **The planned line on the planar table** (`aaspire_mas.baby`): the same agents on the lab's 3 × 4 table, one
-filler and two stoppering stations. A product agent asks the resource agents for quotes of its next step, books
-the station that has it done first (by priority) and plans the one after it when that is done; a transport agent has the table route their shuttles (planar-controller's
-planner), and each unit is carried from station to station on its shuttle. One resource agent per module
+filler and two stoppering modules. A product agent asks the resource agents for quotes of its next step, books
+the module that has it done first (by priority) and plans the one after it when that is done; a transport agent has the table route their shuttles (planar-controller's
+planner), and each unit is carried from dock to dock on its shuttle. One resource agent per module
 holds its module while it is ready and runs its skills over OPC UA (`baby/module_resource.py`). Each unit
 has its own minimal AAS, derived from its product type and referring to its batch (`units.py`); the agents
 speak as their AAS IDs in the I4.0 frame of VDI/VDE 2193-1.
@@ -78,7 +78,7 @@ now, and what is not good about it (reads only):
 python -m aaspire_mas.line.table --aas http://localhost:8081 --shuttles 3
 ```
 
-Two small cases to look at slowly (one vial at two stations; two vials with a stoppering module to choose), every message
+Two small cases to look at slowly (one vial at two modules; two vials with a stoppering module to choose), every message
 with its key and values, what each agent decided and the shuttles' ways, recorded from these agents in simulated time. The
 web UI's *Agents (MAS)* page plays it:
 

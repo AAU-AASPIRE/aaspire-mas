@@ -65,10 +65,10 @@ def test_the_stocks_are_read_from_a_file(tmp_path):
     assert (found["Unloading"]["Finished"].capacity, found["Unloading"]["Finished"].skills) == (21, ["Unloading"])
 
 
-def test_a_station_out_of_stock_is_not_used_until_it_is_refilled():
+def test_a_module_out_of_stock_is_not_used_until_it_is_refilled():
     async def main():
         async with Runtime(tracer=MemoryTracer()) as runtime:
-            line = await baby.start(resources=baby.stations(), stocks={"capper-1": [Stock("Caps", capacity=2, low=1)]})
+            line = await baby.start(resources=baby.module_skills(), stocks={"capper-1": [Stock("Caps", capacity=2, low=1)]})
             transport, clock = runtime.transport, runtime.clock
             await order(transport, "capper-2", TAKE_OUT, "operator", "only one capper today")
             capper = line.resources["capper-1"]

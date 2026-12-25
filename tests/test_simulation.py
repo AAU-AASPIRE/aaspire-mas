@@ -84,7 +84,7 @@ def test_vials_that_do_not_pass_go_to_the_reject_bin():
 
 def test_a_module_that_fails_is_recovered_and_the_vial_it_failed_is_given_up_with_no_other_module():
     run = run_of(changed("filling", faultEvery=2, repair=30))
-    [filling] = [s for s in run["log"]["stations"] if s["id"] == "Filling"]
+    [filling] = [s for s in run["log"]["moduleSteps"] if s["id"] == "Filling"]
     faults = [s for s in filling["steps"] if s.get("fault")]
     assert faults and all(f["t1"] - f["t0"] == pytest.approx(30, abs=1) for f in faults)
     assert run["givenUp"] == len({f["unit"] for f in faults}) and "Filling failed during its filling" in run["why"]

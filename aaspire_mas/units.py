@@ -12,7 +12,7 @@ Three descriptions, nothing in two of them:
 
 **IDs.** The AAS's ID is its product type's with the unit after ``#`` (VDI/VDE 2193-1 Annex A: an instance's
 postfix), the ID its product agent speaks as in the I4.0 frame; its asset's ID (``globalAssetId``) is the unit's
-IRI, ``urn:uuid:<uuid>`` (D35), which the stations' queues and the trace carry.
+IRI, ``urn:uuid:<uuid>`` (D35), which the modules' queues and the trace carry.
 
 **Written from the journal.** A product agent records its unit in its trace (kind ``unit``: ``admitted``,
 ``step``, ``deviation``, ``released``), which reaches the journal over the recorder's acknowledged outbox; the

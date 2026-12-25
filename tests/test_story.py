@@ -18,13 +18,13 @@ def of(case: dict, kind: str, by: str, to: str = "") -> list[dict]:
     return [m for m in case["messages"] if m["type"] == kind and m["how"] != "decision" and m["from"] == by and (not to or m["to"] == to)]
 
 
-def test_one_vial_talks_to_two_stations_and_the_transport_agent(recording):
+def test_one_vial_talks_to_two_modules_and_the_transport_agent(recording):
     one = recording["one"]
     assert [a["id"] for a in one["agents"]] == ["vial-1", "filling", "stoppering", "transport"]
-    for station in ("filling", "stoppering", "transport"):              # each step and each leg: the same four messages
-        assert of(one, "callForProposal", "vial-1", station) and of(one, "proposal", station)
-        assert of(one, "acceptProposal", "vial-1", station) and of(one, "informConfirm", station)
-        assert bool(of(one, "book", "vial-1", station)) == (station != "transport")   # a leg is not booked: they do not conflict
+    for other in ("filling", "stoppering", "transport"):              # each step and each leg: the same four messages
+        assert of(one, "callForProposal", "vial-1", other) and of(one, "proposal", other)
+        assert of(one, "acceptProposal", "vial-1", other) and of(one, "informConfirm", other)
+        assert bool(of(one, "book", "vial-1", other)) == (other != "transport")   # a leg is not booked: they do not conflict
     asked = of(one, "callForProposal", "vial-1", "filling")[0]["elements"]
     assert asked["Capability"] == "Filling" and asked["Properties"]["FillVolume"] == 2.0      # the product's AAS
     offered = of(one, "proposal", "filling")[0]["elements"]["Offer"]
@@ -34,7 +34,7 @@ def test_one_vial_talks_to_two_stations_and_the_transport_agent(recording):
     assert all(0 <= m["t"] <= one["end"] for m in one["messages"])
 
 
-def test_the_second_vial_weighs_a_busy_station_nearby_against_a_free_one_farther_off(recording):
+def test_the_second_vial_weighs_a_busy_module_nearby_against_a_free_one_farther_off(recording):
     choices = [d for d in recording["choice"]["messages"] if d["how"] == "decision" and d["type"] == "next step" and len(d["alternatives"]) > 1]
     assert {d["from"] for d in choices} == {"vial-1", "vial-2"}
     for d in choices:

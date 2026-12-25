@@ -18,12 +18,12 @@ from basyx.aas.adapter.json import json_serialization                          #
 from modreg.frames import coordinates                                          # noqa: E402
 from modsync.aasjson import at                                                 # noqa: E402
 
-from aaspire_mas.line.aas import is_module, shell_of, station                  # noqa: E402
+from aaspire_mas.line.aas import is_module, shell_of, dock_point                  # noqa: E402
 from aaspire_mas.line.manager import is_table                                  # noqa: E402
 from aaspire_mas.line.table import describe_table, from_server, service_point   # noqa: E402
 from test_disconnected import Server                                           # noqa: E402
 
-MADE = ("stopperingStation", "cappingStation", "loadingStation", "unloadingStation", "rejectingStation", "inspectionStation",
+MADE = ("stopperingModule", "cappingModule", "loadingModule", "unloadingModule", "rejectingModule", "inspectionModule",
         "PlanarShuttle1", "PlanarTable", "AAUFillingLine")
 CENTRES = {"Infeed": (120, 120, 180), "Outfeed": (600, 120, 180), "Filling": (60, 600, 90), "Stoppering": (120, 900, 0),
            "Capping": (360, 900, 0), "Inspection": (660, 360, -90), "Rejecting": (600, 840, 0)}
@@ -51,21 +51,21 @@ def turned(a: float, b: float) -> bool:
     return abs((a - b + 180.0) % 360.0 - 180.0) < 1e-6
 
 
-def test_every_station_is_served_the_shuttle_s_centre_off_the_point_by_its_holder(line):
+def test_every_dock_is_served_the_shuttle_s_centre_off_the_point_by_its_holder(line):
     spec, say = from_server(Server(line.values()), 3)
-    assert {name: tuple(st["dock"]) for name, st in spec["stations"].items()} == CENTRES and say == []
+    assert {name: tuple(st["point"]) for name, st in spec["docks"].items()} == CENTRES and say == []
 
 
 def test_a_holder_on_the_shuttle_s_other_side_turns_it_a_quarter_its_centre_where_it_was(line):
     spec, _ = from_server(Server(held(line, X=30.0).values()), 3)
     for name, (x, y, rz) in CENTRES.items():
-        there = spec["stations"][name]["dock"]
+        there = spec["docks"][name]["point"]
         assert there[:2] == pytest.approx([x, y]) and turned(there[2], rz + 90.0), name
 
 
 def test_the_product_is_on_the_module_s_point_wherever_it_is_held(line):
     moved = held(line, X=20.0, Y=-10.0, Yaw=0.0)
-    x, y, rz = station(list(moved.values()), "FillingModule")
+    x, y, rz = dock_point(list(moved.values()), "FillingModule")
     turn = math.radians(rz)
     assert (x + 20 * math.cos(turn) + 10 * math.sin(turn), y + 20 * math.sin(turn) - 10 * math.cos(turn)) == pytest.approx((30, 600))
 

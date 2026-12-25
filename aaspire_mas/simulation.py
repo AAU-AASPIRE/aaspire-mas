@@ -59,7 +59,7 @@ class Runs:
         self.asked = 0                                # runs asked for that have not ended
         self.live = 0                                 # live runs under way
         self.field = field
-        self.taken: set[str] = set()                  # the real modules that are stations of a live run
+        self.taken: set[str] = set()                  # the real modules that are part of a live run
 
     async def one(self, line: dict, seed: int, log: bool) -> dict:
         async with self.free:
@@ -124,9 +124,9 @@ def _not_linked(runs: Runs, line: dict, linked: dict, real: set) -> str:
     if len(linked) < len(asked):
         return "every module with a real one names its AAS, each another"
     if real and not runs.field.commands:
-        return "this service only follows the real modules: none of them can be a station of a run (--commands)"
+        return "this service only follows the real modules: none of them can be part of a run (--commands)"
     if real & runs.taken:
-        return f"{linked[min(real & runs.taken)]} is a station of another run already"
+        return f"{linked[min(real & runs.taken)]} is part of another run already"
     return ""
 
 
@@ -206,7 +206,7 @@ def application(runs: Runs) -> web.Application:
                             await tell({"do": "field", "id": linked[one["aas"]], "real": one})
 
             async def do(ask: dict) -> None:
-                """A real station's step, or its way to Execute, on the real module."""
+                """A real module's step, or its way to Execute, on the real module."""
                 aas = next(aas for aas in real if linked[aas] == ask["id"])
                 try:
                     done = await (runs.field.bring_up(aas) if ask["what"] == "bring up" else runs.field.run(aas))
@@ -315,7 +315,7 @@ def main(argv=None) -> int:
     parser.add_argument("--workers", type=int, help="runs at a time (default: the cores less two, 8 at most)")
     parser.add_argument("--aas", help="follow the real modules that this AAS server describes (reading only)")
     parser.add_argument("--commands", action="store_true",
-                        help="with --aas: a real module may be a station of a live run (it moves; somebody stands at it)")
+                        help="with --aas: a real module may be part of a live run (it moves; somebody stands at it)")
     args = parser.parse_args(argv)
     if args.commands and not args.aas:
         parser.error("--commands needs --aas")

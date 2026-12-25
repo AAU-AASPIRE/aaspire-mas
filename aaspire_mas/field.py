@@ -2,7 +2,7 @@
 over one OPC UA link (modlink) that reads and subscribes, and calls nothing. So a simulated line can have the real one's
 states and sensor values beside it (a digital shadow: the data go one way, from the module to the model).
 
-Only ``Field(commands=True)`` (``--commands``) can also run a real module as a station of a simulated line
+Only ``Field(commands=True)`` (``--commands``) can also run a real module as a module of a simulated line
 (a digital twin: both ways): ``bring_up`` occupies it and brings it to Execute, ``run`` runs its skill, ``let_go`` releases
 it. **That moves its axis**: somebody has to stand at it.
 
@@ -26,12 +26,12 @@ from typing import AsyncIterator, Callable
 from .protocols.modules import EXECUTE, UNREACHABLE, ModuleError
 
 KINDS = {"Filling": "filling", "Stoppering": "stoppering", "Capping": "capping", "Inspection": "inspection"}
-HANDLING = ("Loading", "Unloading", "Rejecting")     # the robots': followed as the others are, no stations of a simulated line
+HANDLING = ("Loading", "Unloading", "Rejecting")     # the robots': followed as the others are, no modules of a simulated line
 EVERY_S = 0.2                         # between two tellings of what changed
 AXIS = "Equipment/LinearAxis/ActualPosition"
 SEEN = 20                             # steps whose times are kept, a module
 STEPS = 60                            # steps kept with when they were
-SESSION = "simulation"                # the occupation of a module that is a station of a simulated line
+SESSION = "simulation"                # the occupation of a module that is part of a simulated line
 LOG = logging.getLogger(__name__)
 
 
@@ -63,7 +63,7 @@ class Followed:
         self.followed = clock()
         self.RUNNING, self.SUCCEEDED = SkillState.RUNNING, SkillState.SUCCEEDED
         capability = next((c for c in resource.capabilities if c in KINDS or c in HANDLING), None)
-        self.station = capability in KINDS
+        self.on_line = capability in KINDS       # may be part of a simulated line
         self.kind = KINDS.get(capability, resource.root.lower())
         self.skill = resource.realizing(capability) if capability else None
         self.link = connect(resource) if connect else resource.connect()
@@ -118,7 +118,7 @@ class Field:
         self.modules: dict[str, Followed] = {}
         self.took: dict[str, deque] = {}              # by AAS, kept while nobody looks
         self.steps: dict[str, deque] = {}
-        self.held: dict[str, object] = {}             # the real stations of a run, by AAS
+        self.held: dict[str, object] = {}             # the real modules of a run, by AAS
         self._watching: list[tuple[dict, asyncio.Event]] = []         # what changed for each: whether with a new step
         self._opening = asyncio.Lock()
 
@@ -176,7 +176,7 @@ class Field:
             self._watching.remove(mine)
             await self._close()
 
-    # Commands: a real module as a station -------------------------------------------------------------
+    # Commands: a real module as part of a line -------------------------------------------------------------
 
     def _held(self, aas: str):
         if not self.commands:
@@ -195,7 +195,7 @@ class Field:
     async def run(self, aas: str) -> dict:
         """The skill of its capability, with its defaults (its axis moves); its results."""
         held, skill = self._held(aas), self.modules[aas].skill
-        if skill is None or not self.modules[aas].station:
+        if skill is None or not self.modules[aas].on_line:
             raise ModuleError("it offers no capability of the line")
         run = await held.run(skill.name)
         if not run.succeeded:

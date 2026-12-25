@@ -37,10 +37,10 @@ def live_run(line, orders=(), speed=100, starts=20.0, homes=9.0):
 
 def grown(rows) -> dict:
     """The log as the rows made it, as the page does."""
-    log = {"units": {}, "stations": {}, "moves": {}, "messages": [], "modules": []}
+    log = {"units": {}, "moduleSteps": {}, "moves": {}, "messages": [], "modules": []}
     for row in rows[1:-1]:
         log["units"] |= {u["n"]: u for u in row.get("units", [])}
-        log["stations"] |= {s["id"]: s["steps"] for s in row.get("stations", [])}
+        log["moduleSteps"] |= {s["id"]: s["steps"] for s in row.get("moduleSteps", [])}
         for shuttle, i, move in row.get("moves", []):
             moves = log["moves"].setdefault(shuttle, [])
             assert i <= len(moves)
@@ -53,7 +53,7 @@ def grown(rows) -> dict:
 def assert_adds_up(rows):
     log, found = rows[-1]["result"]["log"], grown(rows)
     assert [found["units"][u["n"]] for u in log["units"]] == log["units"]
-    assert [found["stations"][s["id"]] for s in log["stations"]] == [s["steps"] for s in log["stations"]]
+    assert [found["moduleSteps"][s["id"]] for s in log["moduleSteps"]] == [s["steps"] for s in log["moduleSteps"]]
     assert [found["moves"].get(s["id"], []) for s in log["shuttles"]] == [s["moves"] for s in log["shuttles"]]
     key = lambda m: json.dumps(m, sort_keys=True)                                 # noqa: E731
     assert sorted(map(key, found["messages"])) == sorted(map(key, log["messages"]))
@@ -78,7 +78,7 @@ def test_a_module_unplugged_during_its_step_and_plugged_in_elsewhere_gets_its_do
     line = {**LINE, "modules": [*LINE["modules"], SECOND], "vials": 8, "shuttles": 3}
     waits = lambda row: any(m["state"] == "reset" for m in row.get("modules", []))      # noqa: E731
     works = lambda row: any(s["id"] == "Stoppering 2" and s["steps"] and s["steps"][-1].get("open")      # noqa: E731
-                            for s in row.get("stations", []))
+                            for s in row.get("moduleSteps", []))
     rows = live_run(line, [(works, {"do": "unplug", "id": "Stoppering 2"}), (34, {"do": "reset", "id": "Stoppering 2"}),
                            (35, {"do": "plug", "id": "Stoppering 2", "dock": [60, 360, 90]}),
                            (36, {"do": "plug", "id": "Stoppering 2", "dock": [60, 600, 90]}),
@@ -92,12 +92,12 @@ def test_a_module_unplugged_during_its_step_and_plugged_in_elsewhere_gets_its_do
     said = [s["text"] for row in rows for s in row.get("said", [])]
     assert any("not there yet" in s for s in said) and any("Stoppering stands there" in s for s in said)
     assert result["log"]["docks"]["Stoppering 2"] == [60, 600, 90]
-    [steps] = [s["steps"] for s in result["log"]["stations"] if s["id"] == "Stoppering 2"]
+    [steps] = [s["steps"] for s in result["log"]["moduleSteps"] if s["id"] == "Stoppering 2"]
     cut = [s for s in steps if s.get("cut")]
     assert len(cut) == 1 and cut[0]["t1"] == pytest.approx(changes[1]["t"], abs=0.01)
     assert not [s for s in steps if not s.get("cut") and changes[1]["t"] < s["t0"] < changes[5]["t"]]
     assert [s for s in steps if s["t0"] > changes[5]["t"]]                         # and it has its share again
-    [down] = [s["down"] for s in result["stations"] if s["id"] == "Stoppering 2"]
+    [down] = [s["down"] for s in result["modules"] if s["id"] == "Stoppering 2"]
     assert down * result["span"] == pytest.approx(changes[5]["t"] - changes[1]["t"], abs=0.1)
 
 
@@ -110,7 +110,7 @@ def test_a_new_module_joins_and_one_with_no_way_to_it_is_refused():
     result = rows[-1]["result"]
     assert_adds_up(rows)
     assert result["ok"] and states(rows, "Filling 2") == ["starting", "reset", "homing", "on"]
-    assert [s for s in result["stations"] if s["id"] == "Filling 2" and s["done"]]
+    assert [s for s in result["modules"] if s["id"] == "Filling 2" and s["done"]]
     said = [s["text"] for row in rows for s in row.get("said", [])]
     assert len(said) == 3 and "same id" in said[0] and "kind" in said[1] and "dance" in said[2]
 

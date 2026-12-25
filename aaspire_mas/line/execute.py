@@ -326,7 +326,7 @@ class OpcUaExecutor(Executor):
 # The PackML module states and the skill states the module rules number (modgen.library).
 STOPPED, IDLE, EXECUTE, ABORTED_MODULE = 2, 4, 6, 9
 # The module's state and unit mode as its series hold them: by name, in capitals (modreg since 17 Dec, as the
-# stations of aas-model write theirs); read back as the module's number (PackTags' numbering). Rows written
+# modules of aas-model write theirs); read back as the module's number (PackTags' numbering). Rows written
 # before hold the number itself.
 PACKML_NUMBERS = {name: number for number, name in enumerate(
     ("UNDEFINED", "CLEARING", "STOPPED", "STARTING", "IDLE", "SUSPENDED", "EXECUTE", "STOPPING", "ABORTING", "ABORTED",

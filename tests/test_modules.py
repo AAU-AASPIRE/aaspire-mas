@@ -1,7 +1,7 @@
 """A resource agent's module (aaspire_mas.protocols.modules), on the baby line in simulated time: brought
 to Execute in the agent's start-up; a module that does not get there broadcast as ModuleFault and its
 agent not ready (its supervisor tries again); while the agent runs, every change published, a fault
-broadcast, the station unavailable and the units elsewhere; a person's recover order (journaled) brings it
+broadcast, its agent unavailable and the units elsewhere; a person's recover order (journaled) brings it
 back."""
 import asyncio
 import json
@@ -31,14 +31,14 @@ def test_the_start_up_brings_the_module_to_execute_and_says_so():
             watcher = baby.RecipeProduct("watcher", [Step("x", "X", 1.0)])           # only to subscribe
             events = await watcher.events.subscribe(MODULE_STATE, MODULE_FAULT)
             module = SimulatedModule(state=ABORTED)
-            station = SkillResource("filler", [Skill("Fill", 4.0)], module=module)
-            await station.start()
+            agent = SkillResource("filler", [Skill("Fill", 4.0)], module=module)
+            await agent.start()
             seen = await drain(events)
             interface = json.loads((await runtime.transport.latest("agent/filler/interface"))[0].payload)
             await events.close()
-            return station, module, seen, interface, runtime.tracer
-    station, module, seen, interface, tracer = run(main(), SimClock())
-    assert module.state == EXECUTE and station.module_state == EXECUTE and station.module_ok
+            return agent, module, seen, interface, runtime.tracer
+    agent, module, seen, interface, tracer = run(main(), SimClock())
+    assert module.state == EXECUTE and agent.module_state == EXECUTE and agent.module_ok
     assert [(e.kind, e.data["state"], e.data.get("when")) for e in seen] == [(MODULE_STATE, "Execute", "starting")]
     assert interface["state"] == "ready" and interface["module"] == "Execute"
     started = [e.get("event") for e in tracer.where(agent="filler") if e["kind"] in ("lifecycle", "module")]
@@ -72,8 +72,8 @@ def test_a_module_that_does_not_reach_execute_is_broadcast_and_its_agent_tried_a
 def test_a_fault_while_running_is_broadcast_the_units_go_elsewhere_and_a_person_recovers_it():
     async def main():
         async with Runtime(tracer=MemoryTracer()) as runtime:
-            stations = {"filler-1": [Skill("Fill", 4.0)], "filler-2": [Skill("Fill", 6.0)]}
-            line = await baby.start(resources=stations)
+            modules = {"filler-1": [Skill("Fill", 4.0)], "filler-2": [Skill("Fill", 6.0)]}
+            line = await baby.start(resources=modules)
             events = await line.supervisor.events.subscribe(MODULE_FAULT, MODULE_STATE, STEP_FAILED)
             line.resources["filler-1"].module.fault(ABORTED, "the needle jammed")
             batch = await baby.order(line, 3, wip=3, steps=[Step("fill", "Fill", 4.0)])
@@ -101,8 +101,8 @@ def test_a_fault_while_running_is_broadcast_the_units_go_elsewhere_and_a_person_
 def test_a_module_that_leaves_execute_during_a_step_fails_the_step_and_the_unit_goes_elsewhere():
     async def main():
         async with Runtime(tracer=MemoryTracer()):
-            stations = {"filler-1": [Skill("Fill", 4.0)], "filler-2": [Skill("Fill", 6.0)]}
-            line = await baby.start(resources=stations)
+            modules = {"filler-1": [Skill("Fill", 4.0)], "filler-2": [Skill("Fill", 6.0)]}
+            line = await baby.start(resources=modules)
             batch = await baby.order(line, 1, wip=1, steps=[Step("fill", "Fill", 4.0)])
             await asyncio.sleep(2)                                 # filling at filler-1
             line.resources["filler-1"].module.fault(STOPPED, "the emergency stop")
@@ -127,10 +127,10 @@ def test_an_unreachable_module_is_a_fault_and_comes_back_by_a_recover_order():
             back = await order(runtime.transport, "filler", "recover", "operator", "it is back")
             await events.close()
             return fault, while_away, back, line.resources["filler"]
-    fault, while_away, back, station = run(main(), SimClock())
+    fault, while_away, back, agent = run(main(), SimClock())
     assert fault.data["state"] == "Unreachable"
     assert not while_away["accepted"] and "not reachable" in while_away["why"]
-    assert back["accepted"] and station.module_state == EXECUTE
+    assert back["accepted"] and agent.module_state == EXECUTE
 
 
 def test_through_the_dmp_the_line_stops_the_module_and_sets_its_mode_occupied_for_the_calls():
@@ -195,7 +195,7 @@ def test_through_the_dmp_a_skill_s_start_is_given_as_long_as_its_run():
 
 
 def test_through_the_dmp_the_module_state_is_read_by_name_or_by_number():
-    """The module's state and mode are written by name (modreg, as the stations' are), rows from before by
+    """The module's state and mode are written by name (modreg, as the other modules' are), rows from before by
     number: the executor reads both as the module's number."""
     from aaspire_mas.line.execute import DmpExecutor
 

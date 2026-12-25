@@ -225,12 +225,12 @@ def _driver(layout, poses: dict, motion: dict):
 def failed(seed: int, why: str) -> dict:
     """A run of which there is nothing to show."""
     return {"ok": False, "why": why, "seed": seed, "span": 0, "rate": 0, "steady": 0, "flow": 0, "exposed": 0,
-            "parts": {"work": 0, "handling": 0, "move": 0, "wait": 0, "talk": 0}, "stations": [], "messages": 0}
+            "parts": {"work": 0, "handling": 0, "move": 0, "wait": 0, "talk": 0}, "modules": [], "messages": 0}
 
 
 def one(line: dict, seed: int, log: bool = False, wall: float | None = None, live=None) -> dict:
     """One run, as the page's own model gives one (engine/run.ts, ``RunResult``): ``ok`` or ``why`` not, the batch's
-    ``span``, the vials' times, the stations' use, and with ``log`` every move, step and message. Beside it ``agents``:
+    ``span``, the vials' times, the modules' use, and with ``log`` every move, step and message. Beside it ``agents``:
     what they decided. It replaces what the planned line is made of: one line a process.
 
     ``live`` (``live.Live``): the run keeps pace with the wall clock, tells what happens as it goes and takes a person's
@@ -496,12 +496,12 @@ class Told:
         span = ends[-1] if ok else max(at(now), 1.0)
         mean = lambda key: sum(v[key] for v in whole) / len(whole) if whole else 0.0        # noqa: E731
         first = min(line["shuttles"], len(ends) - 1)
-        stations = []
+        used = []
         for agent, m in run.module_of.items():
             runs = [r for r in run.planned.line.resources[agent].runs if r.outcome == "done"]
             down = [(at(f["t0"]), min(at(f["t1"]), span)) for f in run.faults if f["at"] == agent] + [
                 (at(a["t0"]), min(at(a["t1"] or now), span)) for a in run.away if a["at"] == agent]
-            stations.append({"id": m["id"], "kind": m["kind"], "used": sum(r.end - r.start for r in runs) / span, "done": len(runs),
+            used.append({"id": m["id"], "kind": m["kind"], "used": sum(r.end - r.start for r in runs) / span, "done": len(runs),
                              "down": _covered(down) / span})
         found = {
             "ok": ok, "why": why, "givenUp": len(lost), "seed": run.seed, "span": round(span, 3),
@@ -509,23 +509,23 @@ class Told:
             "steady": 3600 * (len(ends) - 1 - first) / (ends[-1] - ends[first]) if ok and len(ends) > first + 1 else 0,
             "flow": mean("flow"), "exposed": mean("exposed"),
             "parts": {k: mean(k) for k in ("work", "handling", "move", "wait", "talk")},
-            "stations": stations, "messages": self.messages, "problems": list(laid.problems),
+            "modules": used, "messages": self.messages, "problems": list(laid.problems),
             "agents": {**self.decided, "collisions": len(run.driver.collisions)}}
         if run.log:
             found["log"] = {
                 "docks": self.docks(), "units": units,
                 "messages": _messages(self.sent, self.received, run.transport.lost, run.runtime.directory, run.names, at),
-                "stations": self.stations(),
+                "moduleSteps": self.module_steps(),
                 "shuttles": [{"id": x, "start": list(run.stand[x - 1]), "moves": [_move(m) for m in rows if m[1] > 0]}
                              for x, rows in moves.items()],
                 "motion": {**run.motion, "settle": 0}}
         return found
 
     def docks(self) -> dict[str, list]:
-        """Where a shuttle stands at each station of the table's layout."""
-        return {s: [d["dock"][0], d["dock"][1], d["dock"][2] or 0] for s, d in self.run.laid.spec["stations"].items()}
+        """Where a shuttle stands at each dock of the table's layout."""
+        return {s: [d["point"][0], d["point"][1], d["point"][2] or 0] for s, d in self.run.laid.spec["docks"].items()}
 
-    def stations(self) -> list[dict]:
+    def module_steps(self) -> list[dict]:
         n_of = self.n_of()
         return [{"id": m["id"], "kind": m["kind"], "steps": self.steps(agent, n_of)} for agent, m in self.run.module_of.items()]
 

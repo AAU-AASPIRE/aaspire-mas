@@ -1,6 +1,6 @@
-"""The baby line's resource agent: a station with named skills, no AAS and no matching. A skill is
+"""The baby line's resource agent: a module with named skills, no AAS and no matching. A skill is
 offered by its name: the agent serves ``cap/<Skill>/<agent>`` for each, and a requirement names the
-skill it needs (``Required``). It stands at a ``station`` on the table (its transfer point: x, y, rz in
+skill it needs (``Required``). It stands at a ``dock`` on the table (its transfer point: x, y, rz in
 mm and degrees), which its quotes and proposals carry; ``relocate`` moves it (its interface says so,
 ``Relocated`` tells the units).
 
@@ -34,7 +34,7 @@ from aaspire_mas.protocols.planning import timing_of
 from aaspire_mas.protocols.modules import (ABORT, EXECUTE, MODULE_FAULT, MODULE_STATE, RECOVER, SET_MODE, STOP_MODULE,
                                            ModuleWatch, Moduled, SimulatedModule, name as state_name)
 from aaspire_mas.protocols.stock import REFILL, RESTOCKED, SET_STOCK, Stock, Stocked
-from aaspire_mas.protocols.travel import Stationed
+from aaspire_mas.protocols.travel import Docked
 from aaspire_mas.protocols.quotes import AFTER_RECONFIGURATION, BUSY, CANNOT_DO, QUOTE, QUOTING, READY, REQUEST, UNAVAILABLE, Quote
 
 DECISION_SECONDS = 60.0          # how long a proposal is held for its decision
@@ -115,12 +115,12 @@ def reasons(why: str, busy: bool = False) -> list[dict]:
     return found
 
 
-class SkillResource(Stocked, Moduled, Stationed, Agent):
+class SkillResource(Stocked, Moduled, Docked, Agent):
     kind = "resource"
     protocols = ((b.BIDDING, b.PROVIDER), (QUOTING, quotes.PROVIDER), (BOOKING, bookings.PROVIDER))
     controls = Agent.controls + (TAKE_OUT, PUT_BACK, RECOVER, ABORT, STOP_MODULE, SET_MODE, REFILL, SET_STOCK)
 
-    def __init__(self, address: str, skills: list[Skill], station: tuple[float, float, float] | None = None,
+    def __init__(self, address: str, skills: list[Skill], dock: tuple[float, float, float] | None = None,
                  module: SimulatedModule | None = None, changeover: float = 0.0, runtime=None,
                  stocks: list[Stock] = ()):
         """``changeover``: seconds between two units (on the table: one shuttle off the dock, the next on it),
@@ -129,7 +129,7 @@ class SkillResource(Stocked, Moduled, Stationed, Agent):
         self.stocks = {s.name: s for s in stocks}
         self.module = module if module is not None else SimulatedModule()
         self.skills = {s.name: s for s in skills}
-        self.station = station
+        self.dock = dock
         self.bookings = BookingList(changeover=changeover)
         self.events = Events(self)
         self.proposed: dict[str, tuple[Skill, float]] = {}       # by conversation: the skill, until when
@@ -169,14 +169,14 @@ class SkillResource(Stocked, Moduled, Stationed, Agent):
         return {"skills": [{"name": s.name, "built": s.built, "duration": s.duration, "setup": s.setup}
                            for s in self.skills.values()], "available": self.available,
                 "module": state_name(self.module_state),
-                "station": list(self.station) if self.station else None}
+                "dock": list(self.dock) if self.dock else None}
 
     async def publish_state(self) -> None:
         now = self.clock.now()
         state = {"resource": self.address, "available": self.available, "paused": self.paused,
                  "module": state_name(self.module_state),
                  "mode": self.unit_mode, "taken_out": self.taken_out,
-                 "station": list(self.station) if self.station else None, "stock": self.stock_state(),
+                 "dock": list(self.dock) if self.dock else None, "stock": self.stock_state(),
                  "doing": list(self.doing) if self.doing else None, "time": now,
                  "bookings": [b.__dict__ for b in self.bookings.live(now)]}
         await self.runtime.transport.publish(f"resource/{self.address}/state", json.dumps(state).encode(), keep=True, history=1)
@@ -223,7 +223,7 @@ class SkillResource(Stocked, Moduled, Stationed, Agent):
         if skill is not None:
             after, _, priority = timing_of(request.elements)
             quote.skill, quote.duration, quote.setup = skill.name, skill.duration, 0.0 if skill.built else skill.setup
-            quote.station, quote.covers = self.station, list(skill.covers)
+            quote.dock, quote.covers = self.dock, list(skill.covers)
             unit = request.context.get("unit") or request.sender
             # each window with the changeover on either side, so the unit's own fits between them with it
             quote.busy = [self.bookings.window(b) for b in self.bookings.blocking(now, unit, priority)]
@@ -251,7 +251,7 @@ class SkillResource(Stocked, Moduled, Stationed, Agent):
             {"modelType": "Property", "idShort": "Built", "valueType": "xs:boolean", "value": str(skill.built).lower()},
             {"modelType": "Property", "idShort": "Duration", "valueType": "xs:double", "value": str(skill.duration)},
             {"modelType": "Property", "idShort": "Setup", "valueType": "xs:double", "value": str(skill.setup)},
-            *self.station_element()]}], b.PROVIDER)
+            *self.dock_element()]}], b.PROVIDER)
 
     async def rejected(self, decision: I40Message) -> None:
         self.proposed.pop(decision.conversation, None)

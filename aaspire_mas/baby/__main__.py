@@ -2,14 +2,14 @@
 
     python -m aaspire_mas.baby --units 6 --wip 3                         # one process, simulated time
     python -m aaspire_mas.baby --units 6 --fault capper-1:1 --take-out filler-2
-    python -m aaspire_mas.baby --table lab --policy nearest       # the lab's table, two stoppering stations, travel
+    python -m aaspire_mas.baby --table lab --policy nearest       # the lab's table, two stoppering modules, travel
     python -m aaspire_mas.baby --transport zenoh --scale 0.1 --units 3   # one process over Zenoh, wall time
     python -m aaspire_mas.baby --transport zenoh --role resources --listen tcp/127.0.0.1:7447 --scale 0.1
     python -m aaspire_mas.baby --transport zenoh --role order --connect tcp/127.0.0.1:7447 --units 3 --scale 0.1
     python -m aaspire_mas.baby --transport zenoh --connect tcp/localhost:7447 --router --mongo mongodb://localhost:27017
 
-With ``--role resources`` the stations run (until Ctrl-C); with ``--role order`` the batch, its product
-agents finding the stations by their capability keys over the network.
+With ``--role resources`` the modules run (until Ctrl-C); with ``--role order`` the batch, its product
+agents finding the modules by their capability keys over the network.
 """
 from __future__ import annotations
 
@@ -22,12 +22,12 @@ from aaspire_mas import Runtime, SimClock, run
 from aaspire_mas.governance import TAKE_OUT, order as give_order
 from aaspire_mas.journal import JournalTracer, MemoryJournal, MongoJournal
 
-from . import lab, order, recipe, start, stations
+from . import lab, order, recipe, start, module_skills
 from .product import Settings
 
 
 def timeline(line, t0: float, width: int = 72) -> str:
-    """Each station's steps on one row (a letter per unit), the units' steps below."""
+    """Each module's steps on one row (a letter per unit), the units' steps below."""
     runs = {name: r.runs for name, r in line.resources.items()}
     end = max([x.end for rs in runs.values() for x in rs] + [t0 + 1])
     scale = width / (end - t0)
@@ -70,10 +70,10 @@ async def main_async(args) -> int:
         if args.table == "lab":
             skills, poses, steps, settings = lab(args.layout, args.scale, policy=args.policy, settings=settings)
         else:
-            skills, poses, steps = stations(args.scale, faults), None, recipe(args.scale)
+            skills, poses, steps = module_skills(args.scale, faults), None, recipe(args.scale)
             settings.policy = args.policy
         line = await start(f"supervisor-{args.role}-{os.getpid()}", skills if args.role != "order" else {},
-                           journal, watch_line=args.role != "order", stations=poses, module_seconds=0.2 * args.scale)
+                           journal, watch_line=args.role != "order", docks=poses, module_seconds=0.2 * args.scale)
         print(f"ready: {', '.join(sorted(runtime.agents))}", flush=True)
         for name in args.take_out:
             print(f"{name}: {await give_order(runtime.transport, name, TAKE_OUT, 'baby', 'taken out for the run')}", flush=True)
@@ -102,18 +102,18 @@ def main(argv=None) -> int:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--units", type=int, default=6)
     parser.add_argument("--table", choices=("none", "lab"), default="none",
-                        help="lab: the stations around the lab's 3 x 4 table, units travelling between them")
+                        help="lab: the docks around the lab's 3 x 4 table, units travelling between them")
     parser.add_argument("--layout", choices=("asymmetric", "symmetric", "adjacent"), default="asymmetric",
-                        help="on the lab's table: the second stoppering station farther away, or as far, or the "
+                        help="on the lab's table: the second stoppering module farther away, or as far, or the "
                              "planned table's layout (with an inspector)")
     parser.add_argument("--priority", choices=("state", "slack", "fifo"), default="state",
                         help="units ranked by product state (filled open, open, closed), by slack, or by release")
     parser.add_argument("--policy", default="earliest-finish",
-                        help="how units choose stations: earliest-finish, nearest, fastest, least-loaded, weighted")
+                        help="how units choose modules: earliest-finish, nearest, fastest, least-loaded, weighted")
     parser.add_argument("--wip", type=int, default=3, help="units on the line at once")
     parser.add_argument("--scale", type=float, default=1.0, help="every time scaled (0.1: ten times faster)")
-    parser.add_argument("--fault", action="append", default=[], help="station[:n]: its first skill fails n times")
-    parser.add_argument("--take-out", action="append", default=[], help="a station taken out by an order before the batch")
+    parser.add_argument("--fault", action="append", default=[], help="module[:n]: its first skill fails n times")
+    parser.add_argument("--take-out", action="append", default=[], help="a module taken out by an order before the batch")
     parser.add_argument("--role", choices=("all", "resources", "order"), default="all")
     parser.add_argument("--transport", choices=("inprocess", "zenoh"), default="inprocess")
     parser.add_argument("--line", default="baby")

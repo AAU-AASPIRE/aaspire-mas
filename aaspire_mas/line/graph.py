@@ -8,12 +8,12 @@ of the product's bill of processes names it by **Refines**. The agents read it a
 next, not to where or how:
 
 - a **product step** (a process with Refines) and any other **work** (Loading, Unloading, Rejecting: a
-  capability a station carries out on the unit) is asked for by its required capability, in the graph's order,
-  and the station whose proposal wins does it;
+  capability a module carries out on the unit) is asked for by its required capability, in the graph's order,
+  and the module whose proposal wins does it;
 - **handling** (Occupying, Releasing, the moves) is a condition the next work needs, not work of its own: the
-  product agent makes it true when that work is asked for (it has the unit received and carried to the station
-  chosen, the station holds itself for the step it accepted, the unit is released at the end), and does nothing
-  where it already holds. So a station that wins two steps in a row keeps the unit, and the move and the claims
+  product agent makes it true when that work is asked for (it has the unit received and carried to the module
+  chosen, the module holds itself for the step it accepted, the unit is released at the end), and does nothing
+  where it already holds. So a module that wins two steps in a row keeps the unit, and the move and the claims
   the plan put between them are not carried out. ``passing()`` takes these as done when they are reached.
 
 ``read(process)`` gives the ``ProcessGraph``; ``GraphWalk`` is one unit's way through it, by the spec's rules

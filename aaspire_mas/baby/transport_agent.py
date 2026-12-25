@@ -2,27 +2,27 @@
 table, a resource like the others. It offers **Transporting** (``cap/Transporting/<name>``); its shuttles
 are its means and the units' carriers.
 
-A product agent asks it as it asks a station:
+A product agent asks it as it asks a module:
 
 | Message | From the product agent | The transport agent |
 | --- | --- | --- |
-| quote (``queryRef``) | Transporting from a station to another | **Ready** with the travel time (the route graph's, with slack) and the earliest pickup; **Unavailable** with no shuttle in service |
-| call for proposals (binding) | the leg due: to a station (``To``: its agent), to a waiting place (``wait``) or off the line (``Outfeed``), with the station's booked start and the unit's priority | a **proposal** naming the unit's shuttle (a free one on its first leg, the one nearest the Infeed's dock); a **refusal**: no shuttle free (busy: ask again), the unit's shuttle out of service, the station blocked |
-| accept | | the shuttle sets off (from the station it was held at, if any), routed among the others by priority; **informConfirm** when it is docked at the station (or waiting: with where it waits, X, Y, Rz; or unloaded at the Outfeed), **failure** if it cannot get there |
-| cancel | the leg under way is not wanted any more (it chose another station while its shuttle waited) | the shuttle stays where it is, the leg fails |
+| quote (``queryRef``) | Transporting from a dock to another | **Ready** with the travel time (the route graph's, with slack) and the earliest pickup; **Unavailable** with no shuttle in service |
+| call for proposals (binding) | the leg due: to a dock (``To``: its agent), to a waiting place (``wait``) or off the line (``Outfeed``), with the dock's booked start and the unit's priority | a **proposal** naming the unit's shuttle (a free one on its first leg, the one nearest the Infeed's dock); a **refusal**: no shuttle free (busy: ask again), the unit's shuttle out of service, the dock blocked |
+| accept | | the shuttle sets off (from the dock it was held at, if any), routed among the others by priority; **informConfirm** when it is docked at the dock (or waiting: with where it waits, X, Y, Rz; or unloaded at the Outfeed), **failure** if it cannot get there |
+| cancel | the leg under way is not wanted any more (it chose another dock while its shuttle waited) | the shuttle stays where it is, the leg fails |
 
-It quotes the travel times between the stations when asked (a quote for Transporting ``To`` any station, ``*``:
+It quotes the travel times between the docks when asked (a quote for Transporting ``To`` any dock, ``*``:
 the answer's ``Travel`` element, ``TableTravel``): each the quickest way in time from one dock to the other,
 routed alone on the route graph with its turns (a shortest path, as Dijkstra's) at the speeds of the table's AAS,
-with slack by the AAS's formula (``TravelTime``; the factor learned between two stations); a unit costs its plans
+with slack by the AAS's formula (``TravelTime``; the factor learned between two docks); a unit costs its plans
 with them, asking again once the quote has expired (``TRAVEL_SECONDS``). A unit released
 (``Released``) gives its shuttle back. Events: ``ShuttleFault`` (``unit``, ``shuttle``) when a shuttle goes
-out of service, ``StationBlocked`` when one stands on a station's dock for good (``blocked=False`` when it
-is back in service: the station is free again).
+out of service, ``DockBlocked`` when one stands on a dock for good (``blocked=False`` when it
+is back in service: the dock is free again).
 
-A shuttle holds its unit at a station from docking until its unit's next leg is accepted: the unit's
-step there happens in between. The Infeed and the Outfeed are such stations where a resource agent stands
-at them (the robot's that loads and unloads: ``stations`` names it): a unit books its loading and its
+A shuttle holds its unit at a dock from docking until its unit's next leg is accepted: the unit's
+step there happens in between. The Infeed and the Outfeed are such docks where a resource agent stands
+at them (the robot's that loads and unloads: ``docks`` names it): a unit books its loading and its
 unloading there like any step, and its first leg goes to the Infeed's dock, its last to the Outfeed's (the
 unit released there, its shuttle goes home). Where none stands, the transport agent loads (``load_s``) on
 a unit's first leg and unloads (``unload_s``) on a leg to ``Outfeed`` itself, as before 7 Dec. The table itself is behind a ``TablePort`` (``planar_port.py``): planar's
@@ -57,17 +57,17 @@ from aaspire_mas.protocols.modules import (ABORT, LINE_HALTED, PRODUCTION, RECOV
                                            kept_line)
 from aaspire_mas.protocols.planning import timing_of
 from aaspire_mas.protocols.quotes import CANNOT_DO, QUOTE, QUOTING, READY, REQUEST, UNAVAILABLE, Quote
-from aaspire_mas.protocols.travel import ANY_STATION, TravelLearning, travel_element
+from aaspire_mas.protocols.travel import ANY_DOCK, TravelLearning, travel_element
 
 from .resource import required_of
 
 TRANSPORTING = "Transporting"
 SHUTTLE_FAULT = "ShuttleFault"        # a unit's shuttle is out of service: its unit cannot go on
-STATION_BLOCKED = "StationBlocked"    # a shuttle out of service stands on a station's dock: no one can dock there;
+DOCK_BLOCKED = "DockBlocked"    # a shuttle out of service stands on a dock: no one can dock there;
                                       # blocked=False: free again (the shuttle back in service)
 TO_SERVICE = "to service"             # a person's order: {"shuttle": 2} to where it is taken off the table
 BACK_IN_SERVICE = "back in service"   # a person's order: {"shuttle": 2} cleared, to take legs again
-LEG_HELD_UP = "LegHeldUp"             # a unit's shuttle waits to get into the station of its leg (its dock taken);
+LEG_HELD_UP = "LegHeldUp"             # a unit's shuttle waits to get into the dock of its leg (its dock taken);
                                       # held=False: it moves on again
 INFEED, OUTFEED, WAIT = "Infeed", "Outfeed", "wait"
 QUOTE_SECONDS = 60.0
@@ -84,21 +84,21 @@ class TablePort(Protocol):
     def start(self, now: float) -> None: ...                                     # pragma: no cover
 
     def submit(self, shuttle: int, priority: tuple, legs: list[tuple], end: str | None, now: float) -> list[tuple]:
-        """legs: (key, station, earliest, duration, hold); the shuttle's (station, arrive, start, end)."""
+        """legs: (key, dock, earliest, duration, hold); the shuttle's (dock, arrive, start, end)."""
 
     def reroute(self, shuttle: int, legs: list[tuple], end: str | None, now: float) -> list[tuple]: ...  # pragma: no cover
 
     def go(self, shuttle: int, now: float) -> None: ...                          # pragma: no cover
 
     def tick(self, now: float) -> list[tuple]:
-        """Move the shuttles on; what happened since: (time, shuttle, what, station)."""
+        """Move the shuttles on; what happened since: (time, shuttle, what, dock)."""
 
     def idle(self, shuttle: int) -> bool: ...                                    # pragma: no cover
 
     def queue_rank(self, shuttle: int) -> int: ...                               # pragma: no cover
 
     def settling(self, shuttle: int) -> bool:
-        """Nothing left to do, but still moving up the end station's queue (ranked where it is going)."""
+        """Nothing left to do, but still moving up the end dock's queue (ranked where it is going)."""
         return False
 
     def travel(self) -> list[dict]: ...                                          # pragma: no cover
@@ -130,10 +130,10 @@ class TransportAgent(Agent):
     controls = Agent.controls + (ABORT, RECOVER, STOP_MODULE, SET_MODE, TO_SERVICE, BACK_IN_SERVICE)
     stop_seconds = 120.0                             # how long a stop waits for the legs under way
 
-    def __init__(self, address: str, port: TablePort, stations: dict[str, str], load_s: float = 2.0,
+    def __init__(self, address: str, port: TablePort, docks: dict[str, str], load_s: float = 2.0,
                  unload_s: float = 2.0, period: float = PERIOD_S, threaded: bool = False, previous=None, runtime=None,
                  learning: TravelLearning | None = None, learned: str | None = None, hands_off: float = 0.0):
-        """``stations``: resource agent -> the table's station it stands at. ``threaded``: the table on a
+        """``docks``: resource agent -> the table's dock it stands at. ``threaded``: the table on a
         thread of its own, one call at a time (on the wall clock: a plan that takes seconds must not stop
         the agents' clock; in simulated time not, its clock would run on meanwhile). ``learning``: its
         travel times learned from its own legs (``TravelLearning``; None: the table's fixed slack), saved to
@@ -143,15 +143,15 @@ class TransportAgent(Agent):
         self.threaded = threaded
         self._lock = asyncio.Lock()
         self._choosing = asyncio.Lock()              # a shuttle chosen and promised in one go (calls overlap)
-        self.port, self.stations, self.period = port, dict(stations), period
-        self.agents = {s: a for a, s in self.stations.items()}
+        self.port, self.docks, self.period = port, dict(docks), period
+        self.agents = {s: a for a, s in self.docks.items()}
         self.load_s, self.unload_s = load_s, unload_s
         self.units: dict[str, int] = {}              # unit -> its shuttle
         self.loaded: set[str] = set()                # units through the Infeed
         self.loaded_at: dict[str, float] = {}        # when each was loaded (it left the Infeed: open from then)
-        self.first_start: dict[str, float] = {}      # not loaded yet: its first station's booked start
+        self.first_start: dict[str, float] = {}      # not loaded yet: its first dock's booked start
         self.unloading: set[str] = set()             # units on a leg to ``Outfeed``: unloaded by it (none there)
-        self.performing: dict[str, tuple[I40Message, str]] = {}   # unit: (its leg's accept, station)
+        self.performing: dict[str, tuple[I40Message, str]] = {}   # unit: (its leg's accept, dock)
         self.held: set[str] = set()                                       # units whose shuttle is held up (said)
         self._resume: dict[str, tuple[I40Message, str, str]] = {}
         if previous is not None:                     # restarted after a crash: what it carried, it carries still
@@ -159,13 +159,13 @@ class TransportAgent(Agent):
             self.unloading = previous.unloading
             self._resume = dict(previous.performing)  # the legs under way: answered when they end
         self.proposed: dict[str, tuple[str, int, float, dict]] = {}   # by conversation: (unit, shuttle, until, the call)
-        self.legs: dict[str, tuple[str, asyncio.Future]] = {}    # unit: (the station its leg goes to, its end)
+        self.legs: dict[str, tuple[str, asyncio.Future]] = {}    # unit: (the dock its leg goes to, its end)
         self.out: set[int] = set()                   # shuttles out of service
         self.serving: set[int] = set()               # to the place for service, once they carry no unit
         self.served: set[int] = set()                # out of service there, for a person to take off
         self.hands_off = hands_off
         self.resting: dict[int, float] = {}          # back in service: still until then (the person's hands)
-        self.blocked: set[str] = set()               # stations blocked for good
+        self.blocked: set[str] = set()               # docks blocked for good
         self.events = Events(self)
         self.context.update(resource=address)
         self.learning, self.learned = learning, learned
@@ -177,7 +177,7 @@ class TransportAgent(Agent):
             for kept in ("out", "serving", "served", "blocked", "resting"):      # (the table has them out still)
                 setattr(self, kept, getattr(previous, kept, getattr(self, kept)))
         self.on_layout = None                              # told once a new route layout is taken (or not): ``lay_out``
-        self.last_station: dict[str, str | None] = {}     # unit -> the station its shuttle left (its leg's start)
+        self.last_dock: dict[str, str | None] = {}     # unit -> the dock its shuttle left (its leg's start)
         self.was_held: set[str] = set()                    # units held up on their leg under way
         if learning is not None and hasattr(port, "factors"):
             port.factors.update(learning.factors())
@@ -192,7 +192,7 @@ class TransportAgent(Agent):
 
     def describe(self) -> dict:
         return {"offers": [TRANSPORTING], "shuttles": self.port.shuttles, "units": self.units,
-                "stations": self.stations, "out": sorted(self.out)}
+                "docks": self.docks, "out": sorted(self.out)}
 
     async def prepare(self) -> None:
         self.port.start(self.clock.now())
@@ -202,7 +202,7 @@ class TransportAgent(Agent):
             self.add_behaviour(behaviour)
         await serve_calls(self, self.key())
         self._released = await self.events.subscribe(RELEASED, history=False)
-        self.publishes(f"events/{SHUTTLE_FAULT}/{self.address}", f"events/{STATION_BLOCKED}/{self.address}",
+        self.publishes(f"events/{SHUTTLE_FAULT}/{self.address}", f"events/{DOCK_BLOCKED}/{self.address}",
                        f"events/{LEG_HELD_UP}/{self.address}")
         line = await kept_line(self)                      # started while the line is stopped or not in Production
         if line.get("mode") in UNIT_MODES:
@@ -212,12 +212,12 @@ class TransportAgent(Agent):
         if self.table_state == "Aborted":                 # (aborted while it was away: the table was not told)
             await self._abort_table()
         await self.publish_state()
-        for unit, (accept, station) in self._resume.items():   # the table carries them on meanwhile
-            self.spawn(self._answer_when_there(unit, accept, station), f"leg of {unit}")
+        for unit, (accept, dock) in self._resume.items():   # the table carries them on meanwhile
+            self.spawn(self._answer_when_there(unit, accept, dock), f"leg of {unit}")
         self._resume = {}
 
     async def lay_out(self, spec: dict) -> None:
-        """The stations stand elsewhere now: the table takes this route layout as soon as it can (the port's
+        """The docks stand elsewhere now: the table takes this route layout as soon as it can (the port's
         ``lay_out``); ``on_layout(taken, why)`` then."""
         await self._table(self.port.lay_out, spec)
 
@@ -227,9 +227,9 @@ class TransportAgent(Agent):
             moved = {s for s in why.split(", ") if s}
             if self.learning is not None:                 # learned of the way to where it stood
                 self.learning.samples = {k: v for k, v in self.learning.samples.items() if not moved & set(k)}
-            for unit, (station, _) in list(self.legs.items()):
-                if station != WAIT and station not in self.port.graph.stations:
-                    self._end(unit, error=f"{self.agents.get(station, station)} is no longer on the table")
+            for unit, (dock, _) in list(self.legs.items()):
+                if dock != WAIT and dock not in self.port.graph.docks:
+                    self._end(unit, error=f"{self.agents.get(dock, dock)} is no longer on the table")
             if self.serving and getattr(self.port, "service", None) is None:       # no place for it any more
                 self.serving.clear()
                 await self.publish_state()
@@ -246,13 +246,13 @@ class TransportAgent(Agent):
     def _owner(self, shuttle: int) -> str | None:
         return next((u for u, s in self.units.items() if s == shuttle), None)
 
-    def _station(self, to: str) -> str:
+    def _dock(self, to: str) -> str:
         if to in (OUTFEED, WAIT, INFEED):
             return to
-        station = self.stations.get(to)
-        if station is None:
-            raise LegFailed(f"{to} is at no station of the table")
-        return station
+        dock = self.docks.get(to)
+        if dock is None:
+            raise LegFailed(f"{to} is at no dock of the table")
+        return dock
 
     # Quotes ------------------------------------------------------------------------------
 
@@ -268,20 +268,20 @@ class TransportAgent(Agent):
         elif (why := self.out_of_production()) or not in_service:
             quote = Quote(UNAVAILABLE, self.address, self.address, valid_until=now + QUOTE_SECONDS,
                           reasons=[why or "no shuttle in service"])
-        elif str(values.get("To") or "") == ANY_STATION:                 # every leg's time, for a unit's plans
+        elif str(values.get("To") or "") == ANY_DOCK:                 # every leg's time, for a unit's plans
             quote = Quote(READY, self.address, self.address, valid_until=now + TRAVEL_SECONDS)
             quote.skill = TRANSPORTING
             legs = await self._table(self.port.travel)
             return message.answer(QUOTE, [quote.element(), travel_element(legs)], quotes.PROVIDER)
         else:
             after, _, _ = timing_of(message.elements)
-            times = {(t["fromStation"], t["toStation"]): t["seconds"] for t in await self._table(self.port.travel)}
+            times = {(t["fromDock"], t["toDock"]): t["seconds"] for t in await self._table(self.port.travel)}
             frm, to = str(values.get("From") or INFEED), str(values.get("To") or "")
-            seconds = times.get((self.stations.get(frm, frm), self.stations.get(to, to)), 5.0)
+            seconds = times.get((self.docks.get(frm, frm), self.docks.get(to, to)), 5.0)
             quote = Quote(READY, self.address, self.address, valid_until=now + QUOTE_SECONDS)
             quote.skill, quote.duration, quote.earliest = TRANSPORTING, seconds, max(after, now)
             unit = str(message.context.get("unit") or message.sender)
-            if self.stations.get(to, to) == INFEED and unit not in self.units:   # on no shuttle yet: picked up
+            if self.docks.get(to, to) == INFEED and unit not in self.units:   # on no shuttle yet: picked up
                 pickup = await self._pickup()
                 if pickup is not None:
                     quote.duration, quote.earliest = 0.0, max(after, now + pickup)
@@ -300,10 +300,10 @@ class TransportAgent(Agent):
         unit = str(call.context.get("unit") or call.sender)
         to = str(values.get("To") or "")
         try:
-            station = self._station(to)
+            dock = self._dock(to)
         except LegFailed as e:
             return call.answer(b.REFUSE, _reason(str(e)), b.PROVIDER)
-        if station in self.blocked:
+        if dock in self.blocked:
             return call.answer(b.REFUSE, _reason(f"{to} is blocked (a shuttle out of service on its dock)"), b.PROVIDER)
         shuttle = self.units.get(unit)
         if shuttle is not None and shuttle in self.out:
@@ -311,7 +311,7 @@ class TransportAgent(Agent):
         if shuttle is not None and shuttle in self._resting():
             return call.answer(b.REFUSE, _reason(f"its shuttle {shuttle} is just back in service: hands off until "
                                                  f"{self.resting[shuttle]:.0f}", busy=True), b.PROVIDER)
-        if shuttle is None and station == OUTFEED:     # never loaded: nothing to carry off
+        if shuttle is None and dock == OUTFEED:     # never loaded: nothing to carry off
             return call.answer(b.REFUSE, _reason("it is on no shuttle"), b.PROVIDER)
         async with self._choosing:
             # Chosen and promised (proposed) in one go: on the wall clock the table answers on its thread,
@@ -461,11 +461,11 @@ class TransportAgent(Agent):
         if self.hands_off > 0:
             self.resting[shuttle] = self.clock.now() + self.hands_off
         self.trace("table", event="back", shuttle=shuttle, hands_off=self.hands_off)
-        for station in freed:
-            self.blocked.discard(station)
-            self.trace("table", event="unblocked", shuttle=shuttle, station=station)
-            if station in self.agents:
-                await self.events.publish(STATION_BLOCKED, agent=self.agents[station], station=station,
+        for dock in freed:
+            self.blocked.discard(dock)
+            self.trace("table", event="unblocked", shuttle=shuttle, dock=dock)
+            if dock in self.agents:
+                await self.events.publish(DOCK_BLOCKED, agent=self.agents[dock], dock=dock,
                                           shuttle=shuttle, blocked=False)
         await self.publish_state()
         return None
@@ -532,32 +532,32 @@ class TransportAgent(Agent):
         if why := self.out_of_production():                  # stopped or aborted since it proposed
             raise LegFailed(why)
         to = str(values.get("To") or "")
-        station = self._station(to)
+        dock = self._dock(to)
         start = float(values.get("Start") or 0.0)
         duration = float(values.get("Duration") or 0.0)
         priority = str(values.get("Priority") or "")
         priority_key = tuple(json.loads(priority)) if priority else (math.inf,)
         self.units[unit] = shuttle
-        if unit not in self.loaded and station not in (OUTFEED, WAIT):
+        if unit not in self.loaded and dock not in (OUTFEED, WAIT):
             self.first_start[unit] = start
-        # loading, where no station agent does it (else the unit's first leg goes to the Infeed's)
+        # loading, where no module's agent does it (else the unit's first leg goes to the Infeed's)
         legs = [] if unit in self.loaded or not self.loads else [(f"{unit}:infeed", INFEED, 0.0, self.load_s, False)]
-        if to == OUTFEED:                                  # off the line, unloaded here (not by a station's agent)
+        if to == OUTFEED:                                  # off the line, unloaded here (not by a module's agent)
             legs.append((f"{unit}:outfeed", OUTFEED, 0.0, self.unload_s, False))
             self.unloading.add(unit)
-        elif station == WAIT:
+        elif dock == WAIT:
             legs.append((f"{unit}:wait", WAIT, 0.0, 0.0, False))
         else:
-            legs.append((f"{unit}:{to}", station, start, duration, True))
-        self.performing[unit] = (accept, station)
+            legs.append((f"{unit}:{to}", dock, start, duration, True))
+        self.performing[unit] = (accept, dock)
         self.was_held.discard(unit)
-        await self._table(self.port.go, shuttle, self.clock.now())          # held at a station: it leaves now
+        await self._table(self.port.go, shuttle, self.clock.now())          # held at a dock: it leaves now
         await self._table(self.port.submit, shuttle, priority_key, legs, INFEED, self.clock.now())
-        self.trace("table", event="leg", unit=unit, shuttle=shuttle, to=to, station=station)
-        return await self._there(unit, station)
+        self.trace("table", event="leg", unit=unit, shuttle=shuttle, to=to, dock=dock)
+        return await self._there(unit, dock)
 
     async def cancelled(self, message: I40Message) -> None:
-        """A leg under way its unit no longer wants (it chose another station while its shuttle waited): stopped."""
+        """A leg under way its unit no longer wants (it chose another dock while its shuttle waited): stopped."""
         for unit, (accept, _) in list(self.performing.items()):
             if accept.conversation == message.conversation:
                 await self._give_back(unit)
@@ -569,13 +569,13 @@ class TransportAgent(Agent):
         if ended is None or ended.done() or shuttle is None:
             return
         await self._table(self.port.reroute, shuttle, [], INFEED, self.clock.now())
-        self.trace("table", event="given back", shuttle=shuttle, station=target, unit=unit)
+        self.trace("table", event="given back", shuttle=shuttle, dock=target, unit=unit)
         self._end(unit, error="its unit cancelled the leg (it chose again)")
 
-    async def _there(self, unit: str, station: str) -> list[dict]:
+    async def _there(self, unit: str, dock: str) -> list[dict]:
         """Until the unit's leg has ended: its result (raises if it failed)."""
         ended = asyncio.get_running_loop().create_future()
-        self.legs[unit] = (station, ended)
+        self.legs[unit] = (dock, ended)
         started = self.clock.now()
         try:
             await ended
@@ -589,7 +589,7 @@ class TransportAgent(Agent):
             raise
         self.legs.pop(unit, None)
         self.performing.pop(unit, None)
-        await self._learn(unit, station, self.clock.now() - started)
+        await self._learn(unit, dock, self.clock.now() - started)
         shuttle = self.units.get(unit)
         if unit in self.unloading:                                   # unloaded: the shuttle goes home
             self.unloading.discard(unit)
@@ -597,42 +597,42 @@ class TransportAgent(Agent):
             self.loaded.discard(unit)
         where = []
         pose = getattr(self.port, "pose", None)
-        if station == WAIT and shuttle is not None and pose is not None:     # at a waiting place: where it is
+        if dock == WAIT and shuttle is not None and pose is not None:     # at a waiting place: where it is
             found = await self._table(pose, shuttle)
             if found is not None:
                 where = [_prop(k, round(float(v), 1)) for k, v in zip(("X", "Y", "Rz"), found)]
         return [{"modelType": "SubmodelElementCollection", "idShort": "Result", "value": [
-            _prop("Shuttle", int(shuttle) if shuttle is not None else -1), _prop("Station", station),
+            _prop("Shuttle", int(shuttle) if shuttle is not None else -1), _prop("Dock", dock),
             _prop("Seconds", round(self.clock.now() - started, 3)), *where]}]
 
-    async def _learn(self, unit: str, station: str, took: float) -> None:
-        """A leg from one station to another, not held up on its way: counted for that pair's travel time
+    async def _learn(self, unit: str, dock: str, took: float) -> None:
+        """A leg from one dock to another, not held up on its way: counted for that pair's travel time
         (``TravelLearning``); quoted with the new factor once it has changed."""
-        frm, self.last_station[unit] = self.last_station.get(unit), (station if station not in (WAIT, OUTFEED) else None)
-        if self.learning is None or not hasattr(self.port, "factors") or frm is None or frm == station                 or unit in self.was_held:
+        frm, self.last_dock[unit] = self.last_dock.get(unit), (dock if dock not in (WAIT, OUTFEED) else None)
+        if self.learning is None or not hasattr(self.port, "factors") or frm is None or frm == dock                 or unit in self.was_held:
             return
-        route = (await self._table(self.port.route_seconds)).get((frm, station), 0.0)
-        before = self.port.factor(frm, station)
-        found = self.learning.observe(frm, station, route, took)
-        self.trace("table", event="travel", unit=unit, frm=frm, station=station, took=round(took, 3),
+        route = (await self._table(self.port.route_seconds)).get((frm, dock), 0.0)
+        before = self.port.factor(frm, dock)
+        found = self.learning.observe(frm, dock, route, took)
+        self.trace("table", event="travel", unit=unit, frm=frm, dock=dock, took=round(took, 3),
                    route=round(route, 3), counted=found is not None, factor=round(found or before, 3))
         if found is None or abs(found - before) < 0.02:
             return
-        self.port.factors[(frm, station)] = found
+        self.port.factors[(frm, dock)] = found
         if self.learned:
             self.learning.save(self.learned)
 
-    async def _answer_when_there(self, unit: str, accept: I40Message, station: str) -> None:
+    async def _answer_when_there(self, unit: str, accept: I40Message, dock: str) -> None:
         """A leg its last incarnation accepted: answered on the same conversation when it ends."""
-        self.performing[unit] = (accept, station)
+        self.performing[unit] = (accept, dock)
         try:
-            answer = accept.answer(b.DONE, await self._there(unit, station), b.PROVIDER)
+            answer = accept.answer(b.DONE, await self._there(unit, dock), b.PROVIDER)
         except Exception as e:  # noqa: BLE001 (the unit is told why)
             answer = accept.answer(b.FAILED, _reason(f"{type(e).__name__}: {e}"), b.PROVIDER)
         await self.send(answer)
 
-    def _end(self, unit: str | None, station: str | None = None, error: str | None = None) -> None:
-        """A unit's leg ended: there (its station reached), or failed."""
+    def _end(self, unit: str | None, dock: str | None = None, error: str | None = None) -> None:
+        """A unit's leg ended: there (its dock reached), or failed."""
         if unit is None or unit not in self.legs:
             return
         target, ended = self.legs[unit]
@@ -640,39 +640,39 @@ class TransportAgent(Agent):
             return
         if error is not None:
             ended.set_exception(LegFailed(error))
-        elif station == target:
-            ended.set_result(station)
+        elif dock == target:
+            ended.set_result(dock)
 
     # the table moving ---------------------------------------------------------------------------------
 
     async def tick(self) -> None:
         if self.threaded and self._lock.locked():
             return                                        # the table busy (a plan): this tick passed over
-        for when, shuttle, what, station in await self._table(self.port.tick, self.clock.now()):
+        for when, shuttle, what, dock in await self._table(self.port.tick, self.clock.now()):
             unit = self._owner(shuttle)
             if what in ("laid out", "layout refused"):
-                await self._laid_out(what == "laid out", str(station))
+                await self._laid_out(what == "laid out", str(dock))
             elif what == "arrived":
-                self.trace("table", event="docked", shuttle=shuttle, station=station, unit=unit)
-                if station != OUTFEED or unit not in self.unloading:     # (unloaded by it: once it has left)
-                    self._end(unit, station)
+                self.trace("table", event="docked", shuttle=shuttle, dock=dock, unit=unit)
+                if dock != OUTFEED or unit not in self.unloading:     # (unloaded by it: once it has left)
+                    self._end(unit, dock)
             elif what == "left":
-                if station == INFEED and unit is not None:
+                if dock == INFEED and unit is not None:
                     self.loaded.add(unit)
                     self.first_start.pop(unit, None)
                     self.loaded_at.setdefault(unit, when)
-                if station == OUTFEED:
+                if dock == OUTFEED:
                     self._end(unit, OUTFEED)                  # unloaded
-                self.trace("table", event="left", shuttle=shuttle, station=station, unit=unit)
+                self.trace("table", event="left", shuttle=shuttle, dock=dock, unit=unit)
             elif what == "blocked":
-                self.blocked.add(station)
-                self.trace("table", event="blocked", shuttle=shuttle, station=station)
+                self.blocked.add(dock)
+                self.trace("table", event="blocked", shuttle=shuttle, dock=dock)
                 for other, (target, _) in list(self.legs.items()):
-                    if target == station and self.units.get(other) != shuttle:
-                        self._end(other, error=f"{self.agents.get(station, station)} is blocked (a shuttle out "
+                    if target == dock and self.units.get(other) != shuttle:
+                        self._end(other, error=f"{self.agents.get(dock, dock)} is blocked (a shuttle out "
                                                f"of service on its dock)")
-                if station in self.agents:
-                    await self.events.publish(STATION_BLOCKED, agent=self.agents[station], station=station,
+                if dock in self.agents:
+                    await self.events.publish(DOCK_BLOCKED, agent=self.agents[dock], dock=dock,
                                               shuttle=shuttle)
             elif what == "served":
                 self.serving.discard(shuttle)
@@ -683,19 +683,19 @@ class TransportAgent(Agent):
             elif what == "out":
                 self.out.add(shuttle)
                 self.serving.discard(shuttle)
-                self.trace("table", event="out", shuttle=shuttle, detail=str(station), unit=unit)
-                self._end(unit, error=f"its shuttle {shuttle} is out of service ({station})")
+                self.trace("table", event="out", shuttle=shuttle, detail=str(dock), unit=unit)
+                self._end(unit, error=f"its shuttle {shuttle} is out of service ({dock})")
                 if unit is not None:
-                    await self.events.publish(SHUTTLE_FAULT, unit=unit, shuttle=shuttle, detail=str(station))
+                    await self.events.publish(SHUTTLE_FAULT, unit=unit, shuttle=shuttle, detail=str(dock))
             elif what in ("late", "planned", "unplanned", "fault", "refused", "abandoned"):
-                self.trace("table", event=what, shuttle=shuttle, detail=str(station), unit=unit)
+                self.trace("table", event=what, shuttle=shuttle, detail=str(dock), unit=unit)
         if self.serving:
             await self._empty_to_service()
         await self._held_up()
         await self._in_order()
 
     async def _held_up(self) -> None:
-        """A unit's shuttle waiting to get into the station of its leg (``port.held_up``): said once each time
+        """A unit's shuttle waiting to get into the dock of its leg (``port.held_up``): said once each time
         (``LegHeldUp``), so that the unit can choose again, and once when it moves on (``held=False``: live,
         3 Dec, a unit chose again on its way, its shuttle long moving, from the times of where it had been
         held). Not for the Outfeed: there is no other."""
@@ -705,10 +705,10 @@ class TransportAgent(Agent):
         self.held &= set(self.legs)                       # (a leg ended: its unit no longer held)
         shuttles = {unit: self.units.get(unit) for unit in self.legs}
         # every unit's in one call on the table (on its thread: one hop, not one a unit, each waiting its turn)
-        stations = await self._table(lambda: {u: held_up(s) if s is not None else None for u, s in shuttles.items()})
+        docks = await self._table(lambda: {u: held_up(s) if s is not None else None for u, s in shuttles.items()})
         for unit, shuttle in shuttles.items():
-            station = stations[unit]
-            if station in (None, OUTFEED):
+            dock = docks[unit]
+            if dock in (None, OUTFEED):
                 if unit in self.held:
                     self.held.discard(unit)
                     self.trace("table", event="moves on", shuttle=shuttle, unit=unit)
@@ -716,18 +716,18 @@ class TransportAgent(Agent):
             elif unit not in self.held:
                 self.held.add(unit)
                 self.was_held.add(unit)
-                self.trace("table", event="held up", shuttle=shuttle, station=station, unit=unit)
-                # with the travel from where its shuttle is now to each station, for the unit's choice
+                self.trace("table", event="held up", shuttle=shuttle, dock=dock, unit=unit)
+                # with the travel from where its shuttle is now to each dock, for the unit's choice
                 times = await self._table(self.port.travel_from, shuttle) if hasattr(self.port, "travel_from") else {}
-                await self.events.publish(LEG_HELD_UP, unit=unit, shuttle=shuttle, station=station, held=True,
-                                          agent=self.agents.get(station, station),
+                await self.events.publish(LEG_HELD_UP, unit=unit, shuttle=shuttle, dock=dock, held=True,
+                                          agent=self.agents.get(dock, dock),
                                           times={self.agents.get(s, s): t for s, t in times.items()})
 
     async def _in_order(self) -> None:
         """The Infeed's queue in the order of the units' plans: of the units waiting there to be loaded
-        (their shuttles standing in it, empty, so one as good as another), the one whose first station is
+        (their shuttles standing in it, empty, so one as good as another), the one whose first dock is
         booked soonest on the shuttle nearest the dock (the queue goes in its order, so a unit on a shuttle
-        further back would keep a free station waiting). Swapped where not."""
+        further back would keep a free dock waiting). Swapped where not."""
         swappable = getattr(self.port, "swappable", None)
         waiting = {u: s for u, s in self.units.items() if u not in self.loaded and u in self.first_start}
         if len(waiting) < 2 or swappable is None:

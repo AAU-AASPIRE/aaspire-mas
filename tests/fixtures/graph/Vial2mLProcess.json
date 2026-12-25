@@ -307,7 +307,7 @@
        },
        "value": [
         {
-         "idShort": "CappingStation",
+         "idShort": "CappingModule",
          "description": [
           {
            "language": "en",
@@ -370,7 +370,7 @@
             "keys": [
              {
               "type": "AssetAdministrationShell",
-              "value": "https://smartproductionlab.aau.dk/aas/types/CappingStation"
+              "value": "https://smartproductionlab.aau.dk/aas/types/CappingModule"
              }
             ]
            }
@@ -737,7 +737,7 @@
          ]
         },
         {
-         "idShort": "InspectionStation",
+         "idShort": "InspectionModule",
          "description": [
           {
            "language": "en",
@@ -800,7 +800,7 @@
             "keys": [
              {
               "type": "AssetAdministrationShell",
-              "value": "https://smartproductionlab.aau.dk/aas/types/InspectionStation"
+              "value": "https://smartproductionlab.aau.dk/aas/types/InspectionModule"
              }
             ]
            }
@@ -808,7 +808,7 @@
          ]
         },
         {
-         "idShort": "LoadingStation",
+         "idShort": "LoadingModule",
          "description": [
           {
            "language": "en",
@@ -871,7 +871,7 @@
             "keys": [
              {
               "type": "AssetAdministrationShell",
-              "value": "https://smartproductionlab.aau.dk/aas/types/LoadingStation"
+              "value": "https://smartproductionlab.aau.dk/aas/types/LoadingModule"
              }
             ]
            }
@@ -950,7 +950,7 @@
          ]
         },
         {
-         "idShort": "StopperingStation",
+         "idShort": "StopperingModule",
          "description": [
           {
            "language": "en",
@@ -1013,7 +1013,7 @@
             "keys": [
              {
               "type": "AssetAdministrationShell",
-              "value": "https://smartproductionlab.aau.dk/aas/types/StopperingStation"
+              "value": "https://smartproductionlab.aau.dk/aas/types/StopperingModule"
              }
             ]
            }
@@ -1021,7 +1021,7 @@
          ]
         },
         {
-         "idShort": "UnloadingStation",
+         "idShort": "UnloadingModule",
          "description": [
           {
            "language": "en",
@@ -1084,7 +1084,7 @@
             "keys": [
              {
               "type": "AssetAdministrationShell",
-              "value": "https://smartproductionlab.aau.dk/aas/types/UnloadingStation"
+              "value": "https://smartproductionlab.aau.dk/aas/types/UnloadingModule"
              }
             ]
            }
@@ -1322,7 +1322,7 @@
                },
                {
                 "type": "SubmodelElementCollection",
-                "value": "CappingStation"
+                "value": "CappingModule"
                }
               ]
              }
@@ -1623,7 +1623,7 @@
                },
                {
                 "type": "SubmodelElementCollection",
-                "value": "InspectionStation"
+                "value": "InspectionModule"
                }
               ]
              }
@@ -2277,7 +2277,7 @@
                },
                {
                 "type": "SubmodelElementCollection",
-                "value": "LoadingStation"
+                "value": "LoadingModule"
                }
               ]
              }
@@ -2603,7 +2603,7 @@
                    },
                    {
                     "type": "SubmodelElementCollection",
-                    "value": "LoadingStation"
+                    "value": "LoadingModule"
                    }
                   ]
                  }
@@ -3141,7 +3141,7 @@
                    },
                    {
                     "type": "SubmodelElementCollection",
-                    "value": "StopperingStation"
+                    "value": "StopperingModule"
                    }
                   ]
                  }
@@ -3410,7 +3410,7 @@
                    },
                    {
                     "type": "SubmodelElementCollection",
-                    "value": "CappingStation"
+                    "value": "CappingModule"
                    }
                   ]
                  }
@@ -3679,7 +3679,7 @@
                    },
                    {
                     "type": "SubmodelElementCollection",
-                    "value": "UnloadingStation"
+                    "value": "UnloadingModule"
                    }
                   ]
                  }
@@ -3948,7 +3948,7 @@
                    },
                    {
                     "type": "SubmodelElementCollection",
-                    "value": "InspectionStation"
+                    "value": "InspectionModule"
                    }
                   ]
                  }
@@ -4217,7 +4217,7 @@
                    },
                    {
                     "type": "SubmodelElementCollection",
-                    "value": "UnloadingStation"
+                    "value": "UnloadingModule"
                    }
                   ]
                  }
@@ -4252,7 +4252,7 @@
          ]
         },
         {
-         "idShort": "Occupying_CappingStation",
+         "idShort": "Occupying_CappingModule",
          "description": [
           {
            "language": "en",
@@ -4408,7 +4408,7 @@
                },
                {
                 "type": "SubmodelElementCollection",
-                "value": "CappingStation"
+                "value": "CappingModule"
                }
               ]
              }
@@ -4748,7 +4748,7 @@
          ]
         },
         {
-         "idShort": "Occupying_InspectionStation",
+         "idShort": "Occupying_InspectionModule",
          "description": [
           {
            "language": "en",
@@ -4904,7 +4904,7 @@
                },
                {
                 "type": "SubmodelElementCollection",
-                "value": "InspectionStation"
+                "value": "InspectionModule"
                }
               ]
              }
@@ -4996,7 +4996,7 @@
          ]
         },
         {
-         "idShort": "Occupying_LoadingStation",
+         "idShort": "Occupying_LoadingModule",
          "description": [
           {
            "language": "en",
@@ -5152,7 +5152,7 @@
                },
                {
                 "type": "SubmodelElementCollection",
-                "value": "LoadingStation"
+                "value": "LoadingModule"
                }
               ]
              }
@@ -5244,7 +5244,7 @@
          ]
         },
         {
-         "idShort": "Occupying_StopperingStation",
+         "idShort": "Occupying_StopperingModule",
          "description": [
           {
            "language": "en",
@@ -5400,7 +5400,7 @@
                },
                {
                 "type": "SubmodelElementCollection",
-                "value": "StopperingStation"
+                "value": "StopperingModule"
                }
               ]
              }
@@ -5492,7 +5492,7 @@
          ]
         },
         {
-         "idShort": "Occupying_UnloadingStation",
+         "idShort": "Occupying_UnloadingModule",
          "description": [
           {
            "language": "en",
@@ -5648,7 +5648,7 @@
                },
                {
                 "type": "SubmodelElementCollection",
-                "value": "UnloadingStation"
+                "value": "UnloadingModule"
                }
               ]
              }
@@ -5906,7 +5906,7 @@
          ]
         },
         {
-         "idShort": "Releasing_CappingStation",
+         "idShort": "Releasing_CappingModule",
          "description": [
           {
            "language": "en",
@@ -6062,7 +6062,7 @@
                },
                {
                 "type": "SubmodelElementCollection",
-                "value": "CappingStation"
+                "value": "CappingModule"
                }
               ]
              }
@@ -6402,7 +6402,7 @@
          ]
         },
         {
-         "idShort": "Releasing_InspectionStation",
+         "idShort": "Releasing_InspectionModule",
          "description": [
           {
            "language": "en",
@@ -6558,7 +6558,7 @@
                },
                {
                 "type": "SubmodelElementCollection",
-                "value": "InspectionStation"
+                "value": "InspectionModule"
                }
               ]
              }
@@ -6650,7 +6650,7 @@
          ]
         },
         {
-         "idShort": "Releasing_LoadingStation",
+         "idShort": "Releasing_LoadingModule",
          "description": [
           {
            "language": "en",
@@ -6806,7 +6806,7 @@
                },
                {
                 "type": "SubmodelElementCollection",
-                "value": "LoadingStation"
+                "value": "LoadingModule"
                }
               ]
              }
@@ -6816,7 +6816,7 @@
          ]
         },
         {
-         "idShort": "Releasing_StopperingStation",
+         "idShort": "Releasing_StopperingModule",
          "description": [
           {
            "language": "en",
@@ -6972,7 +6972,7 @@
                },
                {
                 "type": "SubmodelElementCollection",
-                "value": "StopperingStation"
+                "value": "StopperingModule"
                }
               ]
              }
@@ -7064,7 +7064,7 @@
          ]
         },
         {
-         "idShort": "Releasing_UnloadingStation",
+         "idShort": "Releasing_UnloadingModule",
          "description": [
           {
            "language": "en",
@@ -7220,7 +7220,7 @@
                },
                {
                 "type": "SubmodelElementCollection",
-                "value": "UnloadingStation"
+                "value": "UnloadingModule"
                }
               ]
              }
@@ -7605,7 +7605,7 @@
                },
                {
                 "type": "SubmodelElementCollection",
-                "value": "StopperingStation"
+                "value": "StopperingModule"
                }
               ]
              }
@@ -7853,7 +7853,7 @@
                },
                {
                 "type": "SubmodelElementCollection",
-                "value": "UnloadingStation"
+                "value": "UnloadingModule"
                }
               ]
              }
@@ -8038,7 +8038,7 @@
          }
         },
         {
-         "idShort": "Capping_Releasing_CappingStation",
+         "idShort": "Capping_Releasing_CappingModule",
          "description": [
           {
            "language": "en",
@@ -8104,7 +8104,7 @@
            },
            {
             "type": "SubmodelElementCollection",
-            "value": "Releasing_CappingStation"
+            "value": "Releasing_CappingModule"
            }
           ]
          }
@@ -8223,7 +8223,7 @@
          ]
         },
         {
-         "idShort": "Capture_Releasing_InspectionStation",
+         "idShort": "Capture_Releasing_InspectionModule",
          "description": [
           {
            "language": "en",
@@ -8289,7 +8289,7 @@
            },
            {
             "type": "SubmodelElementCollection",
-            "value": "Releasing_InspectionStation"
+            "value": "Releasing_InspectionModule"
            }
           ]
          },
@@ -8449,7 +8449,7 @@
          ]
         },
         {
-         "idShort": "Filling_Occupying_CappingStation",
+         "idShort": "Filling_Occupying_CappingModule",
          "description": [
           {
            "language": "en",
@@ -8515,7 +8515,7 @@
            },
            {
             "type": "SubmodelElementCollection",
-            "value": "Occupying_CappingStation"
+            "value": "Occupying_CappingModule"
            }
           ]
          },
@@ -8562,7 +8562,7 @@
          ]
         },
         {
-         "idShort": "Filling_Occupying_InspectionStation",
+         "idShort": "Filling_Occupying_InspectionModule",
          "description": [
           {
            "language": "en",
@@ -8628,7 +8628,7 @@
            },
            {
             "type": "SubmodelElementCollection",
-            "value": "Occupying_InspectionStation"
+            "value": "Occupying_InspectionModule"
            }
           ]
          },
@@ -8675,7 +8675,7 @@
          ]
         },
         {
-         "idShort": "Filling_Occupying_StopperingStation",
+         "idShort": "Filling_Occupying_StopperingModule",
          "description": [
           {
            "language": "en",
@@ -8741,7 +8741,7 @@
            },
            {
             "type": "SubmodelElementCollection",
-            "value": "Occupying_StopperingStation"
+            "value": "Occupying_StopperingModule"
            }
           ]
          },
@@ -8901,7 +8901,7 @@
          ]
         },
         {
-         "idShort": "Filling_Releasing_LoadingStation",
+         "idShort": "Filling_Releasing_LoadingModule",
          "description": [
           {
            "language": "en",
@@ -8967,7 +8967,7 @@
            },
            {
             "type": "SubmodelElementCollection",
-            "value": "Releasing_LoadingStation"
+            "value": "Releasing_LoadingModule"
            }
           ]
          },
@@ -9518,7 +9518,7 @@
          }
         },
         {
-         "idShort": "MoveToPosition_7_Occupying_UnloadingStation",
+         "idShort": "MoveToPosition_7_Occupying_UnloadingModule",
          "description": [
           {
            "language": "en",
@@ -9584,7 +9584,7 @@
            },
            {
             "type": "SubmodelElementCollection",
-            "value": "Occupying_UnloadingStation"
+            "value": "Occupying_UnloadingModule"
            }
           ]
          }
@@ -9662,7 +9662,7 @@
          }
         },
         {
-         "idShort": "Occupying_CappingStation_Capping",
+         "idShort": "Occupying_CappingModule_Capping",
          "description": [
           {
            "language": "en",
@@ -9707,7 +9707,7 @@
            },
            {
             "type": "SubmodelElementCollection",
-            "value": "Occupying_CappingStation"
+            "value": "Occupying_CappingModule"
            }
           ]
          },
@@ -9806,7 +9806,7 @@
          }
         },
         {
-         "idShort": "Occupying_InspectionStation_Capture",
+         "idShort": "Occupying_InspectionModule_Capture",
          "description": [
           {
            "language": "en",
@@ -9851,7 +9851,7 @@
            },
            {
             "type": "SubmodelElementCollection",
-            "value": "Occupying_InspectionStation"
+            "value": "Occupying_InspectionModule"
            }
           ]
          },
@@ -9878,7 +9878,7 @@
          }
         },
         {
-         "idShort": "Occupying_LoadingStation_Loading",
+         "idShort": "Occupying_LoadingModule_Loading",
          "description": [
           {
            "language": "en",
@@ -9923,7 +9923,7 @@
            },
            {
             "type": "SubmodelElementCollection",
-            "value": "Occupying_LoadingStation"
+            "value": "Occupying_LoadingModule"
            }
           ]
          },
@@ -9950,7 +9950,7 @@
          }
         },
         {
-         "idShort": "Occupying_StopperingStation_Stoppering",
+         "idShort": "Occupying_StopperingModule_Stoppering",
          "description": [
           {
            "language": "en",
@@ -9995,7 +9995,7 @@
            },
            {
             "type": "SubmodelElementCollection",
-            "value": "Occupying_StopperingStation"
+            "value": "Occupying_StopperingModule"
            }
           ]
          },
@@ -10022,7 +10022,7 @@
          }
         },
         {
-         "idShort": "Occupying_UnloadingStation_Releasing_planarTableShuttle1",
+         "idShort": "Occupying_UnloadingModule_Releasing_planarTableShuttle1",
          "description": [
           {
            "language": "en",
@@ -10067,7 +10067,7 @@
            },
            {
             "type": "SubmodelElementCollection",
-            "value": "Occupying_UnloadingStation"
+            "value": "Occupying_UnloadingModule"
            }
           ]
          },
@@ -10094,7 +10094,7 @@
          }
         },
         {
-         "idShort": "Occupying_UnloadingStation_Unloading",
+         "idShort": "Occupying_UnloadingModule_Unloading",
          "description": [
           {
            "language": "en",
@@ -10139,7 +10139,7 @@
            },
            {
             "type": "SubmodelElementCollection",
-            "value": "Occupying_UnloadingStation"
+            "value": "Occupying_UnloadingModule"
            }
           ]
          },
@@ -10238,7 +10238,7 @@
          }
         },
         {
-         "idShort": "Releasing_CappingStation_Capture",
+         "idShort": "Releasing_CappingModule_Capture",
          "description": [
           {
            "language": "en",
@@ -10283,7 +10283,7 @@
            },
            {
             "type": "SubmodelElementCollection",
-            "value": "Releasing_CappingStation"
+            "value": "Releasing_CappingModule"
            }
           ]
          },
@@ -10382,7 +10382,7 @@
          }
         },
         {
-         "idShort": "Releasing_InspectionStation_Occupying_UnloadingStation",
+         "idShort": "Releasing_InspectionModule_Occupying_UnloadingModule",
          "description": [
           {
            "language": "en",
@@ -10427,7 +10427,7 @@
            },
            {
             "type": "SubmodelElementCollection",
-            "value": "Releasing_InspectionStation"
+            "value": "Releasing_InspectionModule"
            }
           ]
          },
@@ -10448,13 +10448,13 @@
            },
            {
             "type": "SubmodelElementCollection",
-            "value": "Occupying_UnloadingStation"
+            "value": "Occupying_UnloadingModule"
            }
           ]
          }
         },
         {
-         "idShort": "Releasing_LoadingStation_Capture",
+         "idShort": "Releasing_LoadingModule_Capture",
          "description": [
           {
            "language": "en",
@@ -10499,7 +10499,7 @@
            },
            {
             "type": "SubmodelElementCollection",
-            "value": "Releasing_LoadingStation"
+            "value": "Releasing_LoadingModule"
            }
           ]
          },
@@ -10526,7 +10526,7 @@
          }
         },
         {
-         "idShort": "Releasing_StopperingStation_Capture",
+         "idShort": "Releasing_StopperingModule_Capture",
          "description": [
           {
            "language": "en",
@@ -10571,7 +10571,7 @@
            },
            {
             "type": "SubmodelElementCollection",
-            "value": "Releasing_StopperingStation"
+            "value": "Releasing_StopperingModule"
            }
           ]
          },
@@ -10670,7 +10670,7 @@
          }
         },
         {
-         "idShort": "Stoppering_Releasing_StopperingStation",
+         "idShort": "Stoppering_Releasing_StopperingModule",
          "description": [
           {
            "language": "en",
@@ -10736,13 +10736,13 @@
            },
            {
             "type": "SubmodelElementCollection",
-            "value": "Releasing_StopperingStation"
+            "value": "Releasing_StopperingModule"
            }
           ]
          }
         },
         {
-         "idShort": "Unloading_Releasing_UnloadingStation",
+         "idShort": "Unloading_Releasing_UnloadingModule",
          "description": [
           {
            "language": "en",
@@ -10808,7 +10808,7 @@
            },
            {
             "type": "SubmodelElementCollection",
-            "value": "Releasing_UnloadingStation"
+            "value": "Releasing_UnloadingModule"
            }
           ]
          }

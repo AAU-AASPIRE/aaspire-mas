@@ -26,7 +26,7 @@ The start-up sequence of a process (docs: aaspire-internal docs/mas-startup.md):
 ``--driver pmc``, else planar's simulated table) carries the units on its shuttles, which get no resource agent of
 their own, nor does the table (the transport agent speaks as its AAS); with
 ``--table auto`` the route layout is made from where the modules' AASs place them, and made again when one moves, else
-each module stands at the station of the named layout its point is nearest (``--at`` to say it); the units are planned product agents (quotes, bookings by
+each module stands at the dock of the named layout its point is nearest (``--at`` to say it); the units are planned product agents (quotes, bookings by
 priority, travel: ``aaspire_mas.line.planned``).
 
 Skills run over the module's OPC UA (``--executor opcua``), through the AAS server and the DMP
@@ -88,7 +88,7 @@ def stop_on_terminate() -> None:
 def table_driver(args):
     """With ``--driver pmc``: Planar Motor's PMC, connected (a route layout by name checked against its table); once its shuttles are on the table (every one it has, or ``--shuttles``) and
     ``--hands-off`` seconds have passed (an operator putting them on takes their hands away), they are turned to face
-    the first station and brought to the Infeed's dock and queue, as a live planned run starts, and the table as the
+    the first dock and brought to the Infeed's dock and queue, as a live planned run starts, and the table as the
     PMC has it described on the AAS server (``describe_table``). With ``--table auto`` the route layout is made here from
     where the AASs place the modules (``args.layout``). Else None (planar's simulated table)."""
     args.layout = None
@@ -239,8 +239,8 @@ def main(argv=None) -> int:
                              "first move, the operator's hands off the table")
     parser.add_argument("--table-mqtt", metavar="URL", help="with --table: publish the table on MQTT for the web UI's live "
                         "view (mqtt://host:1883; aaspire/<line>/table, as planar-controller does where it drives it)")
-    parser.add_argument("--at", action="append", default=[], metavar="AGENT=STATION",
-                        help="with --table: a module's agent at a station of the route layout (else by its point)")
+    parser.add_argument("--at", action="append", default=[], metavar="AGENT=DOCK",
+                        help="with --table: a module's agent at a dock of the route layout (else by its point)")
     args = parser.parse_args(argv)
     try:
         return run(main_async(args))

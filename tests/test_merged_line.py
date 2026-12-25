@@ -19,7 +19,7 @@ sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(ROOT / "aseptic-li
 import example_line                                                         # noqa: E402
 from aaspire_mas import Runtime, SimClock, run                               # noqa: E402
 from aaspire_mas.baby.product import RecipeProduct, Settings                 # noqa: E402
-from aaspire_mas.line.aas import is_module, station                          # noqa: E402
+from aaspire_mas.line.aas import is_module, dock_point                          # noqa: E402
 from aaspire_mas.line.execute import SimulatedExecutor                       # noqa: E402
 from aaspire_mas.line.graph import GraphWalk, read                           # noqa: E402
 from aaspire_mas.line.resource import ResourceAgent                          # noqa: E402
@@ -40,20 +40,20 @@ def line():
     resources, _ = example_line.build()
     modules = {k: v for k, v in resources.items() if is_module(v)}
     placed = [*modules.values(), example_line.table(), example_line.line(resources)]
-    stations = {name: station(placed, name) for name in modules}
+    docks = {name: dock_point(placed, name) for name in modules}
     modules["LoadingModule"] = stand_in(modules["InspectionModule"], "LoadingModule", "Loading")
     modules["UnloadingModule"] = stand_in(modules["InspectionModule"], "UnloadingModule", "Unloading")
-    return modules, stations
+    return modules, docks
 
 
 def produce(line, results: dict, units: int = 1, seconds: float = 1.0):
-    modules, stations = line
+    modules, docks = line
     async def main():
         async with Runtime(tracer=MemoryTracer()) as runtime:
             agents = []
             for name, env in modules.items():
                 agent = ResourceAgent(name.lower(), env, lambda env: SimulatedExecutor(seconds, results=results))
-                agent.station = stations.get(name)
+                agent.dock = docks.get(name)
                 agents.append(agent)
             for agent in agents:
                 await agent.start()
@@ -76,7 +76,7 @@ def test_a_planned_vial_walks_its_process_graph_on_the_aas_lines_resource_agents
     steps = {e["node"]: e.get("refines") for e in tracer.where(kind="unit") if e.get("event") == "step"}
     assert steps["Filling"] == "Steps/Step_0000" and steps["Capture"] == "Steps/Step_0003"
     chosen = [d for d in tracer.where(kind="decision") if d["what"] == "next step"]
-    assert [d["step"] for d in chosen][:2] == ["Loading", "Filling"]       # planned, from the stations' quotes
+    assert [d["step"] for d in chosen][:2] == ["Loading", "Filling"]       # planned, from the modules' quotes
     branch = next(d for d in tracer.where(kind="decision") if d["what"] == "branch at Filling")
     assert sorted(branch["chosen"]) == sorted(branch["alternatives"])     # InTolerance: every guarded edge on
     assert verify(tracer.entries)
@@ -90,7 +90,7 @@ def test_a_planned_vial_whose_fill_is_out_of_tolerance_ends_after_filling_unfini
     assert any(e.get("what") == "not finished" for e in tracer.where(kind="unit"))
 
 
-def test_planned_vials_book_the_aas_lines_stations_around_each_other(line):
+def test_planned_vials_book_the_aas_lines_modules_around_each_other(line):
     vials, tracer = produce(line, GOOD, units=3)
     assert all(v.complete for v in vials), [[(d.step, d.outcome, d.detail) for d in v.history] for v in vials]
     fills = sorted((d.start, d.end) for v in vials for d in v.history if d.step == "Filling")
@@ -117,12 +117,12 @@ def timed(env: dict, skill: str, expression: str) -> dict:
     return env
 
 
-def test_a_station_quotes_its_skills_expected_duration_for_the_steps_own_values(line):
+def test_a_module_quotes_its_skills_expected_duration_for_the_steps_own_values(line):
     """The filling's Filling as its spec times it (needle down and up at the axis speed, the dose at the flow
     rate): the vial's 2 mL make 8.6 s, which the vial's plan and bookings count."""
-    modules, stations = line
+    modules, docks = line
     timed_line = ({**{name: untimed(env) for name, env in modules.items()},
-                   "FillingModule": timed(modules["FillingModule"], "Filling", "Volume / 1 + 6.6")}, stations)
+                   "FillingModule": timed(modules["FillingModule"], "Filling", "Volume / 1 + 6.6")}, docks)
     (vial,), tracer = produce(timed_line, GOOD)
     assert vial.complete
     planned = [o for d in tracer.where(kind="decision") if d["what"] == "next step" for o in d["plan"]
@@ -132,12 +132,12 @@ def test_a_station_quotes_its_skills_expected_duration_for_the_steps_own_values(
     assert all(o["duration"] == 0.0 for o in others)               # none in their AAS: the vial's estimate (none)
 
 
-def test_a_station_corrects_its_expected_duration_by_the_runs_it_measured(line):
+def test_a_module_corrects_its_expected_duration_by_the_runs_it_measured(line):
     """The filling expected at 8.6 s runs in 1 s (simulated): after the first vial's, the next vials' plans count
     1 s for it; the capping, which its AAS gives no time for, is quoted at what it measured too."""
-    modules, stations = line
+    modules, docks = line
     timed_line = ({**modules, "FillingModule": timed(modules["FillingModule"], "Filling", "Volume / 1 + 6.6")},
-                  stations)
+                  docks)
     vials, tracer = produce(timed_line, GOOD, units=3)
     assert all(v.complete for v in vials)
     first = min(d.end for v in vials for d in v.history if d.step == "Filling")
@@ -157,7 +157,7 @@ AT = {"LoadingModule": "Infeed", "FillingModule": "Filling", "StopperingModule":
 def on_the_table(line, results: dict, units: int = 3, shuttles: int = 3, table: str = "lab"):
     pytest.importorskip("aaspire_mas.baby.planar_port", reason="planar-controller is not beside aaspire-mas",
                         exc_type=ImportError)
-    from aaspire_mas.line.table import docks, route, settings, stations_by_pose, transport_agent
+    from aaspire_mas.line.table import docks, route, settings, docks_by_pose, transport_agent
     modules, _ = line
     async def main():
         async with Runtime(tracer=MemoryTracer()) as runtime:
@@ -165,12 +165,12 @@ def on_the_table(line, results: dict, units: int = 3, shuttles: int = 3, table: 
             agents = []
             for name, env in modules.items():
                 agent = ResourceAgent(name.lower(), env, lambda env: SimulatedExecutor(1.0, results=results))
-                agent.station = at[AT[name]]                     # placed at the lab table's stations
+                agent.dock = at[AT[name]]                     # placed at the lab table's docks
                 agents.append(agent)
             for agent in agents:
                 await agent.start()
-            stations = stations_by_pose(route(table), {a.address: a.station for a in agents})
-            transport = transport_agent("transport", table, stations, shuttles=shuttles)
+            named = docks_by_pose(route(table), {a.address: a.dock for a in agents})
+            transport = transport_agent("transport", table, named, shuttles=shuttles)
             await transport.start()
             given = settings(table, "transport")
             vials = [RecipeProduct(f"vial-{n}", [], replace(given, answer_seconds=1.0, again_seconds=0.5),
@@ -179,18 +179,18 @@ def on_the_table(line, results: dict, units: int = 3, shuttles: int = 3, table: 
                 await vial.start()
             await asyncio.wait_for(asyncio.gather(*(v.finished.wait() for v in vials)), 3600)
             await asyncio.sleep(0.5)
-            return vials, transport, stations, runtime.tracer
+            return vials, transport, named, runtime.tracer
     return run(main(), SimClock())
 
 
-def test_the_aas_lines_vials_ride_the_table_s_shuttles_from_station_to_station(line):
-    vials, transport, stations, tracer = on_the_table(line, GOOD)
-    assert stations == {name.lower(): station for name, station in AT.items()}           # by their points
+def test_the_aas_lines_vials_ride_the_table_s_shuttles_from_dock_to_dock(line):
+    vials, transport, named, tracer = on_the_table(line, GOOD)
+    assert named == {name.lower(): dock for name, dock in AT.items()}           # by their points
     for vial in vials:
         assert vial.complete, [(d.step, d.outcome, d.detail) for d in vial.history]
         assert [d.step for d in vial.history] == STEPS
         carried = [e["to"] for e in tracer.where(agent=vial.address, kind="transport") if e.get("event") == "carried"]
-        assert [t for t in carried if t != "wait"] == [d.resource for d in vial.history]   # to each step's station
+        assert [t for t in carried if t != "wait"] == [d.resource for d in vial.history]   # to each step's module
         assert vial.shuttle in transport.port.shuttles
     assert transport.port.driver.collisions == []
     assert len({v.shuttle for v in vials}) == 3                                           # each on a shuttle
@@ -199,7 +199,7 @@ def test_the_aas_lines_vials_ride_the_table_s_shuttles_from_station_to_station(l
 def test_on_the_lab_s_layout_of_today_six_vials_take_turns_on_three_shuttles_and_no_queue_blocks(line):
     """The user, 21 Dec: the docks where the modules' points are (planar-controller lab-places.json, deploy
     places.yaml of 15 Dec) and queues that block no way (lab.json's Infeed queue round the corner did). Six
-    vials, three shuttles: each vial through every station, the shuttles round again, none in another's way."""
+    vials, three shuttles: each vial through every module, the shuttles round again, none in another's way."""
     from aaspire_mas.baby.planned_line import _routes_dir
     if not (_routes_dir() / "lab-places.json").exists():
         pytest.skip("planar-controller has no lab-places.json")
@@ -232,7 +232,7 @@ def test_the_manager_puts_the_modules_on_the_table_without_an_agent_per_shuttle_
     from aaspire_mas.supervisor import Supervisor
     modules, _ = line
     shuttles = example_line.shuttles()
-    # a second inspection module beside the line, at no station (its point's station is the first one's)
+    # a second inspection module beside the line, at no dock (the dock at its point is the first one's)
     beside = stand_in(modules["InspectionModule"], "Inspection2Module", "Inspection")
     envs = [*modules.values(), beside, *shuttles.values(), example_line.table(), VIAL, PROCESS]
 
@@ -241,7 +241,7 @@ def test_the_manager_puts_the_modules_on_the_table_without_an_agent_per_shuttle_
             supervisor = Supervisor()
             await supervisor.start()
             manager = Manager("http://aas.invalid", executor="simulated", reconfigure=False, supervisor=supervisor,
-                              table="lab", at={name.lower(): station for name, station in AT.items()})
+                              table="lab", at={name.lower(): dock for name, dock in AT.items()})
             manager.server = Server(envs)
             manager.executor_for = lambda env: SimulatedExecutor(1.0, results=GOOD)
             await manager.start()
@@ -254,7 +254,7 @@ def test_the_manager_puts_the_modules_on_the_table_without_an_agent_per_shuttle_
                 await manager.stop()
     manager, resources, units, transport = run(main(), SimClock())
     assert resources == sorted([*(name.lower() for name in modules), "inspection2module"])   # none per shuttle or the table
-    assert transport.stations == {name.lower(): station for name, station in AT.items()}
+    assert transport.docks == {name.lower(): dock for name, dock in AT.items()}
     assert transport.aas_id == example_line.table()["assetAdministrationShells"][0]["id"]    # it speaks as the table
     assert len(units) == 3 and all(isinstance(u, PlannedProduct) for u in units)
     assert all(u.complete and [d.step for d in u.history] == STEPS for u in units), \
@@ -316,7 +316,7 @@ def test_the_table_as_its_pmc_has_it_is_described_on_the_aas_server():
 
 def test_the_table_quotes_its_travel_by_the_formula_in_its_aas_when_asked():
     """The user, 18 Dec: the travel times are the transport agent's quotes, asked over the agents' transport, made
-    by the formula in the table's AAS (TravelTime over the route graph's time, Route), as the stations quote their
+    by the formula in the table's AAS (TravelTime over the route graph's time, Route), as the modules quote their
     skills by theirs (ExpectedDuration)."""
     pytest.importorskip("aaspire_mas.baby.planar_port", reason="planar-controller is not beside aaspire-mas",
                         exc_type=ImportError)
@@ -325,7 +325,7 @@ def test_the_table_quotes_its_travel_by_the_formula_in_its_aas_when_asked():
     from aaspire_mas.line.table import motion, transport_agent
     from aaspire_mas.message import I40Message, new_id
     from aaspire_mas.protocols import quotes
-    from aaspire_mas.protocols.travel import ANY_STATION, legs_of
+    from aaspire_mas.protocols.travel import ANY_DOCK, legs_of
     table = example_line.table()
     entries = next(sm for sm in table["submodels"] if sm["idShort"] == "Parameters")["submodelElements"]
     formula = next(e for e in entries if e["idShort"] == "TravelTime")
@@ -340,7 +340,7 @@ def test_the_table_quotes_its_travel_by_the_formula_in_its_aas_when_asked():
             await agent.start()
             ask = I40Message(quotes.REQUEST, "vial-1", "transport", new_id(),
                              [requirement(TRANSPORTING), {"modelType": "Property", "idShort": "To", "valueType": "xs:string",
-                                                          "value": ANY_STATION}],
+                                                          "value": ANY_DOCK}],
                              quotes.REQUESTER, quotes.PROVIDER, protocol=quotes.QUOTING)
             answer = await agent.answer(ask)
             route = agent.port.route_seconds()
@@ -350,7 +350,7 @@ def test_the_table_quotes_its_travel_by_the_formula_in_its_aas_when_asked():
     quote = quotes.quotes_of([answer])[0]
     legs = legs_of(answer.elements)
     assert quote.doable and quote.valid_until > 0 and len(legs) == len(route) > 10
-    assert all(leg["seconds"] == pytest.approx(route[(leg["fromStation"], leg["toStation"])] * 2 + 1, abs=1e-3)
+    assert all(leg["seconds"] == pytest.approx(route[(leg["fromDock"], leg["toDock"])] * 2 + 1, abs=1e-3)
                for leg in legs)
 
 
@@ -409,7 +409,7 @@ def test_a_released_order_aas_is_produced_once_the_line_starts_and_its_status_wr
             supervisor = Supervisor()
             await supervisor.start()
             manager = Manager("http://aas.invalid", executor="simulated", reconfigure=False, supervisor=supervisor,
-                              table="lab", at={name.lower(): station for name, station in AT.items()})
+                              table="lab", at={name.lower(): dock for name, dock in AT.items()})
             manager.server = server = Writable(envs)
             manager.executor_for = lambda env: SimulatedExecutor(1.0, results=GOOD)
             await manager.start()
@@ -435,7 +435,7 @@ def test_a_released_order_aas_is_produced_once_the_line_starts_and_its_status_wr
 def order_manager(server, supervisor, **options):
     from aaspire_mas.line.manager import Manager
     manager = Manager("http://aas.invalid", executor="simulated", reconfigure=False, supervisor=supervisor,
-                      table="lab", at={name.lower(): station for name, station in AT.items()}, **options)
+                      table="lab", at={name.lower(): dock for name, dock in AT.items()}, **options)
     manager.server = server
     manager.executor_for = lambda env: SimulatedExecutor(1.0, results=GOOD)
     return manager

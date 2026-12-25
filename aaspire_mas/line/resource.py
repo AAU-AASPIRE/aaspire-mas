@@ -62,7 +62,7 @@ from aaspire_mas.protocols.modules import (ABORT, MODULE_FAULT, MODULE_STATE, RE
                                            Moduled, SimulatedModule, name as state_name)
 from aaspire_mas.protocols.stock import REFILL, RESTOCKED, SET_STOCK, Stocked
 from aaspire_mas.protocols.timing import SkillTiming
-from aaspire_mas.protocols.travel import Stationed
+from aaspire_mas.protocols.travel import Docked
 from aaspire_mas.protocols.quotes import (AFTER_RECONFIGURATION, BUSY, CANNOT_DO, QUOTE, QUOTING, READY,
                                           REQUEST as REQUEST_QUOTE, UNAVAILABLE, Quote)
 
@@ -137,7 +137,7 @@ class Assessment:
         self.kind, self.offer, self.reasons, self.setup, self.planned, self.busy = kind, offer, list(reasons), setup, planned, busy
 
 
-class ResourceAgent(Stocked, Moduled, Stationed, Agent):
+class ResourceAgent(Stocked, Moduled, Docked, Agent):
     kind = "resource"
     protocols = ((i40.BIDDING, ROLE), (QUOTING, quotes.PROVIDER), (BOOKING, bookings.PROVIDER))
     controls = Agent.controls + (TAKE_OUT, PUT_BACK, RECOVER, ABORT, STOP_MODULE, SET_MODE, REFILL, SET_STOCK,
@@ -162,7 +162,7 @@ class ResourceAgent(Stocked, Moduled, Stationed, Agent):
         self.busy = False
         self._skill = asyncio.Lock()                         # one skill at a time: a step's, or one on demand
         self.available = True                                # the module can be used (else: Unavailable)
-        self.station: tuple[float, float, float] | None = None   # where a shuttle hands it the product
+        self.dock: tuple[float, float, float] | None = None   # where a shuttle hands it the product
         self.custody: dict[str, float] = {}    # the product agents whose products it has: until when
         self.bookings = BookingList()
         self.timing = SkillTiming()                         # how long its skills took, beside what the AAS expects
@@ -235,7 +235,7 @@ class ResourceAgent(Stocked, Moduled, Stationed, Agent):
                 "skills": [{"name": s["idShort"], "deployment": next((e.get("value") for e in s.get("value") or []
                                                                      if e.get("idShort") == "Deployment"), None)}
                            for s in (skills or {}).get("submodelElements") or [] if isinstance(s.get("value"), list)],
-                "station": self.station}
+                "dock": self.dock}
 
     async def publish_state(self) -> None:
         now = self.clock.now()
@@ -243,7 +243,7 @@ class ResourceAgent(Stocked, Moduled, Stationed, Agent):
                  "module": state_name(self.module_state) if self.module_port() else None,
                  "mode": self.unit_mode, "taken_out": self.taken_out,
                  "connected": self.connected, "waits_for_reset": self.waits_for_reset,
-                 "station": list(self.station) if self.station else None, "stock": self.stock_state(),
+                 "dock": list(self.dock) if self.dock else None, "stock": self.stock_state(),
                  "holds": sorted(self.holds()), "bookings": [b.__dict__ for b in self.bookings.live(now)],
                  "timing": self.timing.state()}
         await self.runtime.transport.publish(f"resource/{self.address}/state", json.dumps(state).encode(),
@@ -290,7 +290,7 @@ class ResourceAgent(Stocked, Moduled, Stationed, Agent):
             return Assessment(UNAVAILABLE, reasons=[f"{self.name}'s module is {state_name(self.module_state)}{waits}"])
         found = offer(self.module, required, self.state(product, given), frozenset({OCCUPANCY}))
         if isinstance(found, Offer):
-            found.station = self.station
+            found.dock = self.dock
             if why := self.out_of_stock(found.skill):         # until refilled: a unit asks again (busy)
                 return Assessment(UNAVAILABLE, reasons=[why], busy=True)
             if not found.built and (refused := self.permitted("offer", resource=self.name, skill=found.skill, built=False)):
@@ -310,7 +310,7 @@ class ResourceAgent(Stocked, Moduled, Stationed, Agent):
         again = offer(module, required, self.state(product, given), frozenset({OCCUPANCY}))
         if not isinstance(again, Offer):
             return Assessment(CANNOT_DO, reasons=[*found, f"{skill} planned, and still: {'; '.join(again)}"])
-        again.station = self.station
+        again.dock = self.dock
         return Assessment(AFTER_RECONFIGURATION, again, setup=self.setup_seconds, planned=planned)
 
     @staticmethod
@@ -394,7 +394,7 @@ class ResourceAgent(Stocked, Moduled, Stationed, Agent):
         quote = Quote(found.kind, self.name, self.address, valid_until=now + QUOTE_SECONDS, reasons=found.reasons)
         if found.offer is not None:
             unit = request.context.get("unit") or request.sender      # bookings are the unit's, not its agent's
-            quote.skill, quote.arguments, quote.station = found.offer.skill, dict(found.offer.arguments), found.offer.station
+            quote.skill, quote.arguments, quote.dock = found.offer.skill, dict(found.offer.arguments), found.offer.dock
             own = self.timing.seconds(found.offer.skill,
                                       expected_duration(self.module, found.offer.skill, found.offer.arguments))
             quote.duration, quote.setup = own if own is not None else duration, found.setup

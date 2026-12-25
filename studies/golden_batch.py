@@ -1,13 +1,13 @@
 """The golden batch: the best the line on the planar table can do, bracketed from both sides.
 
 * **A lower bound, proven.** The batch as a scheduling problem, solved exactly (OR-Tools' CP-SAT): which
-  shuttle carries which vial and in which order, each vial's stoppering station (the slowest step, so
+  shuttle carries which vial and in which order, each vial's stoppering module (the slowest step, so
   two of them), and when every step starts.
-  * Each station does one step at a time.
+  * Each module does one step at a time.
   * A shuttle does one trip at a time: load at the Infeed, fill, stopper, cap, inspect, unload at the
     Outfeed, back to the Infeed.
   * Between two steps a shuttle needs at least its travel time alone on the table: the route graph's
-    quickest, turns included (``planar.planned``'s search with nobody else there). Where a station has
+    quickest, turns included (``planar.planned``'s search with nobody else there). Where a dock has
     no turn of its own (the Infeed, the Outfeed) the way it is turned there depends on how it came: so
     the stretch from the Inspection through the Outfeed and the Infeed to the filling, and from where a
     shuttle stands at first through the Infeed to the filling, are bounded as a whole too.
@@ -60,38 +60,38 @@ class Golden:
         readings = pb.driver_for(table, shuttles, 1.0).read()
         self.starts = {x: (g.place_at(r.x, r.y), math.degrees(r.rz)) for x, r in readings.items()}
         self.xids = sorted(self.starts)
-        inf = g.stations["Infeed"]
+        inf = g.docks["Infeed"]
         free = [p for p in inf.queue if p not in {s[0] for s in self.starts.values()}] + \
             [g.place_at(b[0] / 1000, b[1] / 1000) for b in self.spec.get("buffers", [])]
-        self.home = {x: self.starts[x][0] if self.starts[x][0] not in (inf.dock, inf.queue[0]) else free.pop(0)
+        self.home = {x: self.starts[x][0] if self.starts[x][0] not in (inf.place, inf.queue[0]) else free.pop(0)
                      for x in self.xids}
-        self.stations = sorted(set(STOPPERS) | {s for s, _ in RECIPE if s != "Stopper"})
+        self.docks = sorted(set(STOPPERS) | {s for s, _ in RECIPE if s != "Stopper"})
 
     # travel times, alone on the table ------------------------------------------------------------
 
-    def _alone(self, place, rz, station):
-        """The quickest time from ``place`` (turned ``rz``, at rest) to the start of a step at ``station``."""
+    def _alone(self, place, rz, dock):
+        """The quickest time from ``place`` (turned ``rz``, at rest) to the start of a step at ``dock``."""
         planner = Planner(self.graph, self.timing, node_limit=200_000)
-        req = Request(0, 0, place, rz, [Visit(station, 0.0, 0.0, hold=False)], end=None, t0=0.0)
+        req = Request(0, 0, place, rz, [Visit(dock, 0.0, 0.0, hold=False)], end=None, t0=0.0)
         tl = planner._route(req, Reservations(planner.margin), None)
         if tl is None:
             return INF
         return min(start for _, _, start, _ in tl.visits())
 
-    def chain(self, place, rz, stations):
-        """The quickest time from ``place`` (turned ``rz``) through ``stations`` (no time at any) to the
+    def chain(self, place, rz, docks):
+        """The quickest time from ``place`` (turned ``rz``) through ``docks`` (no time at any) to the
         start at the last."""
         planner = Planner(self.graph, self.timing, node_limit=400_000)
-        req = Request(0, 0, place, rz, [Visit(s, 0.0, 0.0, hold=False) for s in stations], end=None, t0=0.0)
+        req = Request(0, 0, place, rz, [Visit(s, 0.0, 0.0, hold=False) for s in docks], end=None, t0=0.0)
         tl = planner._route(req, Reservations(planner.margin), None)
         return INF if tl is None else max(start for _, _, start, _ in tl.visits())
 
     def chains(self):
         """{name: s}: Inspection > Outfeed > Infeed, Inspection > Outfeed > Infeed > Filling, and from
         each shuttle's place at first > Infeed > Filling."""
-        insp = self.graph.stations["Inspection"]
-        out = {"back": self.chain(insp.dock, insp.rz, ["Outfeed", "Infeed"])}
-        out["back", "Filling"] = self.chain(insp.dock, insp.rz, ["Outfeed", "Infeed", "Filling"])
+        insp = self.graph.docks["Inspection"]
+        out = {"back": self.chain(insp.place, insp.rz, ["Outfeed", "Infeed"])}
+        out["back", "Filling"] = self.chain(insp.place, insp.rz, ["Outfeed", "Infeed", "Filling"])
         for x, (p, rz) in self.starts.items():
             out["first", x] = self.chain(p, rz, ["Infeed", "Filling"])
         return out
@@ -103,16 +103,16 @@ class Golden:
         return self.timing.move(0.12, from_rest=True) + MARGIN_S + self.timing.move(0.12, from_rest=False)
 
     def travel(self):
-        """{(from, to): s} between the stations (from a dock turned as its station, or any way for a
-        station with no turn: the quickest of the four), and {xid: s} from each shuttle to the Infeed."""
+        """{(from, to): s} between the docks (from a place turned as its dock, or any way for a
+        dock with no turn: the quickest of the four), and {xid: s} from each shuttle to the Infeed."""
         g = self.graph
         t = {}
-        for a in self.stations:
-            st = g.stations[a]
+        for a in self.docks:
+            st = g.docks[a]
             turns = [st.rz] if st.rz is not None else HEADINGS
-            for b in self.stations:
+            for b in self.docks:
                 if a != b:
-                    t[a, b] = min(self._alone(st.dock, rz, b) for rz in turns)
+                    t[a, b] = min(self._alone(st.place, rz, b) for rz in turns)
         first = {x: self._alone(p, rz, "Infeed") for x, (p, rz) in self.starts.items()}
         return t, first
 
@@ -124,7 +124,7 @@ class Golden:
         ``gap`` s more between two at a dock (``infeed`` s more again at the Infeed's, where the one leaving
         turns to Filling close by as the next comes in), and the shuttles' first trips loaded in the order they stand
         in the Infeed's queue (none driving round the ones ahead). (makespan s, proven lower bound s,
-        optimal?, [{vial, shuttle, stopper, starts: {station: s}}])."""
+        optimal?, [{vial, shuttle, stopper, starts: {dock: s}}])."""
         from ortools.sat.python import cp_model
         rnd = (math.floor if bound else math.ceil)
         f = 1.0 if bound else slack
@@ -132,13 +132,13 @@ class Golden:
         tau0 = {x: int(rnd(f * v / UNIT)) for x, v in first.items()}
         chain = {k: int(rnd(f * v / UNIT)) for k, v in chains.items()}
         gap_u = int(rnd((self.handover() + (0.0 if bound else gap)) / UNIT))
-        extra = {st: 0 for st in self.stations}
+        extra = {st: 0 for st in self.docks}
         if not bound:
             extra["Infeed"] = int(math.ceil(infeed / UNIT))
         dur = {s: int(round(d / UNIT)) for s, d in RECIPE}
         horizon = int(400 / UNIT)
         m = cp_model.CpModel()
-        at = {st: [] for st in self.stations}          # the station's intervals (with the gap)
+        at = {st: [] for st in self.docks}          # the dock's intervals (with the gap)
         trips = {x: [] for x in self.xids}
         ends = []
         loads = []
@@ -237,8 +237,8 @@ class Golden:
             res.drop_static(x)
             visits = []
             for s, d in RECIPE:
-                station = trip["stopper"] if s == "Stopper" else s
-                visits.append(Visit(station, d, trip["starts"][station], hold=False))
+                dock = trip["stopper"] if s == "Stopper" else s
+                visits.append(Visit(dock, d, trip["starts"][dock], hold=False))
             if more:
                 tl = planner._route(Request(x, 0, place, rz, visits, end=None, t0=t0), res, None, open_end=True)
             else:
@@ -250,7 +250,7 @@ class Golden:
             res.add(x, last.cells, last.t0, last.t0 + leave if more else INF, static=True)
             steps[x] += body
             at[x] = (last.to, last.rz, last.t0)
-            inspected += [end for visit, _, _, end in tl.visits() if visit.station == "Inspection"]
+            inspected += [end for visit, _, _, end in tl.visits() if visit.dock == "Inspection"]
         timelines = {x: Timeline(x, 0, steps[x] + [Step("stay", p, p, t0, INF, rz, g.places[p].cells)])
                      for x, (p, rz, t0) in at.items()}
         return max(inspected), timelines

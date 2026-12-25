@@ -1,7 +1,7 @@
-"""The baby line carried by the planar table in planned mode: the product agents negotiate their stations
+"""The baby line carried by the planar table in planned mode: the product agents negotiate their modules
 with the resource agents (quotes, bookings by priority), the transport agent has the table route their
-shuttles (planar-controller's ``planar.planned``, in this process), and each unit is carried from station
-to station on its shuttle.
+shuttles (planar-controller's ``planar.planned``, in this process), and each unit is carried from dock
+to dock on its shuttle.
 
     python -m aaspire_mas.baby.planned_line --units 6 --shuttles 3              # the lab's table, simulated
     python -m aaspire_mas.baby.planned_line --priority slack                    # the rule to compare
@@ -18,8 +18,8 @@ rows, missing flyways), and the PMC says which it has.
 
 With ``--driver pmc`` the line runs on the agents' real clock and the table is Planar Motor's PMC (or its
 simulator, ``--pmc-ip``); ``--live`` shows it in a window as it goes (planar-controller's
-``tools/demo_planned.py`` draws it): the shuttles on the table, each one's way ahead, the stations'
-timeline, and the log of the negotiations: each unit's choice of station (the policy, the offers it
+``tools/demo_planned.py`` draws it): the shuttles on the table, each one's way ahead, the docks'
+timeline, and the log of the negotiations: each unit's choice of module (the policy, the offers it
 chose from), giving way to a unit above, the table's times for its plan, docking, the step, go.
 
 It prints each unit's times and the measures the priority rules are compared by: how long a vial is open,
@@ -31,11 +31,11 @@ A module failing during the batch, and production going on (demo D6):
     python -m aaspire_mas.baby.planned_line --fault stopper-1@60            # its module aborts 60 s in
     python -m aaspire_mas.baby.planned_line --fault stopper-1@60:90         # ... and is recovered 90 s later
 
-At the time given the station's module aborts (a simulated module; a real one fails for real and is not
+At the time given the module aborts (a simulated module; a real one fails for real and is not
 touched): its agent quotes Unavailable, a step running there fails, and the units plan around it. With a
 recovery time a person's order (``recover``, as ``python -m aaspire_mas.governance`` gives it) brings the
 module back to Execute. It prints the steps that failed there, where each was done again and how long after
-the fault, and when the station was used again.
+the fault, and when it was used again.
 """
 from __future__ import annotations
 
@@ -60,12 +60,12 @@ from . import LAB_ENDS, LAB_INSPECT, LAB_LOAD, LAB_SKILLS, LAB_STATES, LAB_UNLOA
 from .transport_agent import PERIOD_S, TransportAgent
 from aaspire_mas.runtime import LAB
 
-# The resource agents and the table's stations they stand at (planar-controller config/routes/*.json).
-# One filler, two stoppering stations (stoppering the slowest step; 11 Dec)
+# The resource agents and the table's docks they stand at (planar-controller config/routes/*.json).
+# One filler, two stoppering modules (stoppering the slowest step; 11 Dec)
 AGENTS = {"filler": "Filling", "stopper-1": "Stoppering", "stopper-2": "Stoppering2", "capper": "Capping",
           "inspector": "Inspection"}
 ENDS = {"infeed": "Infeed", "outfeed": "Outfeed"}     # the robot's agents at the table's ends (``ends``)
-# The AAS each agent speaks as (VDI/VDE 2193-1): a station's agent its module's, the robot's at the ends the
+# The AAS each agent speaks as (VDI/VDE 2193-1): a module's agent its module's, the robot's at the ends the
 # Loading and Unloading modules', the transport agent the planar table's (its shuttles in its BoM), a vial its
 # product's with the unit after '#'. IDs as modreg gives them (<base>/aas/<idShort>, aseptic-line/cell).
 MODULES = {**AGENTS, "infeed": "Loading", "outfeed": "Unloading"}
@@ -77,7 +77,7 @@ def aas_id(id_short: str) -> str:
 
 TABLE_AAS, PRODUCT_AAS = aas_id("PlanarTable"), aas_id("Vial2mL")
 BATCH_AAS = aas_id("Vial2mLBatch0001")       # aas-model's example batch of 2 mL vials
-# Seconds a station needs between two units: the last one's shuttle off its dock, the next one's on it
+# Seconds a module needs between two units: the last one's shuttle off its dock, the next one's on it
 # (live, 7 Dec: 1.8 to 4.6 s at the fillers, the stoppering and the inspection, median 3.0)
 CHANGEOVER_S = 3.0
 
@@ -116,20 +116,20 @@ def routes_for(found) -> str:
 
 
 def poses(spec: dict) -> dict[str, tuple[float, float, float]]:
-    """Each station's dock as a pose (x, y, rz: mm, degrees; any orientation: 0)."""
-    return {name: tuple(float(v or 0.0) for v in st["dock"]) for name, st in spec["stations"].items()}
+    """Each dock as a pose (x, y, rz: mm, degrees; any orientation: 0)."""
+    return {name: tuple(float(v or 0.0) for v in st["point"]) for name, st in spec["docks"].items()}
 
 
 def start_heading(spec: dict) -> float | None:
     """The way the shuttles face at the start (degrees): as the Infeed's dock wants them, where it says;
-    else as the stations of the line's first step want them (Filling's: 90), so the first trip needs
+    else as the docks of the line's first step want them (Filling's: 90), so the first trip needs
     no turn; None where they differ or say nothing."""
-    infeed = spec["stations"].get("Infeed", {}).get("dock", [None, None, None])
+    infeed = spec["docks"].get("Infeed", {}).get("point", [None, None, None])
     if len(infeed) > 2 and infeed[2] is not None:
         return float(infeed[2])
     skill = LAB_VIAL[0].skill
-    stations = {AGENTS[a] for a, skills in LAB_SKILLS.items() if a in AGENTS and any(k.name == skill for k in skills)}
-    rzs = {spec["stations"][s]["dock"][2] for s in stations if s in spec["stations"]}
+    docks = {AGENTS[a] for a, skills in LAB_SKILLS.items() if a in AGENTS and any(k.name == skill for k in skills)}
+    rzs = {spec["docks"][s]["point"][2] for s in docks if s in spec["docks"]}
     return float(rzs.pop()) if len(rzs) == 1 and None not in rzs else None
 
 
@@ -171,7 +171,7 @@ def wait_for_shuttles(driver, count: int | None = None, hands_off: float = HANDS
 
 
 def arrange(driver, spec: dict, ids: list, settle_s: float = 90.0) -> None:
-    """Before a live run, with the PMC's own auto routing: every shuttle turned to face the first station
+    """Before a live run, with the PMC's own auto routing: every shuttle turned to face the first dock
     (``start_heading``), then all of them to the Infeed's dock and queue. The PMC turns a shuttle only on a
     flyway's centre: those to be turned are first brought, all together, each to a centre of its own."""
     import time
@@ -192,14 +192,14 @@ def arrange(driver, spec: dict, ids: list, settle_s: float = 90.0) -> None:
         raise SystemExit("the shuttles did not come to rest while setting up")
 
     from planar.autolayout import standing
-    infeed, places = spec["stations"]["Infeed"], standing(spec)
+    infeed, places = spec["docks"]["Infeed"], standing(spec)
     if len(places) < len(ids):
         raise SystemExit(f"the Infeed's dock, its queue and the waiting places hold {len(places)} shuttles; there are {len(ids)}")
     rz = start_heading(spec)
     r = driver.read()
     turn = [] if rz is None else [i for i in ids if abs(math.remainder(r[i].rz - math.radians(rz), 2 * math.pi)) > 0.01]
     if turn:
-        dock = (infeed["dock"][0] / 1000, infeed["dock"][1] / 1000)
+        dock = (infeed["point"][0] / 1000, infeed["point"][1] / 1000)
         centres = sorted((lay.flyway_center(f) for f in lay.flyways), key=lambda c: math.dist(c, dock))
         if len(centres) < len(ids):
             raise SystemExit(f"{len(ids)} shuttles to turn, {len(centres)} flyway centres to turn them on")
@@ -228,18 +228,18 @@ async def start_planned(table: str = "lab", shuttles: int = 3, driver=None, rule
                         threaded: bool = False, motion_options: dict | None = None,
                         period: float = PERIOD_S, ends: bool = True, changeover: float = CHANGEOVER_S,
                         learn: bool = True, learned: str | None = None, modules: dict | None = None) -> Planned:
-    """The line on the table: resource agents at the stations, the transport agent on the table (``driver``:
+    """The line on the table: resource agents at the docks, the transport agent on the table (``driver``:
     planar's simulated one by default, the shuttles where they wait, at the Infeed first), ticking the table every ``period`` s
     (shorter: each move sent sooner after the one before it ends; 20 ms about 2% quicker in simulation).
 
-    ``ends``: the Infeed and the Outfeed are stations with a resource agent each (the robot's, ``ENDS``): a
+    ``ends``: the Infeed and the Outfeed are docks with a resource agent each (the robot's, ``ENDS``): a
     vial's recipe begins with its loading and ends with its unloading, booked like its other steps (so its
     plans count the Infeed's queue); False: the transport agent loads and unloads on its legs (before 7 Dec).
-    ``changeover``: each station's seconds between two units, kept free between its bookings.
+    ``changeover``: each module's seconds between two units, kept free between its bookings.
     ``learn``: the transport agent learns its travel times from its legs (``TravelLearning``), starting from
     ``learned`` (a file of the moves of a run on the same layout) and saving them there; False: the table's
     fixed slack (before 8 Dec).
-    ``modules``: the stations' agents with a module (``HeldModule``, by agent: ``ModuleResource``)."""
+    ``modules``: the modules' agents with a module (``HeldModule``, by agent: ``ModuleResource``)."""
     from .planar_port import CoordinatedTablePort
     spec = routes(table)
     at = poses(spec)
@@ -250,7 +250,7 @@ async def start_planned(table: str = "lab", shuttles: int = 3, driver=None, rule
     port = CoordinatedTablePort(layout(table), spec, driver, **(motion_options or {}))
     agents = {a: s for a, s in (AGENTS | (ENDS if ends else {})).items() if s in at}
     skills = LAB_SKILLS | LAB_ENDS
-    line = await start(resources={a: skills[a] for a in agents}, stations={a: at[s] for a, s in agents.items()},
+    line = await start(resources={a: skills[a] for a in agents}, docks={a: at[s] for a, s in agents.items()},
                        changeover=changeover, modules=modules,
                        ids={a: aas_id(f"{MODULES[a]}Module") for a in agents if a in MODULES})
     learning = TravelLearning.load(learned, start=getattr(port, "slack", 1.3)) if learn else None
@@ -293,58 +293,58 @@ def measures(batch, t0: float, loaded_at: dict | None = None) -> dict:
 
 @dataclass(frozen=True)
 class Fault:
-    """A station's module aborting ``at`` seconds into the batch; a person recovering it ``recover`` s later."""
-    station: str
+    """A module aborting ``at`` seconds into the batch; a person recovering it ``recover`` s later."""
+    module: str
     at: float
     recover: float | None = None
 
 
 def fault_of(text: str) -> Fault:
     """``stopper-1@60`` or ``stopper-1@60:90``."""
-    station, _, when = text.partition("@")
+    module, _, when = text.partition("@")
     at, _, recover = when.partition(":")
-    if not station or not at:
-        raise argparse.ArgumentTypeError(f"not STATION@SECONDS[:RECOVER]: {text!r}")
-    return Fault(station, float(at), float(recover) if recover else None)
+    if not module or not at:
+        raise argparse.ArgumentTypeError(f"not MODULE@SECONDS[:RECOVER]: {text!r}")
+    return Fault(module, float(at), float(recover) if recover else None)
 
 
 async def inject(planned, runtime, fault: Fault, t0: float, seen: dict) -> None:
     """The fault at its time, the recovery after it (a person's order, journaled like any); ``seen``: when."""
     clock = runtime.clock
-    resource = planned.line.resources.get(fault.station)
+    resource = planned.line.resources.get(fault.module)
     if resource is None:
-        seen["error"] = f"no station {fault.station}"
+        seen["error"] = f"no module {fault.module}"
         return
     if not isinstance(resource.module, SimulatedModule):
-        seen["error"] = f"{fault.station} has a real module: it fails for real, not by --fault"
+        seen["error"] = f"{fault.module} has a real module: it fails for real, not by --fault"
         return
     await clock.sleep(max(0.0, t0 + fault.at - clock.now()))
     resource.module.fault(ABORTED, "the module aborted (a fault injected, D6)")
     seen["at"] = clock.now() - t0
     if fault.recover is not None:
         await clock.sleep(fault.recover)
-        answer = await give_order(runtime.transport, fault.station, RECOVER, by="scenario", why="the fault cleared (D6)")
+        answer = await give_order(runtime.transport, fault.module, RECOVER, by="scenario", why="the fault cleared (D6)")
         seen["recovered"] = clock.now() - t0
         seen["answer"] = answer
 
 
 def fault_report(batch, fault: Fault, seen: dict, t0: float) -> dict:
-    """What the fault cost: each step that failed at the station, where and when it was done again (seconds
-    after the fault), and when the station did a step again."""
-    report = {"station": fault.station, **{k: v for k, v in seen.items() if k != "answer"}, "failed": []}
+    """What the fault cost: each step that failed at the module, where and when it was done again (seconds
+    after the fault), and when the module did a step again."""
+    report = {"module": fault.module, **{k: v for k, v in seen.items() if k != "answer"}, "failed": []}
     if "at" not in seen:
         return report
     at = t0 + seen["at"]
     for u in batch.units:
         for k, d in enumerate(u.history):
-            if d.resource == fault.station and d.outcome == "failed":
+            if d.resource == fault.module and d.outcome == "failed":
                 again = next((e for e in u.history[k + 1:] if e.step == d.step and e.outcome == "done"), None)
                 report["failed"].append({"unit": u.address, "step": d.step,
                                          "again": again.resource if again else None,
                                          "started after": round(again.start - at, 1) if again else None,
                                          "done after": round(again.end - at, 1) if again else None})
     used = [d.start - at for u in batch.units for d in u.history
-            if d.resource == fault.station and d.outcome == "done" and d.start > at]
+            if d.resource == fault.module and d.outcome == "done" and d.start > at]
     report["used again after"] = round(min(used), 1) if used else None
     return report
 
@@ -354,16 +354,16 @@ def print_fault(report: dict) -> None:
         print(f"fault: {report['error']}")
         return
     if "at" not in report:
-        print(f"fault: {report['station']} never failed (the batch ended first)")
+        print(f"fault: {report['module']} never failed (the batch ended first)")
         return
     back = f", recovered at {report['recovered']:.1f} s" if "recovered" in report else ", not recovered"
-    print(f"fault: {report['station']}'s module aborted at {report['at']:.1f} s{back}")
+    print(f"fault: {report['module']} aborted at {report['at']:.1f} s{back}")
     for f in report["failed"]:
         where = (f"done again on {f['again']} {f['done after']:.1f} s after the fault" if f["again"]
                  else "not done again")
         print(f"  {f['unit']} {f['step']}: failed there, {where}")
     used = report["used again after"]
-    print(f"  {report['station']} " + (f"did a step again {used:.1f} s after the fault" if used is not None
+    print(f"  {report['module']} " + (f"did a step again {used:.1f} s after the fault" if used is not None
                                       else "did no step after the fault"))
 
 
@@ -449,7 +449,7 @@ class Record:
                 track = table.executor.tracks.get(xid)
                 k = track.k if track else 0
                 routes[xid] = {"path": [s.frm for s in tl.steps[k:k + 1]] + [s.to for s in tl.steps[k:] if s.kind == "move"],
-                               "stations": [s.visit.station for s in tl.steps[k:] if s.kind == "dwell"],
+                               "docks": [s.visit.dock for s in tl.steps[k:] if s.kind == "dwell"],
                                "end": tl.steps[-1].to}
             self.plans.append({"t": now, "why": [list(map(str, e)) for e in table.events[-3:]], "routes": routes})
         table.replan = recording
@@ -607,8 +607,8 @@ def main(argv=None) -> int:
     p.add_argument("--hold", type=float, default=900.0,
                    help="with --live: s the window stays open after the run unless closed (a batch of runs: a few)")
     p.add_argument("--out", type=Path, default=Path("planned-line"))
-    p.add_argument("--fault", type=fault_of, metavar="STATION@SECONDS[:RECOVER]",
-                   help="the station's module aborts that many seconds into the batch, and is recovered RECOVER s "
+    p.add_argument("--fault", type=fault_of, metavar="MODULE@SECONDS[:RECOVER]",
+                   help="the module aborts that many seconds into the batch, and is recovered RECOVER s "
                         "later by a person's order (demo D6)")
     p.add_argument("--grid", action="store_true",
                    help="every priority rule on 6 and 9 units, 3 and 4 shuttles: one line each")

@@ -28,7 +28,7 @@ proposal of its own waiting for a decision), it asks again after ``again_seconds
 ``step_seconds`` have passed.
 
 Before it accepts, it has the product carried to the module: a module's proposal says where a shuttle
-hands the product over (its station, in the planar table's frame), and unless the product is there
+hands the product over (its dock, in the planar table's frame), and unless the product is there
 already, the product agent calls for Transporting to that pose. Who may carry it is the resources'
 business, through custody (vocabulary 0.7): Transporting needs the resource to hold the product, so
 the product agent first asks for Receiving if nobody holds it (a resource with room proposes; the one
@@ -294,7 +294,7 @@ class Order(OneShot):
             passed = walk.passing()
             if passed:
                 agent.trace("plan", event="handling", processes=[p.id for p in passed],
-                            detail="made true when the next work needs it: the unit received, carried to the station "
+                            detail="made true when the next work needs it: the unit received, carried to the module "
                                    "chosen and released; nothing where it already holds")
             ready = walk.ready()
             if agent.rejected and not any(p.name in REJECTING for p in ready):
@@ -424,13 +424,13 @@ class Order(OneShot):
             return done
         chosen = proposals[0]
         await round_.reject(but=chosen[0])
-        station = chosen[1].station
-        if station is not None and station != agent.at:
+        dock = chosen[1].dock
+        if dock is not None and dock != agent.at:
             moved = await self.custody(RECEIVE) if not agent.held_by else None    # Transporting needs a holder
             if moved is not None:
                 agent.history.append(moved)
             if moved is None or moved.outcome == "done":
-                moved = await self.transport(station)
+                moved = await self.transport(dock)
                 agent.history.append(moved)
             if moved.outcome != "done":
                 await round_.reject(only=[chosen[0]])
@@ -440,12 +440,12 @@ class Order(OneShot):
                 return done
         return await self.carry_out(done, chosen, round_, started)
 
-    async def transport(self, station: tuple[float, float, float]) -> Done:
-        """The product carried to ``station`` (by the resource that holds it: the others refuse)."""
+    async def transport(self, dock: tuple[float, float, float]) -> Done:
+        """The product carried to ``dock`` (by the resource that holds it: the others refuse)."""
         agent: ProductAgent = self.agent
-        done = await self.handling(TRANSPORT, transport_request(*station))
+        done = await self.handling(TRANSPORT, transport_request(*dock))
         if done.outcome == "done":
-            agent.at = station
+            agent.at = dock
         return done
 
     async def custody(self, name: str) -> Done:

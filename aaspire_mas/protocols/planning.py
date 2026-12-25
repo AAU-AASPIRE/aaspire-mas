@@ -3,29 +3,29 @@
 The unit's steps are a precedence graph (``Graph`` of ``Task``s: a step's id, the keys it is asked
 for under, the request's interaction elements, its expected duration, the steps it comes after). The
 planner (``Planner.make``) plans the next step, one at a time (``horizon`` 0, the default since 25 Dec 2026: looking
-three steps ahead cost 60 % more messages and won no time, also where two kinds of station were there twice):
+three steps ahead cost 60 % more messages and won no time, also where two kinds of module were there twice):
 
 1. **Quotes**: every step that may come next is quoted at once (``queryRef`` to its keys). A quote says where the
-   station is and the windows it plans this unit around (``Busy``), so the start for any arrival is known without
+   dock is and the windows it plans this unit around (``Busy``), so the start for any arrival is known without
    asking again. With a ``horizon``, the steps of the graph's next ``horizon`` layers, too.
-2. **The search**: every step at every station (with a ``horizon``: every sequence of the next 1 + ``horizon`` steps
-   the graph allows) is costed: the unit travels from where it is to each station in turn (``TravelModel``; its own
-   shuttle, nothing booked), arrives, starts when the station is free for it, finishes after the setup
+2. **The search**: every step at every module (with a ``horizon``: every sequence of the next 1 + ``horizon`` steps
+   the graph allows) is costed: the unit travels from where it is to each dock in turn (``TravelModel``; its own
+   shuttle, nothing booked), arrives, starts when the module is free for it, finishes after the setup
    and the step. The **policy** chooses the sequence (``POLICIES``, by name): ``earliest-finish`` (the
    default: the horizon's finish, then a built skill before a reconfiguration, then the shorter travel,
    then fewer bookings), ``nearest``, ``fastest``, ``least-loaded``, ``weighted``. The choice is journaled
    with every candidate for the next step (arrival, start, finish, distance) and the policy.
 3. **The booking**: the next step's, at its planned start; what was looked at beyond it is not booked. The booking is
    kept from the last plan when it is the same step at the same resource and start (no churn). One that overlaps a
-   unit's **above** this one (``priority``) gives way: the plan is made again (the stations' quotes now count the
+   unit's **above** this one (``priority``) gives way: the plan is made again (the modules' quotes now count the
    booking above), at most ``yields`` times. A unit that waits before it sets off books again just before (``due``),
    with the same check.
 
-**Carried** (``carrier``: the table's transport agent, a resource like the stations), only stations the table reaches
+**Carried** (``carrier``: the table's transport agent, a resource like the modules), only modules the table reaches
 count; the leg there is called for when the unit goes, not booked: each unit has its shuttle, so legs do not conflict.
 
 The binding call for proposals (VDI/VDE 2193-2) is the product agent's, for the next step only, when
-it is there; a booking is a plan, the station is the truth on the floor (D35, D37).
+it is there; a booking is a plan, the module is the truth on the floor (D35, D37).
 
 **Priority** (5.5): computed, not negotiated: ``priority`` gives the key every agent computes the same
 way. Under the ``state`` rule (the default; the user, 1 Dec): by the unit's product state first, a filled
@@ -62,7 +62,7 @@ class Task:
     elements: list[dict]                    # what is required: the quote request's and the call's elements
     duration: float = 0.0                   # expected (the prior, until quotes give the resource's)
     after: tuple[str, ...] = ()             # the steps it comes after
-    skill: str = ""                         # the skill it needs (a station's skill may cover it: ``covered``)
+    skill: str = ""                         # the skill it needs (a module's skill may cover it: ``covered``)
     refines: str = ""                       # the product step it carries out (a process graph's: its path)
 
 
@@ -165,7 +165,7 @@ def timing_of(elements: list[dict]) -> tuple[float, float, str | None]:
 
 @dataclass
 class Option:
-    """A step at a station, as the search costs it."""
+    """A step at a module, as the search costs it."""
     task: Task
     quote: Quote
     arrival: float                      # when the unit can be there (its travel included)
@@ -242,8 +242,8 @@ class Slot:
         return self.planned.travel
 
     @property
-    def station(self) -> Pose | None:
-        return self.quote.station
+    def dock(self) -> Pose | None:
+        return self.quote.dock
 
 
 @dataclass
@@ -260,8 +260,8 @@ class Plan:
 
 class Planner:
     """A product agent's planning (see the module's description). ``position()``: where the unit is now
-    (a pose, None if not known: no travel counted to the first station); ``travel``: how long it takes
-    to get from one station to the next (None: no travel)."""
+    (a pose, None if not known: no travel counted to the first dock); ``travel``: how long it takes
+    to get from one dock to the next (None: no travel)."""
 
     def __init__(self, agent, horizon: int = 0, quote_seconds: float = 1.0, book_seconds: float = 2.0,
                  policy: str | Callable[[list[Option]], tuple] = "earliest-finish", yields: int = 3,
@@ -283,7 +283,7 @@ class Planner:
 
     async def quotes(self, task: Task, after: float, priority_key: Priorities) -> list[Quote]:
         """Every quote for ``task`` from its keys' servers (one each), those the policy lets the unit
-        accept and that did not fail it; carried by a table (``carrier``), only those of resources at a station
+        accept and that did not fail it; carried by a table (``carrier``), only those of resources at a dock
         of it (the carrier's own aside): one standing nowhere on the table cannot be reached."""
         agent = self.agent
         answers: dict[str, I40Message] = {}
@@ -301,7 +301,7 @@ class Planner:
         for quote in quotes_of(answers.values()):
             if quote.agent in left_out:
                 continue
-            if self.carrier and quote.doable and quote.station is None and quote.agent != self.carrier:
+            if self.carrier and quote.doable and quote.dock is None and quote.agent != self.carrier:
                 continue
             if quote.doable and agent.permitted("accept", resource=quote.resource, skill=quote.skill, built=quote.setup == 0):
                 continue
@@ -312,8 +312,8 @@ class Planner:
 
     def option(self, task: Task, quote: Quote, after: float, at: Pose | None, seconds: float | None = None) -> Option:
         """``seconds``: the travel there as the table says it (from where its shuttle is), not from ``at``."""
-        travel = seconds if seconds is not None else self.travel.seconds(at, quote.station) if self.travel else 0.0
-        distance = self.travel.distance(at, quote.station) if self.travel else 0.0
+        travel = seconds if seconds is not None else self.travel.seconds(at, quote.dock) if self.travel else 0.0
+        distance = self.travel.distance(at, quote.dock) if self.travel else 0.0
         arrival = after + travel
         start = quote.start(arrival)
         return Option(task, quote, arrival, start, start + quote.setup + quote.duration, distance, travel)
@@ -333,10 +333,10 @@ class Planner:
                 for o in sorted(options, key=lambda o: (o.finish, o.quote.agent, o.task.id)):
                     extended = True
                     done = [o.task.id, *graph.covered(o.quote.covers, planned + [o.task.id])]   # (and what it covers)
-                    go(planned + done, o.finish, o.quote.station or where, sequence + [o])
+                    go(planned + done, o.finish, o.quote.dock or where, sequence + [o])
             if not extended and sequence:
                 # the longest sequence, a sequence that ends the recipe as long as any (it got there sooner
-                # by a station that covers a later step), then the policy
+                # by a module that covers a later step), then the policy
                 length = len(sequence) if graph.ready(planned) else 1 + self.horizon
                 key = (-length, *self.policy(sequence))
                 if best_key is None or key < best_key:

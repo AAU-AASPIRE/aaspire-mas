@@ -1,4 +1,4 @@
-"""The table's route layout made from where the modules' AASs place them (``--table auto``): the stations, their docks
+"""The table's route layout made from where the modules' AASs place them (``--table auto``): the docks and where they are
 and how a shuttle is turned there; a batch on it with a module on the east side; and a module moved round the table
 while the batch runs."""
 import asyncio
@@ -23,10 +23,10 @@ from modreg.frames import place                                               # 
 
 from aaspire_mas import Runtime, SimClock, run                                 # noqa: E402
 from aaspire_mas.governance import order                                       # noqa: E402
-from aaspire_mas.line.aas import is_module, shell_of, station                  # noqa: E402
+from aaspire_mas.line.aas import is_module, shell_of, dock_point                  # noqa: E402
 from aaspire_mas.line.execute import SimulatedExecutor                         # noqa: E402
 from aaspire_mas.line.manager import Manager                                   # noqa: E402
-from aaspire_mas.line.table import docked, flyways, from_server, lay_out, stations_of   # noqa: E402
+from aaspire_mas.line.table import docked, flyways, from_server, lay_out, docks_of   # noqa: E402
 from aaspire_mas.supervisor import Supervisor                                  # noqa: E402
 from aaspire_mas.trace import MemoryTracer                                     # noqa: E402
 from test_disconnected import SECONDS, Server, registered                      # noqa: E402
@@ -47,7 +47,7 @@ def beside(env: dict, side: str, flyway: int) -> dict:
 def with_point_at(env: dict, x: float, y: float) -> dict:
     """The module's AAS with its base where its point comes to (x, y): a robot, bolted beside the table."""
     name, base = shell_of(env)["idShort"], example_line.table_base()
-    there = station([example_line.table("lab"), place(copy.deepcopy(env), "ModuleBase", base, Location(x=0.0, y=0.0, rz=45.0))], name)
+    there = dock_point([example_line.table("lab"), place(copy.deepcopy(env), "ModuleBase", base, Location(x=0.0, y=0.0, rz=45.0))], name)
     return place(copy.deepcopy(env), "ModuleBase", base, Location(x=x - there[0], y=y - there[1], rz=45.0))
 
 
@@ -66,12 +66,12 @@ def modules() -> dict:
         "InspectionModule": beside(found["InspectionModule"], "east", 1)}
 
 
-def stations(modules: dict):
-    return stations_of([example_line.table("lab"), *modules.values()], {k.lower(): v for k, v in modules.items()})
+def placed_docks(modules: dict):
+    return docks_of([example_line.table("lab"), *modules.values()], {k.lower(): v for k, v in modules.items()})
 
 
-def test_a_station_for_each_module_named_as_it_turned_to_its_side_and_the_ends_any_way(modules):
-    named, docks, assumed = stations(modules)
+def test_a_dock_for_each_module_named_as_it_turned_to_its_side_and_the_ends_any_way(modules):
+    named, docks, assumed = placed_docks(modules)
     assert named == {"loadingmodule": "Infeed", "unloadingmodule": "Outfeed", "stopperingmodule": "Stoppering",
                      "stoppering2module": "Stoppering2", "fillingmodule": "Filling", "cappingmodule": "Capping",
                      "inspectionmodule": "Inspection"} and assumed == []
@@ -82,26 +82,26 @@ def test_a_station_for_each_module_named_as_it_turned_to_its_side_and_the_ends_a
     assert all(0 < x < COLUMNS * FLYWAY and 0 < y < ROWS * FLYWAY for x, y, _ in docks.values())
 
 
-def test_a_module_whose_aas_places_it_nowhere_is_said_to_have_no_station(modules):
+def test_a_module_whose_aas_places_it_nowhere_is_said_to_have_no_dock(modules):
     env = place(modules["FillingModule"], "ModuleBase", None, Location(x=0.0, y=0.0, rz=0.0))
-    named, docks, assumed = stations({**modules, "FillingModule": env})
+    named, docks, assumed = placed_docks({**modules, "FillingModule": env})
     assert "fillingmodule" not in named and "Filling" not in docks
     assert assumed == ["FillingModule is not served: its AAS does not place it at the table"]
 
 
-def test_the_layout_has_each_dock_at_its_module_s_point_and_no_station_is_shut_in(modules):
+def test_the_layout_has_each_dock_at_its_module_s_point_and_no_dock_is_shut_in(modules):
     lab = {k: v for k, v in modules.items() if not k.startswith("Inspection")}
-    _, docks, _ = stations(lab)
+    _, docks, _ = placed_docks(lab)
     spec, say = lay_out(flyways(example_line.table("lab")), docks, 3)
-    has = {name: tuple(st["dock"]) for name, st in spec["stations"].items()}
+    has = {name: tuple(st["point"]) for name, st in spec["docks"].items()}
     assert say == [] and set(has) == set(docks) and all(docked(has, s, d) for s, d in docks.items())
-    assert "queue" not in spec["stations"]["Infeed"] and len(spec["buffers"]) >= 2     # they wait anywhere, in any order
+    assert "queue" not in spec["docks"]["Infeed"] and len(spec["buffers"]) >= 2     # they wait anywhere, in any order
 
 
 def test_from_the_aas_server_a_module_away_has_no_dock(modules):
     away = {**modules, "Stoppering2Module": registered(modules["Stoppering2Module"], False)}
     spec, _ = from_server(Server([example_line.table("lab"), *away.values()]), 3)
-    assert "Stoppering" in spec["stations"] and "Stoppering2" not in spec["stations"]
+    assert "Stoppering" in spec["docks"] and "Stoppering2" not in spec["docks"]
     with pytest.raises(ValueError, match="no planar table"):
         from_server(Server(away.values()), 3)
 
@@ -148,8 +148,8 @@ def batch(modules: dict, units: int, moved: dict | None = None, unplug: float = 
                 return {"docks": docks, "complete": [u.complete for u in manager.batches[0].units],
                         "steps": [(d.resource, d.outcome, round(d.start - zero, 1)) for u in manager.batches[0].units
                                   for d in u.history],
-                        "seconds": runtime.clock.monotonic() - began, "stations": dict(manager.transport.stations),
-                        "station": agent.station, "collisions": list(manager.transport.port.driver.collisions),
+                        "seconds": runtime.clock.monotonic() - began, "named": dict(manager.transport.docks),
+                        "dock": agent.dock, "collisions": list(manager.transport.port.driver.collisions),
                         "laid out": [e for e in runtime.tracer.where(kind="table")
                                      if e.get("event") in ("laid out", "layout refused")]}
             finally:
@@ -160,7 +160,7 @@ def batch(modules: dict, units: int, moved: dict | None = None, unplug: float = 
 def test_a_batch_on_the_layout_made_from_the_aass_the_module_on_the_east_side_has_its_share(modules):
     ran = batch(modules, 6)
     assert ran["complete"] == [True] * 6 and ran["collisions"] == [] and ran["laid out"] == []
-    assert "Stoppering2" in ran["docks"][0] and ran["stations"]["stoppering2module"] == "Stoppering2"
+    assert "Stoppering2" in ran["docks"][0] and ran["named"]["stoppering2module"] == "Stoppering2"
     by = {r for r, outcome, _ in ran["steps"] if outcome == "done"}
     assert {"stopperingmodule", "stoppering2module"} <= by
 
@@ -171,7 +171,7 @@ def test_a_module_moved_round_the_table_while_the_batch_runs_gets_its_dock_there
     assert ran["complete"] == [True] * 9 and ran["collisions"] == []
     assert [e["event"] for e in ran["laid out"]] == ["laid out"] and "Stoppering2" in ran["laid out"][0]["detail"]
     assert before["Stoppering2"][0] > 480 and after["Stoppering2"][0] < 240                # from the east to the west side
-    assert ran["station"][:2] == pytest.approx(after["Stoppering2"][:2])                   # the units travel there
+    assert ran["dock"][:2] == pytest.approx(after["Stoppering2"][:2])                   # the units travel there
     second = [(o, at) for r, o, at in ran["steps"] if r == "stoppering2module"]
     assert any(o == "done" and at > 60 for o, at in second)                                # reset: it has its share again
 
@@ -248,12 +248,12 @@ def two_for_filling():
 def test_the_next_shuttle_waits_beside_the_dock_turned_as_it_wants_and_is_in_it_soon_after_the_one_before_leaves():
     port, driver, on = two_for_filling()
     on(25)
-    dock, r = port.graph.places[port.graph.stations["Filling"].dock], driver.read()[2]
+    dock, r = port.graph.places[port.graph.docks["Filling"].place], driver.read()[2]
     assert port.at[1] == dock.name and port.at[2] == port.ready["Filling"]
     assert math.dist((r.x, r.y), (dock.x, dock.y)) < 0.32 and abs(math.degrees(r.rz) - 90) < 1
     left = port._now
     port.go(1, port._now)
-    arrived = [when for when, x, what, station in on(10) if (x, what, station) == (2, "arrived", "Filling")]
+    arrived = [when for when, x, what, dock in on(10) if (x, what, dock) == (2, "arrived", "Filling")]
     assert arrived and arrived[0] - left < 2.5 and driver.collisions == []
 
 
@@ -264,6 +264,6 @@ def test_a_shuttle_on_its_way_to_wait_beside_a_dock_that_becomes_free_goes_strai
         assert port._now < 25 and port.at[2] != port.ready["Filling"]
     port.go(1, port._now)
     on(0.1)
-    assert port.moving[2] == port.graph.stations["Filling"].dock
+    assert port.moving[2] == port.graph.docks["Filling"].place
     on(10)
     assert 2 in port.docked and driver.collisions == []

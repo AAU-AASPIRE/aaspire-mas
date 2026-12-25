@@ -1,7 +1,7 @@
 """A product agent walks its Process AAS's process graph (aaspire-internal ppr-planning.md 10.6): pddl-planner's
 export of the vial on the whole line (17 Dec: loading, filling, stoppering, capping, the inspection, unloading, with
 the moves and the claims between them), on the example line's modules, in this process and in simulated time, the
-skills simulated. The example line has no loading or unloading station: two stand-ins, copies of the inspection
+skills simulated. The example line has no loading or unloading module: two stand-ins, copies of the inspection
 module, offer them. The walk's rules first, on graphs made here.
 
 The fixtures: ``Vial2mL.json`` is aas-model's example on the execution-model branch (5434de2), and
@@ -22,7 +22,7 @@ sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(ROOT / "aseptic-li
 
 import example_line                                                         # noqa: E402
 from aaspire_mas import Runtime, SimClock, run                               # noqa: E402
-from aaspire_mas.line.aas import is_module, station                          # noqa: E402
+from aaspire_mas.line.aas import is_module, dock_point                          # noqa: E402
 from aaspire_mas.line.execute import SimulatedExecutor                       # noqa: E402
 from aaspire_mas.line.graph import (ALL, SKIPPED, SUCCEEDED, Edge, GraphWalk, Process,   # noqa: E402
                                     ProcessGraph, read)
@@ -51,7 +51,7 @@ def test_the_exported_graph_refines_the_four_steps_with_the_products_own_require
     assert [e["idShort"] for e in filling["value"]][:2] == ["Capability", "PropertySet"]
     assert graph.processes["Loading"].required["idShort"] == "RequiredCapability"
     walk = GraphWalk(graph)
-    assert {p.id for p in walk.passing()} == {"Occupying_LoadingStation", "Occupying_planarTableShuttle1", "MoveToPosition"}
+    assert {p.id for p in walk.passing()} == {"Occupying_LoadingModule", "Occupying_planarTableShuttle1", "MoveToPosition"}
     assert [p.id for p in walk.ready()] == ["Loading"]
 
 
@@ -118,7 +118,7 @@ def test_a_join_is_read_from_the_process_aas():
 
 
 def test_the_agents_do_not_overlap_two_processes_an_edge_lets_overlap():
-    """The way to a station may start before the claim of it has ended and ends no earlier (plan D82): the agents take the
+    """The way to a dock may start before the claim of it has ended and ends no earlier (plan D82): the agents take the
     claim first, as without the Relations, and an EndToEnd edge alone does not decide that its second runs."""
     environment = json.loads(json.dumps(PROCESS))
     structures = next(s for s in environment["submodels"] if s["idShort"] == "ProcessStructures")
@@ -183,22 +183,22 @@ def line():
     resources, _ = example_line.build()
     modules = {k: v for k, v in resources.items() if is_module(v)}
     placed = [*modules.values(), example_line.table(), example_line.line(resources)]
-    stations = {name: station(placed, name) for name in modules}
+    docks = {name: dock_point(placed, name) for name in modules}
     modules["LoadingModule"] = stand_in(modules["InspectionModule"], "LoadingModule", "Loading")
     modules["UnloadingModule"] = stand_in(modules["InspectionModule"], "UnloadingModule", "Unloading")
-    return modules, example_line.shuttles(), stations
+    return modules, example_line.shuttles(), docks
 
 
-def produce(line, results: dict, stations: dict | None = None, shuttles: bool = False, process=PROCESS):
+def produce(line, results: dict, docks: dict | None = None, shuttles: bool = False, process=PROCESS):
     modules, carriers, placed = line
-    stations = {**placed, **(stations or {})}
+    docks = {**placed, **(docks or {})}
     async def main():
         async with Runtime(tracer=MemoryTracer()) as runtime:
             executors = {name: SimulatedExecutor(1.0, results=results) for name in [*modules, *carriers]}
             agents = []
             for name, env in [*modules.items(), *(carriers.items() if shuttles else [])]:
                 agent = ResourceAgent(name.lower(), env, lambda env, n=name: executors[n])
-                agent.station = stations.get(name) if shuttles else None
+                agent.dock = docks.get(name) if shuttles else None
                 agents.append(agent)
             for agent in agents:
                 await agent.start()
@@ -236,15 +236,15 @@ def test_a_fill_not_reported_in_tolerance_stops_the_unit_after_filling(line):
     assert any(e.get("what") == "not finished" for e in tracer.where(kind="unit"))
 
 
-def test_a_planned_move_is_not_made_where_the_unit_already_is_at_the_next_station(line):
+def test_a_planned_move_is_not_made_where_the_unit_already_is_at_the_next_dock(line):
     """Stoppering at the filling module's own point (as a module offering both would be): the graph's move between
     them is taken as done, and nothing carries the vial."""
     _, _, placed = line
-    vial, _, executors = produce(line, GOOD, stations={"StopperingModule": placed["FillingModule"]}, shuttles=True)
+    vial, _, executors = produce(line, GOOD, docks={"StopperingModule": placed["FillingModule"]}, shuttles=True)
     assert vial.complete, [(d.step, d.outcome, d.detail) for d in vial.history]
     steps = [d.step for d in vial.history]
     assert steps[steps.index("Filling") + 1] == "Stoppering"            # no Transporting between
-    assert steps[:2] == ["Loading", RECEIVE] and steps[-1] == RELEASE and TRANSPORT in steps   # loading: no station
+    assert steps[:2] == ["Loading", RECEIVE] and steps[-1] == RELEASE and TRANSPORT in steps   # loading: no dock
     shuttle = next(d.resource for d in vial.history if d.step == TRANSPORT)
     moves = [args for skill, args in executors[shuttle].ran if skill == "MoveToPosition"]
     assert len(moves) == len(set(map(lambda a: tuple(sorted(a.items())), moves)))        # never back to a point

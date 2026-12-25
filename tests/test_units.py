@@ -71,7 +71,7 @@ def test_a_units_aas_holds_only_its_own_record_derived_from_its_type_and_referri
 
 def test_the_planned_line_keeps_each_vials_own_aas_beside_the_journal():
     """Each vial of a planned-line run: its AAS kept by the journal's store as the entries come in (the same as
-    rebuilt from them), OK, its steps the ones it did, at the stations' module AASs, on its shuttle."""
+    rebuilt from them), OK, its steps the ones it did, at the modules' AASs, on its shuttle."""
     from aaspire_mas.baby.planned_line import BATCH_AAS, MODULES, PRODUCT_AAS, aas_id
     planned, batch, _, tracer, _ = line_run(units=2)
     store = MemoryJournal()

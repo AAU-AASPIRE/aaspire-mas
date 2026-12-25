@@ -7,11 +7,11 @@ and why, and the way the shuttles go.
 
 Two cases, each on the lab's table with the example line's AASs, the skills simulated:
 
-- ``one``: one vial, two stations (filling, stoppering), one shuttle: every kind of message once or twice;
-- ``choice``: two vials and a second stoppering module: a station chosen from two quotes, a slot booked round the
+- ``one``: one vial, two modules (filling, stoppering), one shuttle: every kind of message once or twice;
+- ``choice``: two vials and a second stoppering module: a module chosen from two quotes, a slot booked round the
   other vial's.
 
-``--batch`` records six vials on the whole line instead, for the page an audience looks at: which station each vial
+``--batch`` records six vials on the whole line instead, for the page an audience looks at: which module each vial
 chose and from which, a stoppering module that stops in the middle of it and comes back after a person's reset, one vial
 its inspection does not pass. Only what that page tells is kept.
 
@@ -149,19 +149,19 @@ def example() -> tuple[dict, dict]:
 async def _case(modules: dict[str, tuple[dict, str]], product: dict, units: int, moves: dict) -> dict:
     from .planned import PlannedProduct
     from .resource import ResourceAgent
-    from .table import docks, route, settings, stations_by_pose, transport_agent
+    from .table import docks, route, settings, docks_by_pose, transport_agent
     transport = Recorded()
     async with Runtime(transport, tracer=Decisions(transport.kept)) as runtime:
         clock, where = runtime.clock, docks(route(TABLE))
         agents = []
-        for address, (env, station) in modules.items():
+        for address, (env, dock) in modules.items():
             agent = ResourceAgent(address, env, Timed)
-            agent.station = where[station]
+            agent.dock = where[dock]
             agents.append(agent)
         for agent in agents:
             await agent.start()
-        stations = stations_by_pose(route(TABLE), {a.address: a.station for a in agents})
-        table = transport_agent("transport", TABLE, stations, shuttles=units, moves=moves)
+        named = docks_by_pose(route(TABLE), {a.address: a.dock for a in agents})
+        table = transport_agent("transport", TABLE, named, shuttles=units, moves=moves)
         await table.start()
         paths: dict[int, list] = {}
         looking = asyncio.get_running_loop().create_task(_look(table, paths, clock))
@@ -180,10 +180,10 @@ async def _case(modules: dict[str, tuple[dict, str]], product: dict, units: int,
             raise RuntimeError(f"a vial was not finished: {[(d.step, d.outcome, d.detail) for v in vials for d in v.history]}")
         return _written(transport.kept, runtime.tracer.units, paths, t0, clock.now(), {
             "agents": [*({"id": v.address, "kind": "product", "shuttle": v.shuttle} for v in vials),
-                       *({"id": a.address, "kind": "resource", "station": list(a.station), "at": stations[a.address],
+                       *({"id": a.address, "kind": "resource", "dock": list(a.dock), "at": named[a.address],
                           "resource": a.name, "keys": a.keys} for a in agents),
                        {"id": "transport", "kind": "transport", "keys": [table.key()]}],
-            "docks": {name: list(where[name]) for name in ("Infeed", "Outfeed", *stations.values())}})
+            "docks": {name: list(where[name]) for name in ("Infeed", "Outfeed", *named.values())}})
 
 
 async def _look(table, paths: dict[int, list], clock, period: float = PERIOD) -> None:
@@ -338,7 +338,7 @@ async def _batch(modules: dict[str, tuple[dict, str]], product: dict, units: int
     """``fault``: a module, when it stops and when a person resets it (s); ``reject``: which vial does not pass."""
     from .planned import PlannedProduct
     from .resource import ResourceAgent
-    from .table import docks, layout_message, route, settings, stations_by_pose, transport_agent
+    from .table import docks, layout_message, route, settings, docks_by_pose, transport_agent
     seen: list[int] = []
 
     def inspected(offer) -> dict:
@@ -347,15 +347,15 @@ async def _batch(modules: dict[str, tuple[dict, str]], product: dict, units: int
 
     async with Runtime(tracer=MemoryTracer()) as runtime:
         clock, where, agents = runtime.clock, docks(route(TABLE)), {}
-        for address, (env, station) in modules.items():
+        for address, (env, dock) in modules.items():
             results = {"Filling": RESULTS["Filling"], **({skill["idShort"]: inspected for skill in submodel(env, "Skills")["submodelElements"]}
                                                          if address == "inspection" else {})}
             agents[address] = agent = ResourceAgent(address, timed(env, BATCH[address]), lambda env, a=address, r=results: SimulatedExecutor(BATCH[a], results=r))
-            agent.station = where[station]
+            agent.dock = where[dock]
         for agent in agents.values():
             await agent.start()
-        stations = stations_by_pose(route(TABLE), {a.address: a.station for a in agents.values()})
-        table = transport_agent("transport", TABLE, stations, shuttles=shuttles, moves=moves)
+        named = docks_by_pose(route(TABLE), {a.address: a.dock for a in agents.values()})
+        table = transport_agent("transport", TABLE, named, shuttles=shuttles, moves=moves)
         await table.start()
         paths: dict[int, list] = {}
         looking = asyncio.get_running_loop().create_task(_look(table, paths, clock, 2 * PERIOD))
@@ -384,7 +384,7 @@ async def _batch(modules: dict[str, tuple[dict, str]], product: dict, units: int
                                 **({"event": e["event"]} if e.get("event") else {"what": e.get("what")}),
                                 **{k: e[k] for k in told if e.get(k) is not None}})
         return {"entries": entries, "shuttles": _paths(paths, t0), "end": round(clock.now() - t0, 3),
-                "table": layout_message(TABLE), "stations": {a.address: list(a.station) for a in agents.values()}}
+                "table": layout_message(TABLE), "docks": {a.address: list(a.dock) for a in agents.values()}}
 
 
 def batch() -> dict:

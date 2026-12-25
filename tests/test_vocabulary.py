@@ -33,7 +33,7 @@ def defined(tracer) -> set[str]:
 def test_every_element_of_the_baby_lines_messages_has_a_described_semantic_id():
     async def main():
         async with Runtime(tracer=MemoryTracer()) as runtime:
-            line = await baby.start(resources=baby.stations())
+            line = await baby.start(resources=baby.module_skills())
             batch = await baby.order(line, 3, wip=3)
             await batch.done.wait()
             return runtime.tracer
@@ -61,11 +61,11 @@ def test_the_planned_lines_messages_too():
 
 
 def test_a_name_means_by_its_model_type_and_its_parent():
-    quote = Quote("Ready", "r", "a", "Fill", {"Volume": 2.0}, busy=[(1.0, 2.0)], station=(1.0, 2.0, 0.0), reasons=["x"])
+    quote = Quote("Ready", "r", "a", "Fill", {"Volume": 2.0}, busy=[(1.0, 2.0)], dock=(1.0, 2.0, 0.0), reasons=["x"])
     sent = json.loads(I40Message("inform", "a", "b", "c", [quote.element()], protocol=QUOTING).to_json())
     found = {e["idShort"]: e for e in sent["interactionElements"][0]["value"]}
     meaning = {k: e["semanticId"]["keys"][0]["value"].rsplit("/", 1)[-1] for k, e in found.items()}
-    assert meaning["Busy"] == "BusyWindows" and meaning["Station"] == "StationPose" and meaning["Kind"] == "QuoteKind"
+    assert meaning["Busy"] == "BusyWindows" and meaning["Dock"] == "DockPose" and meaning["Kind"] == "QuoteKind"
     assert found["Busy"]["value"][0]["semanticId"]["keys"][0]["value"].endswith("/BusyWindow")
     assert "semanticId" not in found["Arguments"]["value"][0]           # the skill's own
     assert I40Message.from_json(json.dumps(sent)).elements[0]["value"][0]["idShort"] == "Kind"   # still read by name
