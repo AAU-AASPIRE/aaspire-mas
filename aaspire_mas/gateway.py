@@ -39,16 +39,21 @@ and so does an agent: one started while the line is Stopped or Aborted does not 
 line's reset does), one started outside Production puts its module in the line's mode and releases it.
 
 (Confirmed by the user on 14 Dec: hold, stop and abort as above; the orchestrator switched only while the
-line is stopped.) The orchestrator is switched (``mas`` or ``bt``) only in Idle or Stopped. Under ``bt`` the
-behaviour tree takes commands through its own interface, to agree with Tristan: the gateway refuses them
-and says so. On an abort each shuttle finishes the straight move it is in and stands there; none is sent on
-until the line's reset (the emergency stop is what stops at once).
+line is stopped.) The orchestrator is switched (``mas`` or ``bt``) only in Idle or Stopped. On an abort each shuttle
+finishes the straight move it is in and stands there; none is sent on until the line's reset (the emergency stop is what
+stops at once).
+
+**Under ``bt``** (25 Dec) the same commands go to bt-controller and the order manager, and the state and the machines are read there
+(``aaspire_mas.behaviour_tree``, which says what each command does): start releases a Checked order, the abort begins no
+further step but aborts no machine, and the unit mode is not the tree's to change. No agent is asked, none has to run.
 
 The line's state is published (kept) on ``line/state`` for the web UI (zenoh-ts), and served over HTTP:
 
     GET  /line                       the state, the mode, the orchestrator, the agents by kind, each machine's
-                                     state and mode (a module's agent, the table), the last commands
+                                     state and mode (a module's agent, the table), the last commands; under bt also bt-controller's
+                                     state and batch, and the orders that are Checked or run
     POST /line/command               {"command": "hold", "by": "operator", "why": "..."}
+                                     {"command": "start", "order": 78, ...}: under bt, the Checked order to release
                                      {"command": "mode", "mode": "Manual", "by": "operator", "why": "BCO"}
     POST /line/orchestrator          {"orchestrator": "bt", "by": "...", "why": "..."}
     POST /line/stock                 {"agent": "stoppering", "action": "refill", "arguments": {"count": 7}, "by": ..., "why": ...}
@@ -64,6 +69,8 @@ The line's state is published (kept) on ``line/state`` for the web UI (zenoh-ts)
 
     python -m aaspire_mas.gateway --connect tcp/localhost:7447 --http 8096      # where the line was left
     python -m aaspire_mas.gateway --connect tcp/localhost:7447 --state Idle      # a fresh line, Idle
+    python -m aaspire_mas.gateway --http 8096 --orchestrator bt --controller http://localhost:8090
+           --orders http://localhost:8098 --store http://localhost:7878 --aas http://localhost:8081      # the behaviour tree's line
 """
 from __future__ import annotations
 
@@ -74,14 +81,13 @@ import logging
 import sys
 import time
 
+from .behaviour_tree import ABORTED, EXECUTE, HELD, IDLE, RESETTING, STOPPED, STOPPING, Tree
 from .governance import PAUSE, QUARANTINE, RESUME, order
 from .protocols.modules import ABORT, PRODUCTION, RECOVER, SET_MODE, STOP_MODULE, UNIT_MODES
 from .protocols.stock import REFILL, SET_STOCK
 
 log = logging.getLogger("aaspire_mas")
 
-IDLE, EXECUTE, HELD, STOPPING, STOPPED, ABORTED = "Idle", "Execute", "Held", "Stopping", "Stopped", "Aborted"
-RESETTING = "Resetting"
 STATES = (IDLE, EXECUTE, HELD, STOPPING, STOPPED, ABORTED, RESETTING)
 COMMANDS = {  # command: (the states it is taken in, the state it leads to)
     "start": ({IDLE}, EXECUTE),
@@ -96,6 +102,7 @@ COMMANDS = {  # command: (the states it is taken in, the state it leads to)
 ACTING = {"stop": STOPPING, "reset": RESETTING}
 PRODUCTION_ONLY = ("start", "reset")             # refused outside Production
 ORCHESTRATORS = ("mas", "bt")
+NO_TREE = "the gateway knows no bt-controller: it was started without --controller"
 PRODUCT, BATCH, RESOURCE, TRANSPORT = "product", "batch", "resource", "transport"
 MACHINES = (RESOURCE, TRANSPORT)                  # the agents with a machine of their own: a module, the table
 
@@ -104,11 +111,13 @@ class Gateway:
     """The line's state machine and its commands. ``state``: where it begins (Execute: the agents of a line
     already started admit their orders, as before there was a gateway). ``seconds``: how long an agent has to
     answer an order; ``module_seconds``: one that moves its module (stop, reset, a mode); ``stop_seconds``:
-    how long after its answer a machine has to show Stopped before the line is aborted."""
+    how long after its answer a machine has to show Stopped before the line is aborted. ``tree``: bt-controller and what is
+    beside it, for the line under the behaviour tree; without it the line cannot be put under ``bt``."""
 
     def __init__(self, transport, orchestrator: str = "mas", state: str = EXECUTE, seconds: float = 3.0,
-                 module_seconds: float = 120.0, stop_seconds: float = 10.0):
+                 module_seconds: float = 120.0, stop_seconds: float = 10.0, tree: Tree | None = None):
         self.transport, self.orchestrator, self.state, self.seconds = transport, orchestrator, state, seconds
+        self.tree = tree
         self.module_seconds, self.stop_seconds = module_seconds, stop_seconds
         self.mode = PRODUCTION
         self.commands: list[dict] = []
@@ -154,17 +163,60 @@ class Gateway:
 
     # Commands ---------------------------------------------------------------------------------------------
 
-    async def command(self, command: str, by: str, why: str, mode: str | None = None) -> dict:
-        """Carry out a command (``mode``: the unit mode of the command ``mode``): its answer (accepted, the
-        state now, each order and its answer). Abort at once; any other after the command under way."""
+    async def command(self, command: str, by: str, why: str, mode: str | None = None, order_number=None) -> dict:
+        """Carry out a command (``mode``: the unit mode of the command ``mode``; ``order_number``: the order a start under the
+        behaviour tree releases): its answer (accepted, the state now, each order and its answer). Abort at once; any
+        other after the command under way."""
         if not by or not why:
             return self._answer(command, by, why, False, "a command says who gives it and why")
         if command not in COMMANDS:
             return self._answer(command, by, why, False, f"no command {command!r}: {', '.join(COMMANDS)}")
         if command == "abort":
-            return await self._abort(by, why)
+            return await (self._tree_command(command, by, why) if self.orchestrator == "bt" else self._abort(by, why))
         async with self._lock:
+            if self.orchestrator == "bt":
+                return await self._tree_command(command, by, why, order_number)
             return await self._command(command, by, why, mode)
+
+    async def _read_tree(self) -> None:
+        """Under the behaviour tree the line is where bt-controller is."""
+        state = await self.tree.read()
+        if state != self.state:
+            await self._enter(state)
+
+    async def _tree_command(self, command: str, by: str, why: str, order_number=None) -> dict:
+        """A command under the behaviour tree: carried out by bt-controller and the order manager."""
+        if self.tree is None:
+            return self._answer(command, by, why, False, NO_TREE)
+        if command == "mode":
+            return self._answer(command, by, why, False, "the unit mode is the agents' to change: not under the behaviour tree")
+        if command != "abort":
+            await self._read_tree()
+            if self.state not in COMMANDS[command][0]:
+                return self._answer(command, by, why, False, self.tree.why or f"{command} is not taken in {self.state}")
+            if command in ACTING and command != "stop":
+                await self._enter(ACTING[command])
+        refused = await self.tree.command(command, order_number)
+        await self._read_tree()
+        return self._answer(command, by, why, not refused, refused)
+
+    async def follow_tree(self, every: float = 1.0) -> None:
+        """Under the behaviour tree: where the line, its orders and its machines are, read again and again (the machines and
+        orders at every third time)."""
+        turn = 0
+        while True:
+            if self.orchestrator == "bt" and self.tree is not None:
+                try:
+                    if not self._lock.locked():       # a command under way reads it itself
+                        await self._read_tree()
+                    if turn % 3 == 0:
+                        await asyncio.gather(self.tree.read_orders(), self.tree.read_machines())
+                except Exception as e:                # noqa: BLE001 (read again the next time)
+                    log.warning("the behaviour tree's line was not read: %s: %s", type(e).__name__, e)
+                turn += 1
+            else:
+                turn = 0
+            await asyncio.sleep(every)
 
     async def _command(self, command: str, by: str, why: str, mode: str | None) -> dict:
         taken, target = COMMANDS[command]
@@ -175,9 +227,6 @@ class Gateway:
                                                          f"{PRODUCTION} (the mode command first)")
         if command == "mode" and mode not in UNIT_MODES:
             return self._answer(command, by, why, False, f"a unit mode: {', '.join(UNIT_MODES)}")
-        if self.orchestrator != "mas":
-            return self._answer(command, by, why, False, "the behaviour tree takes commands through its own "
-                                                         "interface (to agree with Tristan): not passed on")
         aborts, before = self._aborts, self.state
         if command in ACTING:
             await self._enter(ACTING[command])
@@ -237,7 +286,10 @@ class Gateway:
             self.mode = last["mode"]
         if last.get("orchestrator") in ORCHESTRATORS:
             self.orchestrator = last["orchestrator"]
-        if self.state == STOPPING:
+        if self.orchestrator == "bt" and self.tree is not None:
+            self.tree.aborted = "seen" if self.state == ABORTED else None
+            await self._read_tree()
+        elif self.state == STOPPING:
             self._watch = asyncio.ensure_future(self._until_stopped("the gateway (restarted)", self._aborts))
         await self.publish()
 
@@ -252,10 +304,17 @@ class Gateway:
             return self._answer(f"orchestrator {orchestrator}", by, why, False, "it says who gives it and why")
         if orchestrator not in ORCHESTRATORS:
             return self._answer(f"orchestrator {orchestrator}", by, why, False, f"one of {', '.join(ORCHESTRATORS)}")
+        if self.orchestrator == "bt" and self.tree is not None:
+            await self._read_tree()
         if self.state not in (IDLE, STOPPED):
             return self._answer(f"orchestrator {orchestrator}", by, why, False,
                                 f"switched only while the line is Idle or Stopped, not {self.state}")
+        if orchestrator == "bt" and self.tree is None:
+            return self._answer(f"orchestrator {orchestrator}", by, why, False, NO_TREE)
         self.orchestrator = orchestrator
+        if orchestrator == "bt":
+            self.tree.aborted = None
+            await asyncio.gather(self._read_tree(), self.tree.read_orders(), self.tree.read_machines())
         await self.publish()
         return self._answer(f"orchestrator {orchestrator}", by, why, True, "")
 
@@ -402,10 +461,13 @@ class Gateway:
         return sorted(found, key=lambda m: m["agent"])
 
     def view(self) -> dict:
-        return {"state": self.state, "mode": self.mode, "since": self.since, "orchestrator": self.orchestrator,
-                "commands": {c: self.state in taken and (c not in PRODUCTION_ONLY or self.mode == PRODUCTION)
+        tree = self.tree if self.orchestrator == "bt" else None
+        mode = PRODUCTION if self.orchestrator == "bt" else self.mode         # the unit mode is the agents' line's
+        return {"state": self.state, "mode": mode, "since": self.since, "orchestrator": self.orchestrator,
+                "commands": {c: self.state in taken and (c not in PRODUCTION_ONLY or mode == PRODUCTION)
+                             and (tree.takes(c) if tree is not None else self.orchestrator == "mas")
                              for c, (taken, _) in COMMANDS.items()},
-                "last": self.commands[-10:]}
+                "last": self.commands[-10:], **(tree.view() if tree is not None else {})}
 
     async def publish(self) -> None:
         await self.transport.publish("line/state", json.dumps(self.view()).encode(), keep=True, history=1)
@@ -415,6 +477,8 @@ class Gateway:
         from aiohttp import web
 
         async def line(request):
+            if self.orchestrator == "bt" and self.tree is not None:
+                return web.json_response({**self.view(), "agents": {}, "machines": self.tree.machines})
             agents = await self.agents()
             alive = {name for names in agents.values() for name in names}   # (one that is gone left its last state)
             return web.json_response({**self.view(), "agents": agents,
@@ -430,7 +494,7 @@ class Gateway:
         async def command(request):
             data = await body(request)
             answer = await self.command(str(data.get("command", "")), str(data.get("by", "")), str(data.get("why", "")),
-                                        mode=str(data.get("mode") or ""))
+                                        mode=str(data.get("mode") or ""), order_number=data.get("order"))
             return web.json_response(answer, status=200 if answer["accepted"] else 409)
 
         async def orchestrator(request):
@@ -483,19 +547,30 @@ def main(argv=None) -> int:
     parser.add_argument("--http", type=int, default=8096)
     parser.add_argument("--state", choices=(IDLE, EXECUTE),
                         help="where the line begins (default: where it was, as kept on line/state; else Execute)")
+    parser.add_argument("--orchestrator", choices=ORCHESTRATORS, default="mas",
+                        help="who is in charge where line/state keeps nothing (with --state: in any case)")
+    parser.add_argument("--controller", default="", help="bt-controller's REST API, for the line under the behaviour tree")
+    parser.add_argument("--orders", default="", help="the order manager (modorder), whose orders bt-controller runs")
+    parser.add_argument("--store", default="", help="the state store: the machines' states under the behaviour tree")
+    parser.add_argument("--aas", default="", help="the AAS server: where each machine is reached")
     args = parser.parse_args(argv)
+    if args.orchestrator == "bt" and not args.controller:
+        parser.error("--orchestrator bt needs --controller")
 
     async def run() -> None:
         from .transport.zenoh import ZenohTransport
         async with ZenohTransport(args.line, connect=args.connect, mode="client" if args.connect else "peer") as transport:
-            gateway = Gateway(transport, state=args.state or EXECUTE)
+            tree = Tree(args.controller, args.orders, args.store, args.aas) if args.controller else None
+            gateway = Gateway(transport, args.orchestrator, args.state or EXECUTE, tree=tree)
             if args.state is None:
                 await gateway.resume()
+            follow = asyncio.create_task(gateway.follow_tree())
             runner = await gateway.serve(args.http)
             print(f"the gateway on http://0.0.0.0:{args.http}/line, the line {args.line}: {gateway.state}", flush=True)
             try:
                 await asyncio.Event().wait()
             finally:
+                follow.cancel()
                 await runner.cleanup()
     try:
         asyncio.run(run())

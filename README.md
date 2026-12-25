@@ -39,6 +39,8 @@ python -m aaspire_mas.baby.planned_line --table sim --driver pmc --units 6 --shu
 python -m aaspire_mas.baby.planned_line --fault stopper-1@30:20             # D6: a module aborts 30 s in, recovered 20 s later
 python -m aaspire_mas.baby.planned_bench [label]                                   # the scenarios, 5 runs each, to planned-bench.jsonl
 python -m aaspire_mas.gateway --connect tcp/localhost:7447 --http 8096             # the line's state, unit mode and commands for the web UI
+python -m aaspire_mas.gateway --http 8096 --orchestrator bt --controller http://localhost:8090 --orders http://localhost:8098 \
+    --store http://localhost:7878 --aas http://localhost:8081                      # the same for the behaviour tree's line, without agents
 ```
 
 The studies of the agents, made once for a paper or a decision, are beside the package: `python studies/<name>.py --help`.
@@ -49,6 +51,10 @@ Maintenance, Manual, while Stopped or Aborted). It passes each command to the ag
 does the same for the table, and their states come back on `resource/<agent>/state`. The stop is strict: the
 line is Stopped only once every machine shows Stopped, else it is aborted. The commands and their orders are
 in `aaspire_mas/gateway.py`.
+
+One orchestrator is in charge at a time, the agents (`mas`) or the behaviour tree (`bt`), switched while the line is Idle or
+Stopped. Under `bt` the same commands go to bt-controller and the order manager, and the line's state and its machines are read
+there and in the state store (`aaspire_mas/behaviour_tree.py`); no agent has to run.
 
 The web UI's simulation runs its lines on these agents: `python -m aaspire_mas.simulation --http 8097` takes a line and
 gives its runs back (`POST /simulate/runs`), each in simulated time on planar-controller's simulated table

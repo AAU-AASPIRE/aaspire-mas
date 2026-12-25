@@ -9,7 +9,7 @@ from aaspire_mas.gateway import ABORTED, EXECUTE, HELD, IDLE, STOPPED, STOPPING,
 from aaspire_mas.trace import MemoryTracer
 
 
-def test_a_command_is_refused_without_who_and_why_out_of_its_states_and_under_the_behaviour_tree():
+def test_a_command_is_refused_without_who_and_why_and_out_of_its_states():
     async def main():
         async with Runtime(tracer=MemoryTracer()) as runtime:
             gateway = Gateway(runtime.transport, state=EXECUTE)
@@ -21,11 +21,8 @@ def test_a_command_is_refused_without_who_and_why_out_of_its_states_and_under_th
             assert (await gateway.command("abort", "test", "an emergency"))["accepted"]
             assert gateway.state == ABORTED
             assert (await gateway.command("reset", "test", "cleared"))["accepted"] and gateway.state == IDLE
-            assert (await gateway.switch("bt", "test", "the tree's turn"))["accepted"]
-            refused = await gateway.command("start", "test", "why")
-            assert not refused["accepted"] and "behaviour tree" in refused["refused"] and gateway.state == IDLE
-            kept = await runtime.transport.latest("line/state")
-            assert kept and b'"orchestrator": "bt"' in kept[0].payload
+            refused = await gateway.switch("bt", "test", "the tree's turn")       # (with one: test_gateway_tree.py)
+            assert not refused["accepted"] and "no bt-controller" in refused["refused"] and gateway.orchestrator == "mas"
     run(main(), SimClock())
 
 

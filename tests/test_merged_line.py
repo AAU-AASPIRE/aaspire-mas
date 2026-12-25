@@ -499,15 +499,19 @@ def test_an_order_under_way_when_the_agents_stopped_is_released_again_by_a_perso
 def test_while_the_other_orchestrator_is_in_charge_the_agents_take_no_order(line):
     pytest.importorskip("aaspire_mas.baby.planar_port", reason="planar-controller is not beside aaspire-mas",
                         exc_type=ImportError)
+    from aaspire_mas.behaviour_tree import Tree
     from aaspire_mas.gateway import IDLE, Gateway
     from aaspire_mas.line.manager import NotInCharge
     from aaspire_mas.supervisor import Supervisor
     vial_id = VIAL["assetAdministrationShells"][0]["id"]
     server = order_line(line, order_aas(vial_id, 1))
 
+    async def at_rest(method, url, *_, **__):                 # bt-controller, with nothing to do
+        return 200, {"state": "IDLE"}
+
     async def main():
         async with Runtime(tracer=MemoryTracer()) as runtime:
-            gateway = Gateway(runtime.transport, state=IDLE)
+            gateway = Gateway(runtime.transport, state=IDLE, tree=Tree("http://bt", ask=at_rest))
             assert (await gateway.switch("bt", "operator", "the other one today"))["accepted"]
             supervisor = Supervisor()
             await supervisor.start()
