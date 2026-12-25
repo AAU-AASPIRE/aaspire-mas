@@ -275,8 +275,8 @@ def application(runs: Runs) -> web.Application:
             hung_up = asyncio.ensure_future(socket.receive())
             await asyncio.wait({telling, hung_up}, return_when=asyncio.FIRST_COMPLETED)
             hung_up.cancel()
-            if telling.done() and isinstance(why := telling.exception(), FieldError):
-                await socket.send_json({"error": str(why)})
+            if telling.done() and (why := telling.exception()) is not None and not isinstance(why, ConnectionResetError):
+                await socket.send_json({"error": str(why) if isinstance(why, FieldError) else f"{type(why).__name__}: {why}"})
         except ConnectionResetError:
             pass
         finally:
