@@ -115,7 +115,7 @@ def test_the_service_gives_each_run_as_it_ends_and_ends_those_nobody_waits_for()
         try:
             async with ClientSession() as session:
                 async with session.get(url) as answer:
-                    assert await answer.json() == {"service": "aaspire-mas", "workers": 2}
+                    assert await answer.json() == {"service": "aaspire-mas", "workers": 2, "live": True}
                 async with session.post(f"{url}/runs", json={"line": LINE, "seeds": [1, 2, 3], "log": [2]}) as answer:
                     assert answer.status == 200 and answer.headers["Access-Control-Allow-Origin"] == "*"
                     ended = [json.loads(row) async for row in answer.content]

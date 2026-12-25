@@ -2,14 +2,18 @@
 A program of its own, for any computer that has aaspire-mas and planar-controller: it does not join the line's router,
 reads no AAS and reaches no module, so it can run beside the line, or without one.
 
-    GET  /simulate          {"service": "aaspire-mas", "workers": 8}
+    GET  /simulate          {"service": "aaspire-mas", "workers": 8, "live": true}
     POST /simulate/runs     {"line": {...}, "seeds": [1, 2, 3], "log": [1]}: a JSON line per run as it ends (what a line
                             and a run are: ``baby.simulate``); ``log``: the seeds whose runs come with all that happened.
                             A caller who hangs up ends its runs.
+    GET  /simulate/live     a WebSocket: a run at the wall clock's pace, told as it goes and taking orders (a module
+                            unplugged, plugged in elsewhere, ...). First {"line": {...}, "seed": 1}, then the orders; back
+                            come its rows (both: ``baby.live``). It ends with the connection.
 
     python -m aaspire_mas.simulation --http 8097 [--workers 8]
 
-Each run is a process of its own, ``workers`` of them at a time for all callers together, first come first served.
+Each run is a process of its own, ``workers`` of them at a time for all callers together, first come first served; a live
+one is beside them, ``LIVE`` at a time: it computes a small part of the time.
 """
 from __future__ import annotations
 
@@ -28,6 +32,8 @@ ANY_ORIGIN = {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers"
               "Access-Control-Allow-Methods": "GET, POST, OPTIONS"}
 SEEDS = 20                            # runs in one request at most
 WAITING = 400                         # runs that may wait, of all callers together
+LIVE = 4                              # live runs at a time
+LIVE_S = 3600.0                       # and how long one may go on
 GRACE_S = 20.0                        # a run ends itself when its computing is up; this long after, it is ended
 
 
@@ -42,6 +48,7 @@ class Runs:
         self.workers, self.wall = workers or workers_here(), wall
         self.free = asyncio.Semaphore(self.workers)
         self.asked = 0                                # runs asked for that have not ended
+        self.live = 0                                 # live runs under way
 
     async def one(self, line: dict, seed: int, log: bool) -> dict:
         async with self.free:
@@ -88,9 +95,17 @@ def asked_for(data) -> tuple[dict, list[int], list[int]]:
     return line, seeds, log
 
 
+def _order(text: str):
+    """A caller's order; what is no JSON is passed on as what it is, for the run to refuse."""
+    try:
+        return json.loads(text)
+    except ValueError:
+        return {"do": text[:40]}
+
+
 def application(runs: Runs) -> web.Application:
     async def about(_request):
-        return web.json_response({"service": "aaspire-mas", "workers": runs.workers})
+        return web.json_response({"service": "aaspire-mas", "workers": runs.workers, "live": True})
 
     async def run(request):
         try:
@@ -112,6 +127,59 @@ def application(runs: Runs) -> web.Application:
             await found.aclose()
         return response
 
+    async def live(request):
+        socket = web.WebSocketResponse(heartbeat=20.0, max_msg_size=1 << 20)
+        await socket.prepare(request)
+
+        async def refused(why: str):
+            await socket.send_json({"error": why})
+            await socket.close()
+            return socket
+        try:
+            line, [seed], _ = asked_for({"seeds": [1], **(given := await socket.receive_json(timeout=10)),
+                                         **({"seeds": [given["seed"]]} if "seed" in given else {})})
+        except (ValueError, TypeError, asyncio.TimeoutError) as e:
+            return await refused(str(e) or "no line given")
+        if runs.live >= LIVE:
+            return await refused(f"{LIVE} live runs are under way already")
+        runs.live += 1
+        process = None
+        try:
+            process = await asyncio.create_subprocess_exec(
+                sys.executable, "-m", "aaspire_mas.baby.simulate", str(seed), "live", limit=1 << 26,
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            process.stdin.write(json.dumps(line).encode() + b"\n")
+
+            async def orders() -> None:
+                async for message in socket:
+                    if message.type == web.WSMsgType.TEXT:
+                        process.stdin.write(json.dumps(message.json(loads=_order)).encode() + b"\n")
+                        await process.stdin.drain()
+
+            async def rows() -> None:
+                async for row in process.stdout:
+                    await socket.send_str(row.decode().rstrip())
+            errors = asyncio.ensure_future(process.stderr.read())
+            both = [asyncio.ensure_future(orders()), asyncio.ensure_future(rows())]
+            done, going = await asyncio.wait(both, timeout=LIVE_S, return_when=asyncio.FIRST_COMPLETED)
+            for task in going:
+                task.cancel()
+            await asyncio.gather(*going, return_exceptions=True)
+            if both[1] in done and not socket.closed and await process.wait():
+                said = (await errors).decode(errors="replace").strip().splitlines()
+                await socket.send_json({"error": (said or ["the run broke off"])[-1][:300]})
+            elif not done:
+                await socket.send_json({"error": f"a live run ends after {LIVE_S / 60:.0f} minutes"})
+        except ConnectionResetError:
+            pass                                      # the caller has gone
+        finally:
+            runs.live -= 1
+            if process is not None and process.returncode is None:
+                process.kill()
+                await process.wait()
+        await socket.close()
+        return socket
+
     @web.middleware
     async def cors(request, handler):
         response = web.Response() if request.method == "OPTIONS" else await handler(request)
@@ -120,7 +188,7 @@ def application(runs: Runs) -> web.Application:
         return response
 
     app = web.Application(middlewares=[cors])
-    app.add_routes([web.get("/simulate", about), web.post("/simulate/runs", run), web.options("/simulate/runs", run)])
+    app.add_routes([web.get("/simulate", about), web.get("/simulate/live", live), web.post("/simulate/runs", run), web.options("/simulate/runs", run)])
     return app
 
 

@@ -50,7 +50,9 @@ in `aaspire_mas/gateway.py`.
 
 The web UI's simulation runs its lines on these agents: `python -m aaspire_mas.simulation --http 8097` takes a line and
 gives its runs back (`POST /simulate/runs`), each in simulated time on planar-controller's simulated table
-(`aaspire_mas/baby/simulate.py`). It is a program of its own: it joins no router and reaches no module.
+(`aaspire_mas/baby/simulate.py`). It is a program of its own: it joins no router and reaches no module. A run can also be
+watched as it is computed (`/simulate/live`, `aaspire_mas/baby/live.py`): at the wall clock's pace, while a person
+unplugs a module, plugs it in elsewhere, resets it or adds one.
 
 A module unplugged from the line (its AAS's `Registration`, written by deploy's registration service) keeps its
 resource agent, which quotes Unavailable and stands nowhere on the table. Plugged in again, or new to a running
