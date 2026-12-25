@@ -24,12 +24,24 @@ same line and seed give without anybody watching.
 
 A module's ``state``: ``on``; ``unplugged``; ``starting`` (plugged in: ``starts`` s until its computer answers); ``reset``
 (there: it waits for a person's reset); ``homing`` (reset: ``homes`` s to Execute); ``joining`` (ready, and the table has no
-dock for it yet); ``no dock`` (it cannot be served where it stands).
+dock for it yet); ``no dock`` (it cannot be served where it stands); ``at the module`` (a followed one is not in Execute).
+
+**Real modules.** A module of the line may have a ``source``: ``shadow`` (it is simulated, and follows a real module: out of
+the line while that is out of reach or not in Execute, its steps as long as that one's were) or ``real`` (its steps are run
+by the real module, which a person's reset brings to Execute; until then it does nothing). The program that started this one
+follows them (``aaspire_mas.simulation``, ``aaspire_mas.field``) and tells of them as orders do:
+
+    {"do": "field", "id": "Filling", "real": {"connected": true, "state": 6, "took": ..., "sensors": ...}}
+    {"do": "answer", "n": 3, "ok": true, "results": {"Weight": 2.0}}       to {"ask": {"n": 3, "what": "run", "id": "Filling"}}
+
+``live.field`` has what is known of each at the start, by id. A row has it as ``real`` ([{"id", ...}]). With such a module the
+run keeps to the wall clock: speed 1, no pause.
 """
 from __future__ import annotations
 
 import asyncio
 import contextvars
+import functools
 import json
 import math
 import queue
@@ -38,21 +50,31 @@ import threading
 import time
 from typing import Callable
 
+from ..protocols.modules import EXECUTE, STOPPED, UNREACHABLE, ModuleError
+
 EVERY_S = 0.2                         # wall seconds between two rows
 BEHIND_S = 0.5                        # computing falls behind the clock by more: the clock waits for it
 SPEEDS = (0.05, 100.0)
 STARTS_S = 48.0                       # a module's Pi from power to its server answering (measured 22 Dec 2026: 48 s and more)
 HOMES_S = 9.0                         # a reset, its axis homed (measured 22 Dec 2026: 8.6 s to the switch)
-ON, UNPLUGGED, STARTING, RESET, HOMING, JOINING, NO_DOCK = ("on", "unplugged", "starting", "reset", "homing", "joining",
-                                                           "no dock")
+ON, UNPLUGGED, STARTING, RESET, HOMING, JOINING, NO_DOCK, AT_MODULE = ("on", "unplugged", "starting", "reset", "homing",
+                                                                      "joining", "no dock", "at the module")
+SHADOW, REAL = "shadow", "real"
 
 
 class Live:
     def __init__(self, orders: "queue.Queue[dict | None]", tell: Callable[[dict], None], speed: float = 1.0,
-                 starts: float = STARTS_S, homes: float = HOMES_S, wall: Callable[[], float] = time.monotonic):
+                 starts: float = STARTS_S, homes: float = HOMES_S, wall: Callable[[], float] = time.monotonic,
+                 field: dict | None = None):
         """``orders``: a person's, as they come (None: nobody is there any more); ``tell``: takes each row."""
         self.orders, self.tell, self.speed, self.wall = orders, tell, speed, wall
         self.starts, self.homes = starts, homes
+        self.given = field or {}                      # by id: what is known of a module's real one at the start
+        self.field: dict[str, dict] = {}              # by agent: the same, as it is now
+        self.brought: set[str] = set()                # real stations that this run brought to Execute
+        self.news: list[dict] = []                    # what the field told, to be passed on
+        self.asks: dict[int, asyncio.Future] = {}     # asked of a real module, not answered yet
+        self.asked = 0
         self.paused = False
         self.modules: list[dict] = []                 # every change of a module: the log's
         self.under_way: dict[str, dict] = {}          # by agent: the step it does now
@@ -67,6 +89,27 @@ class Live:
         self._told = {"units": {}, "stations": {}, "moves": {}, "messages": 0, "modules": 0, "docks": None, "counts": None,
                       "lost": 0}
 
+    async def prepare(self, stage) -> None:
+        """Before the batch is ordered: the modules with a real one are as that is."""
+        self.stage = stage
+        for name, m in stage.module_of.items():
+            if m.get("source") not in (SHADOW, REAL):
+                continue
+            agent, real = self._agent(name), self.given.get(m["id"]) or {"connected": False}
+            self.field[name], self.standing[name], m["faultEvery"] = real, tuple(m["dock"]), 0
+            self._takes(name, real)
+            if m["source"] == REAL:
+                agent.waits_for_reset = True
+                agent.module.bring_up = functools.partial(self._bring_up, name)
+            if not real["connected"]:
+                self._down(name)
+                await agent.connection(False, "its real module is out of reach")
+                self._stations(name, None)
+                await agent.relocate(None)
+            elif (state := self._real_state(name)) != EXECUTE:
+                self._down(name)
+                agent.module._set(state, "as its real module")
+
     # The clock ----------------------------------------------------------------------------------------
 
     def begin(self, stage, told) -> None:
@@ -78,6 +121,7 @@ class Live:
         self.loop, self.context = asyncio.get_running_loop(), contextvars.copy_context()       # (the agents' runtime)
         self._anchor(self.loop.time())
         self.next_row = self.wall()
+        self.news = [{"id": stage.module_of[agent]["id"], **self.field[agent]} for agent in self.field]
         self.tell({"began": {"shuttles": [{"id": x, "start": list(stage.stand[x - 1])} for x in stage.driver.xbots],
                              "motion": {**stage.motion, "settle": 0}, "vials": stage.line["vials"],
                              "problems": list(stage.laid.problems)}})
@@ -100,7 +144,7 @@ class Live:
         due = self.loop.time() + seconds
         while True:
             if self._take(block=0.0, due=due):
-                return False
+                return self._acts(due)
             now = self.wall()
             if self.paused:
                 left = math.inf
@@ -114,7 +158,14 @@ class Live:
             if left <= 0:
                 return True
             if self._take(block=min(left, EVERY_S), due=due):
-                return False
+                return self._acts(due)
+
+    def _acts(self, due: float) -> bool:
+        """Something came in between two timers: it is that late on the line's clock too."""
+        if not self.paused:
+            here = self.from_sim + (self.wall() - self.from_wall) * self.speed
+            self.loop.advance(max(0.0, min(here, due) - self.loop.time()))
+        return False
 
     def _take(self, block: float, due: float) -> bool:
         """The next order, waited for up to ``block`` s; whether it has something to do on the line."""
@@ -127,6 +178,9 @@ class Live:
         what = order.get("do") if isinstance(order, dict) else None
         if what in ("speed", "pause", "go"):
             speed = order.get("speed")
+            if self.field:
+                self.say("With real modules in it the run keeps to the real time", wrong=True)
+                return False
             if what == "speed" and not (isinstance(speed, (int, float)) and SPEEDS[0] <= speed <= SPEEDS[1]):
                 self.say(f"the speed is {SPEEDS[0]:g} to {SPEEDS[1]:g}", wrong=True)
                 return False
@@ -134,7 +188,8 @@ class Live:
             self._anchor(min(self.from_sim + passed, due))
             self.speed, self.paused = speed if what == "speed" else self.speed, {"pause": True, "go": False}.get(what, self.paused)
             return False
-        acts = {"unplug": self.unplug, "plug": self.plug, "reset": self.reset, "add": self.add}
+        acts = {"unplug": self.unplug, "plug": self.plug, "reset": self.reset, "add": self.add, "field": self.follow,
+                "answer": self._answered}
         if what not in acts:
             self.say(f"no such order: {what!r}", wrong=True)
             return False
@@ -183,31 +238,50 @@ class Live:
 
     async def unplug(self, order: dict) -> None:
         name = self._of(order)
-        agent, clock = self._agent(name), self.stage.clock
+        if name in self.field:
+            raise ValueError(f"{order['id']} is a real module: it is unplugged where it stands")
         if name in self.starting:                     # before its computer answered: nobody has seen it
             self.starting.pop(name).cancel()
             self._note(name)
             return
         if not self._here(name):
             raise ValueError(f"{order['id']} is unplugged already")
-        if (step := self.under_way.get(name)) is not None:
-            now = clock.now()
-            self.stage.cut.append({"at": name, "unit": step["unit"], "t0": step["start"], "t1": now, "to": step["end"]})
-            self.cutting.add(name)
-            step["task"].cancel()
-        if not any(a["at"] == name and a["t1"] is None for a in self.stage.away):
-            self.stage.away.append({"at": name, "t0": clock.now(), "t1": None})
+        await self._gone(name, "unplugged")
+
+    async def _gone(self, name: str, why: str) -> None:
+        agent = self._agent(name)
+        self._cut(name)
+        self._down(name)
         self.refused.pop(name, None)
-        await agent.connection(False, "unplugged")
+        await agent.connection(False, why)
         self._stations(name, None)
         await agent.relocate(None)
         self._note(name)
+
+    def _cut(self, name: str) -> None:
+        """The step it does now breaks off."""
+        if (step := self.under_way.get(name)) is not None and name not in self.cutting:
+            self.stage.cut.append({"at": name, "unit": step["unit"], "t0": step["start"], "t1": self.stage.clock.now(), "to": step["end"]})
+            self.cutting.add(name)
+            step["task"].cancel()
+
+    def _down(self, name: str) -> None:
+        if not any(a["at"] == name and a["t1"] is None for a in self.stage.away):
+            self.stage.away.append({"at": name, "t0": self.stage.clock.now(), "t1": None})
+
+    def _up(self, name: str) -> None:
+        for a in self.stage.away:
+            if a["at"] == name and a["t1"] is None:
+                a["t1"] = self.stage.clock.now()
 
     async def plug(self, order: dict) -> None:
         name = self._of(order)
         if self._here(name) or name in self.starting:
             raise ValueError(f"{order['id']} is plugged in: unplug it first")
         self.standing[name] = self._dock(name, self.stage.module_of[name], order.get("dock") or list(self.standing[name]))
+        if name in self.field:                        # said where it is put: it is back when the real one answers
+            self._note(name)
+            return
         self.starting[name] = self._spawn(self._starts(name))
         self._note(name)
 
@@ -238,6 +312,8 @@ class Live:
             raise ValueError(f"{order['id']} is {'being reset' if name in self.homing else 'not there yet'}")
         if agent.module_ok:
             return
+        if self.stage.module_of[name].get("source") == SHADOW:
+            raise ValueError(f"{order['id']} follows a real module: that one is reset at the module")
         self.homing.add(name)
         self._note(name)
         before, agent.module.seconds = agent.module.seconds, self.homes / 4          # (Resetting to Execute: four changes)
@@ -250,9 +326,7 @@ class Live:
         if not answer["accepted"]:
             self.say(f"{order['id']}: {answer.get('why', 'not reset')}", wrong=True)
         elif agent.module_ok:
-            for a in self.stage.away:
-                if a["at"] == name and a["t1"] is None:
-                    a["t1"] = self.stage.clock.now()
+            self._up(name)
         self._note(name)
 
     async def add(self, order: dict) -> None:
@@ -287,6 +361,76 @@ class Live:
         stage.behave(name, agent)
         self.starting[name] = self._spawn(self._starts(name))
         self._note(name)
+
+    # Real modules -------------------------------------------------------------------------------------
+
+    def _takes(self, name: str, real: dict) -> None:
+        """Its steps take as long as the real module's were seen to."""
+        took, m = real.get("took"), self.stage.module_of[name]
+        if took and took["n"] >= 3 and 0.1 <= took["mean"] <= 600:
+            m["seconds"], m["spread"] = took["mean"], took["spread"]
+            m.pop("times", None)
+            for skill in self._agent(name).skills.values():
+                skill.duration = m["seconds"]
+
+    def _real_state(self, name: str) -> int:
+        """The state that its agent sees: a real station's is Stopped until this run has brought it to Execute."""
+        if self.stage.module_of[name]["source"] == REAL and name not in self.brought:
+            return STOPPED
+        return self.field[name].get("state", UNREACHABLE)
+
+    async def follow(self, order: dict) -> None:
+        """What the real module does now."""
+        name, real = self._of(order), order.get("real")
+        if name not in self.field or not isinstance(real, dict):
+            return
+        agent, before = self._agent(name), self.field[name]
+        self.field[name] = real
+        self.news = [n for n in self.news if n["id"] != order["id"]] + [{"id": order["id"], **real}]
+        self._takes(name, real)
+        if not real["connected"]:
+            self.brought.discard(name)
+            if before["connected"]:
+                await self._gone(name, "its real module is out of reach")
+            return
+        if real["state"] != EXECUTE and name not in self.homing:
+            self.brought.discard(name)
+        if not before["connected"]:
+            await agent.connection(True, "its real module answers")
+            await self._joins(name)
+        if name not in self.homing and (state := self._real_state(name)) != agent.module.state:
+            if state != EXECUTE:
+                self._cut(name)
+                self._down(name)
+            agent.module._set(state, "as its real module")
+        if self._state(name) == ON:
+            self._up(name)
+        self._note(name)
+
+    async def ask(self, what: str, name: str) -> dict:
+        """Something done by the real module; ModuleError: why not."""
+        self.asked += 1
+        n, answer = self.asked, self.loop.create_future()
+        self.asks[n] = answer
+        self.tell({"ask": {"n": n, "what": what, "id": self.stage.module_of[name]["id"]}})
+        try:
+            found = await answer
+        finally:
+            del self.asks[n]
+        if not found.get("ok"):
+            raise ModuleError(str(found.get("why") or "it did not do it"), found.get("state"))
+        return found
+
+    async def _answered(self, order: dict) -> None:
+        if (answer := self.asks.get(order.get("n"))) is not None and not answer.done():
+            answer.set_result(order)
+
+    async def _bring_up(self, name: str, session: str, timeout: float) -> int:
+        """A real station's ``bring_up``: the real module, occupied and in Execute."""
+        await self.ask("bring up", name)
+        self.brought.add(name)
+        self._agent(name).module._set(EXECUTE, "as its real module")
+        return EXECUTE
 
     # The table's layout -------------------------------------------------------------------------------
 
@@ -354,6 +498,12 @@ class Live:
         """The agent's way of doing a step, known while it is under way, and cut off when its module is unplugged."""
         from .resource import StepFailed
         plain = agent.execute
+        if name in self.field and self.stage.module_of[name]["source"] == REAL:
+            async def plain(_skill):
+                try:
+                    return (await self.ask("run", name)).get("results") or {}
+                except ModuleError as e:
+                    raise StepFailed(f"{self.stage.names[name]}: {e}") from e
 
         async def execute(skill):
             now = self.stage.clock.now()
@@ -366,7 +516,7 @@ class Live:
                 if name not in self.cutting:
                     raise
                 asyncio.current_task().uncancel()
-                raise StepFailed(f"{self.stage.names[name]} was unplugged") from None
+                raise StepFailed(f"{self.stage.names[name]} left its step") from None
             finally:
                 self.cutting.discard(name)
                 del self.under_way[name]
@@ -380,9 +530,13 @@ class Live:
             return UNPLUGGED
         if name in self.homing:
             return HOMING
+        if name in self.field and self.stage.module_of[name]["source"] == SHADOW and agent.module.state != EXECUTE:
+            return AT_MODULE
         if name in self.refused:
             return NO_DOCK
-        if agent.waits_for_reset:
+        if name in self.field and agent.module.state == EXECUTE:       # (its agent hears of it in a moment)
+            return ON if agent.station is not None else JOINING
+        if agent.waits_for_reset or name in self.field:
             return RESET
         return ON if agent.station is not None else JOINING
 
@@ -403,6 +557,8 @@ class Live:
         told.read()
         now, n_of = stage.clock.now(), told.n_of()
         row: dict = {"t": told.at(now)}
+        for s in self.under_way.values():             # (a real module may take longer than it was seen to)
+            s["end"] = max(s["end"], now)
         doing = {n_of.get(s["unit"], 0): (name, s) for name, s in list(self.under_way.items())}
 
         units = []
@@ -453,12 +609,12 @@ class Live:
         docks, counts = told.docks(), {**told.decided, "messages": told.messages}
         for name, found in (("units", units), ("stations", stations), ("moves", moves), ("messages", messages),
                             ("modules", modules), ("docks", docks if docks != before["docks"] else None),
-                            ("counts", counts if counts != before["counts"] else None), ("said", self.said)):
+                            ("counts", counts if counts != before["counts"] else None), ("said", self.said), ("real", self.news)):
             if found:
                 row[name] = found
         if "docks" in row:
             row["problems"] = list(stage.laid.problems)
-        before["docks"], before["counts"], self.said = docks, counts, []
+        before["docks"], before["counts"], self.said, self.news = docks, counts, [], []
         self.tell(row)
 
     def _on_table(self, found: list) -> tuple:
@@ -491,6 +647,7 @@ def main(seed: int) -> int:
     line = json.loads(sys.stdin.readline() or "null")
     why = problem(line)
     given = {} if why else line.get("live", {})
+    field = given.pop("field", {}) if isinstance(given, dict) else {}
     if not why and not (isinstance(given, dict) and set(given) <= {"starts", "homes", "speed"} and all(
             isinstance(v, (int, float)) and 0 <= v <= 600 for v in given.values())):
         why = "live: starts and homes in s, 0 to 600, and a speed"
@@ -504,5 +661,7 @@ def main(seed: int) -> int:
         sys.stdout.write(json.dumps(row, separators=(",", ":")) + "\n")
         sys.stdout.flush()
     speed = min(max(given.pop("speed", 1.0), SPEEDS[0]), SPEEDS[1])
-    tell({"result": one(line, seed, True, live=Live(orders, tell, speed, **given))})
+    if any(m.get("source") for m in line["modules"]):
+        speed = 1.0
+    tell({"result": one(line, seed, True, live=Live(orders, tell, speed, field=field, **given))})
     return 0

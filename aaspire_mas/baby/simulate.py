@@ -75,6 +75,8 @@ def problem(line) -> str:
             return f"{m['id']}: its step takes 0.1 to 600 s"
         if not number(m.get("faultEvery", 0), 0, 10_000) or not number(m.get("repair", 60), 1, 3600):
             return f"{m['id']}: a fault every 0 to 10000 vials, repaired in 1 to 3600 s"
+        if m.get("source") not in (None, "shadow", "real"):
+            return f"{m['id']}: its source is shadow or real, or it has none: it is simulated"
         times = m.get("times", [])
         if not isinstance(times, list) or len(times) > 200 or not all(number(t, 0.1, 600) for t in times):
             return f"{m['id']}: times: up to 200 of 0.1 to 600 s"
@@ -334,6 +336,8 @@ def one(line: dict, seed: int, log: bool = False, wall: float | None = None, liv
                     return results
                 agent.execute = execute
 
+            if live is not None:
+                await live.prepare(stage)
             for name, agent in planned.line.resources.items():
                 for skill, seconds in (("Load", load), ("Unload", unload)):
                     if skill in agent.skills:
