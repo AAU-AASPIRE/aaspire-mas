@@ -46,12 +46,13 @@ def test_an_abort_stops_the_shuttles_until_the_reset():
     assert planned.port.driver.collisions == []
 
 
-def test_a_tick_that_fails_is_tried_again_and_no_leg_is_taken_meanwhile():
+@pytest.mark.parametrize("at", [6, 10, 14])                   # (asked for a leg meanwhile, a unit asks again: none is given up)
+def test_a_tick_that_fails_is_tried_again_and_no_leg_is_taken_meanwhile(at):
     async def main():
         async with Runtime(tracer=MemoryTracer()) as runtime:
             planned = await planned_line.start_planned("lab", 2)
             batch = await order(planned.line, 2, wip=2, steps=planned.steps, settings=planned.settings)
-            await runtime.clock.sleep(10)
+            await runtime.clock.sleep(at)
             ticked = planned.port._tick
 
             def failing(t, seen):

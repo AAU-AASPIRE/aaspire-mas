@@ -293,8 +293,8 @@ class TransportAgent(Agent):
             return None
         if required_of(call.elements) != TRANSPORTING:              # asked of every resource: not for it
             return call.answer(b.REFUSE, _reason(f"{self.address} offers {TRANSPORTING} only"), b.PROVIDER)
-        if why := self.out_of_production():
-            return call.answer(b.REFUSE, _reason(why), b.PROVIDER)
+        if why := self.out_of_production():              # (its controller away a moment: asked again, not planned again)
+            return call.answer(b.REFUSE, _reason(why, busy=bool(self.trouble)), b.PROVIDER)
         values = _values(call.elements)
         unit = str(call.context.get("unit") or call.sender)
         to = str(values.get("To") or "")
