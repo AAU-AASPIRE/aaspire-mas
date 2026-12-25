@@ -7,7 +7,7 @@ is needed for it, and none is asked.
 | start | the order manager releases a Checked order (``order``: its number; not needed where one alone is Checked), its resources brought up first. Planning that can take minutes: the line is Starting until its units run, and only an abort is taken |
 | hold, unhold | the running order's at the order manager, so that the order says so too; else bt-controller's (a task without an order) |
 | stop | bt-controller's Complete: no more units, the ones on the line finish; with nothing running its Stop |
-| abort | bt-controller's Abort, at once: no further step is begun. A step that a module has begun goes on to its end. An order still being released is aborted as soon as the order manager answers |
+| abort | bt-controller's Abort, at once: no further step is begun. A step that a module has begun goes on to its end. An order still being released is called off: the order manager ends its planning and begins nothing |
 | reset | bt-controller's Clear and Reset, once the order manager has seen how its order ended |
 
 The modules' unit mode is not the tree's to change: ``mode`` is refused.
@@ -95,6 +95,7 @@ class Tree:
         self.starting: dict | None = None             # the order being released: its number, since when
         self.not_started: dict | None = None          # the last one whose release failed later than its command's answer: why
         self._release_task: asyncio.Task | None = None
+        self._call_off_task: asyncio.Task | None = None
         self.health: dict = {}
         self.why = f"bt-controller at {controller} was not asked yet"          # it does not answer: why
         self.orders: list[dict] = []
@@ -278,13 +279,16 @@ class Tree:
                 refused, answered = await self._order(number, "release", self.planning), True
             except NoAnswer as e:
                 refused, answered = str(e), False
-            if self.aborted and not (refused and answered):
+            if self.aborted and not (refused and answered):   # it began all the same: what of it runs is aborted as well
                 log.warning("order %s was released after the abort: aborted", number)
-                for what in (lambda: self._controller("Abort"), lambda: self._order(number, "abort")):
+                for _ in range(40):                    # it may be starting again after the first
                     try:
-                        await what()
+                        await self._controller("Abort")
+                        break
                     except NoAnswer as e:
                         log.warning("the abort of order %s: %s", number, e)
+                        await self._sleep(0.5)
+                self.aborted = "asked"
                 refused = "aborted while it was being released"
             await self.read_orders()
             self.not_started = {"order": number, "why": refused} if refused else None
@@ -316,7 +320,18 @@ class Tree:
             refused = await self._unhold()
         return refused or await self._until(lambda: self.state in (STOPPING, STOPPED), STOPPING)
 
+    async def _call_off(self, number: int) -> None:
+        """Abort the order that is being released. The order manager answers only once its planning has ended, but begins nothing
+        for it from now on."""
+        try:
+            if refused := await self._order(number, "abort", self.planning):
+                log.warning("order %s was not called off: %s", number, refused)
+        except NoAnswer as e:
+            log.warning("order %s was not called off: %s", number, e)
+
     async def _abort(self) -> str:
+        if self.starting and not self.aborted:
+            self._call_off_task = asyncio.ensure_future(self._call_off(self.starting["order"]))
         refused = await self._controller("Abort")
         if not refused:
             self.aborted = "asked"
@@ -324,7 +339,7 @@ class Tree:
 
     async def _reset(self) -> str:
         if self.starting:
-            return f"order {self.starting['order']} is still being released: it is aborted as soon as the order manager answers"
+            return f"order {self.starting['order']} is still being called off: the order manager ends its planning first"
         refused = await self._until(lambda: not self.why and STATES.get(str(self.health.get("state"))) not in RUNNING, "at rest")
         if not refused:
             refused = await self._settled()

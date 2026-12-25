@@ -22,6 +22,7 @@ class Line:
         self.asked, self.complete, self.notices = [], True, True
         self.machines = {"FillingModule": "Execute", "LoadingModule": "Idle", "PlanarTable": "Aborted"}
         self.dead: set[int] = set()
+        self.deaf = False                                     # it does not call off what it plans
         self.planning = 0.0                                   # how long the order manager plans before it releases
 
     def tree(self) -> Tree:
@@ -78,6 +79,8 @@ class Line:
         _, number, command = path.split("/")
         order = self.orders[int(number)]
         if command == "abort":
+            if self.deaf and order["state"] == "Checked":
+                return 409, {"error": "no", "reasons": ["it is being released"]}
             order["state"] = "Aborted"
             return 200, order
         before, after, state = {"release": ("Checked", "Running", "EXECUTE"), "hold": ("Running", "Held", "HELD"),
@@ -211,11 +214,11 @@ def test_an_order_planned_for_minutes_is_starting_until_its_units_run_and_says_w
     with_gateway(line, fails)
 
 
-def test_an_abort_while_an_order_is_planned_holds_for_that_order_too():
+def test_an_abort_while_an_order_is_planned_calls_it_off_and_nothing_begins():
     async def abort(gateway, _):
         await gateway.command("start", "test", "the first order")
         assert (await gateway.command("abort", "test", "an emergency"))["accepted"] and gateway.state == ABORTED
-        assert "still being released" in (await gateway.command("reset", "test", "too soon"))["refused"]
+        assert "still being called off" in (await gateway.command("reset", "test", "too soon"))["refused"]
         await asyncio.sleep(120)
         await gateway._read_tree()
         assert gateway.state == ABORTED and line.orders[78]["state"] == "Aborted" and line.state == "STOPPED"
@@ -223,8 +226,23 @@ def test_an_abort_while_an_order_is_planned_holds_for_that_order_too():
     line = Line()
     line.planning = 100.0
     with_gateway(line, abort)
-    assert line.asked == ["orders/orders/78/release", "bt/operations/Abort", "bt/operations/Abort", "orders/orders/78/abort",
-                          "bt/operations/Reset"]
+    assert sorted(line.asked[:3]) == ["bt/operations/Abort", "orders/orders/78/abort", "orders/orders/78/release"]
+    assert line.asked[3:] == ["bt/operations/Reset"]
+
+
+def test_an_order_that_began_all_the_same_is_aborted_and_the_line_stays_aborted():
+    async def abort(gateway, _):
+        await gateway.command("start", "test", "the first order")
+        await gateway.command("abort", "test", "an emergency")
+        await asyncio.sleep(120)
+        for _ in range(5):                                    # the controller starts again meanwhile
+            await gateway._read_tree()
+            assert gateway.state == ABORTED
+        assert line.asked.count("bt/operations/Abort") == 2 and line.state == "STOPPED"
+        assert "after the abort" not in str(gateway.view()["not_started"]) and gateway.view()["not_started"]["order"] == 78
+    line = Line()
+    line.planning, line.deaf = 100.0, True
+    with_gateway(line, abort)
 
 
 def test_a_controller_that_does_not_answer_is_said_and_takes_no_command():
