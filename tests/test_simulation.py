@@ -141,6 +141,26 @@ def test_the_service_gives_each_run_as_it_ends_and_ends_those_nobody_waits_for()
     asyncio.run(main())
 
 
+def test_a_caller_may_ask_for_a_run_while_it_is_computed():
+    from aiohttp import ClientSession
+
+    class Told(Runs):
+        async def all(self, line, seeds, log, follow=False):
+            yield {"seeds": seeds, "log": log, "follow": follow}
+
+    async def main():
+        runner = await serve(Told(workers=1), 0, "127.0.0.1")
+        try:
+            async with ClientSession() as session:
+                for asked, follow in (({}, False), ({"follow": True}, True), ({"follow": "yes"}, False)):
+                    async with session.post(f"http://127.0.0.1:{runner.addresses[0][1]}/simulate/runs",
+                                            json={"line": LINE, "seeds": [1, 2], "log": [1], **asked}) as answer:
+                        assert json.loads(await answer.text()) == {"seeds": [1, 2], "log": [1], "follow": follow}
+        finally:
+            await runner.cleanup()
+    asyncio.run(main())
+
+
 def test_a_run_that_takes_too_long_is_ended():
     async def main():
         return await Runs(workers=1, wall=0.2).one(LINE, 1, False)

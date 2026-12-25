@@ -5,6 +5,8 @@ without ``--aas`` it reads no AAS and reaches no module, so it can run beside th
     GET  /simulate          {"service": "aaspire-mas", "workers": 8, "live": true, "field": false, "commands": false}
     POST /simulate/runs     {"line": {...}, "seeds": [1, 2, 3], "log": [1]}: a JSON line per run as it ends (what a line
                             and a run are: ``baby.simulate``); ``log``: the seeds whose runs come with all that happened.
+                            "follow": true asks for those as they are computed too; the lab's scheduler's service
+                            (aaspire-tools, modsim) does so, this one's take too little time for it.
                             A caller who hangs up ends its runs.
     GET  /simulate/live     a WebSocket: a run at the wall clock's pace, told as it goes and taking orders (a module
                             unplugged, plugged in elsewhere, ...). First {"line": {...}, "seed": 1}, then the orders; back
@@ -79,8 +81,8 @@ class Runs:
             return simulate.failed(seed, (err.decode(errors="replace").strip().splitlines() or ["the run broke off"])[-1][:300])
         return json.loads(out)
 
-    async def all(self, line: dict, seeds: list[int], log: list[int]) -> AsyncIterator[dict]:
-        """The line's runs, each as it ends."""
+    async def all(self, line: dict, seeds: list[int], log: list[int], follow: bool = False) -> AsyncIterator[dict]:
+        """The line's runs, each as it ends; ``follow``: those with a log may be told before, as far as they are."""
         self.asked += len(seeds)
         tasks = [asyncio.ensure_future(self.one(line, seed, seed in log)) for seed in seeds]
         try:
@@ -137,14 +139,14 @@ def application(runs: Runs) -> web.Application:
 
     async def run(request):
         try:
-            line, seeds, log = asked_for(await request.json())
+            line, seeds, log = asked_for(data := await request.json())
         except ValueError as e:                       # (JSON's own errors are ValueErrors too)
             return web.json_response({"error": str(e)}, status=400)
         if runs.asked + len(seeds) > WAITING:
             return web.json_response({"error": "too many runs are waiting already"}, status=503)
         response = web.StreamResponse(headers={"Content-Type": "application/x-ndjson", **ANY_ORIGIN})
         await response.prepare(request)
-        found = runs.all(line, seeds, log)
+        found = runs.all(line, seeds, log, data.get("follow") is True)
         try:
             async for ended in found:
                 await response.write(json.dumps(ended, separators=(",", ":")).encode() + b"\n")
