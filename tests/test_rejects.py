@@ -1,4 +1,4 @@
-"""A vial that does not pass its inspection goes to the scrapping module, not to the Outfeed: made to fail on demand
+"""A vial that does not pass its inspection goes to the rejecting module, not to the Outfeed: made to fail on demand
 (FailNext, FailEvery) as a person does it, on the lab's layout in simulated time. The product is the lab's flat
 Production Sequence (no decision, no loading or unloading of its own) or one with a process graph."""
 import asyncio
@@ -38,13 +38,13 @@ FLAT = {**VIAL, "submodels": [s for s in VIAL["submodels"] if s["idShort"] != "B
 
 
 @pytest.fixture(scope="module")
-def scrapping() -> dict:
-    """The scrapping module as its spec describes it, where KUKA5 stands (deploy/places.yaml): at the table's top right
+def rejecting() -> dict:
+    """The rejecting module as its spec describes it, where KUKA5 stands (deploy/places.yaml): at the table's top right
     corner, between N3 and E4, its pick over the corner's flyway."""
-    pose = yaml.safe_load((ROOT / "deploy" / "places.yaml").read_text(encoding="utf-8"))["fixed"]["Scrapping"]["pose"]
-    env = model.build(profile.describe(load(ROOT / "aseptic-line" / "cell" / "modules" / "python" / "scrapping.yaml"), "lab"))
+    pose = yaml.safe_load((ROOT / "deploy" / "places.yaml").read_text(encoding="utf-8"))["fixed"]["Rejecting"]["pose"]
+    env = model.build(profile.describe(load(ROOT / "aseptic-line" / "cell" / "modules" / "python" / "rejecting.yaml"), "lab"))
     env = place(env, "ModuleBase", example_line.table_base(), Location(x=pose["x"], y=pose["y"], rz=pose["yaw"]))
-    assert station([example_line.table("lab"), env], "ScrappingModule")[:2] == pytest.approx((600, 840))
+    assert station([example_line.table("lab"), env], "RejectingModule")[:2] == pytest.approx((600, 840))
     return env
 
 
@@ -85,16 +85,16 @@ def test_what_an_inspection_reports_decides_the_outcome():
     assert not reported({}, LAB + "Failed")
 
 
-def test_the_scrapping_module_offers_rejecting_and_nothing_else_does(modules, scrapping):    # noqa: F811
-    assert offer(scrapping, request("Rejecting")).skill == "Scrap"
+def test_the_rejecting_module_offers_rejecting_and_nothing_else_does(modules, rejecting):    # noqa: F811
+    assert offer(rejecting, request("Rejecting")).skill == "Rejecting"
     assert not any(hasattr(offer(env, request("Rejecting")), "skill") for env in modules.values())
 
 
 @pytest.mark.parametrize("product", [[FLAT], [VIAL, PROCESS]], ids=["production sequence", "process graph"])
-def test_every_third_vial_is_made_to_fail_and_ends_at_the_scrapping_module(modules, scrapping, product):  # noqa: F811
+def test_every_third_vial_is_made_to_fail_and_ends_at_the_rejecting_module(modules, rejecting, product):  # noqa: F811
     async def act(gateway):
         return [await gateway.skill("inspectionmodule", "FailEvery", "operator", "to show a reject", {"Vials": 3})]
-    vials, manager, tracer, answers = batch({**modules, "ScrappingModule": scrapping}, product, 6, act)
+    vials, manager, tracer, answers = batch({**modules, "RejectingModule": rejecting}, product, 6, act)
     assert answers[0]["accepted"], answers
     rejected = [v for v in vials if v.rejected]
     assert len(rejected) == 2 and all(v.complete for v in vials), [ran(v) for v in vials]
@@ -102,10 +102,10 @@ def test_every_third_vial_is_made_to_fail_and_ends_at_the_scrapping_module(modul
         steps = ran(vial)
         carried = [e["to"] for e in tracer.where(agent=vial.address, kind="transport") if e.get("event") == "carried"]
         if vial.rejected:
-            assert steps[-1] == ("Rejecting", "scrappingmodule") and "made to fail" in vial.rejected
+            assert steps[-1] == ("Rejecting", "rejectingmodule") and "made to fail" in vial.rejected
             assert "Outfeed" not in carried and not any(s == "Unloading" for s, _ in steps)
         else:
-            assert "scrappingmodule" not in {r for _, r in steps}
+            assert "rejectingmodule" not in {r for _, r in steps}
     assert manager.transport.port.driver.collisions == []
     kept = {e["assetAdministrationShells"][0]["assetInformation"]["globalAssetId"]: e
             for e in units.rebuild(tracer.entries).values()}
@@ -121,13 +121,13 @@ def test_every_third_vial_is_made_to_fail_and_ends_at_the_scrapping_module(modul
         assert verdicts == [units.NOK if vial.rejected else units.OK]       # the inspection's own step says it too
 
 
-def test_the_next_vial_only_and_what_a_person_may_not_run(modules, scrapping):    # noqa: F811
+def test_the_next_vial_only_and_what_a_person_may_not_run(modules, rejecting):    # noqa: F811
     async def act(gateway):
         return [await gateway.skill("inspectionmodule", "FailNext", "operator", "to show a reject"),
                 await gateway.skill("inspectionmodule", "FailNext", "operator", ""),
                 await gateway.skill("inspectionmodule", "Inspection", "operator", "why not"),
-                await gateway.skill("scrappingmodule", "FailNext", "operator", "the wrong module")]
-    vials, _, _, answers = batch({**modules, "ScrappingModule": scrapping}, [FLAT], 3, act)
+                await gateway.skill("rejectingmodule", "FailNext", "operator", "the wrong module")]
+    vials, _, _, answers = batch({**modules, "RejectingModule": rejecting}, [FLAT], 3, act)
     assert [a["accepted"] for a in answers] == [True, False, False, False]
     assert "only FailNext and FailEvery" in answers[2]["refused"] and "has no skill" in answers[3]["refused"]
     assert sum(bool(v.rejected) for v in vials) == 1

@@ -6,7 +6,7 @@ AAS. At its end it tells whoever ordered (``report_to``: the order's conversatio
 ``inform`` with its steps when it came to its end, else ``failure``.
 
 A unit that does not pass (a step's results say so, ``graph.passed``: the inspection's) is **rejected**: its
-product's steps left are dropped and it goes to the resource that offers Rejecting (the scrapping module), not to
+product's steps left are dropped and it goes to the resource that offers Rejecting (the rejecting module), not to
 the Outfeed, unless its process graph has a way of its own for it. Its AAS says NOK, and why; it is at its end, so
 its order goes on (a batch's yield, not a fault of the line). With nobody to take it, it ends as any unit a step of
 which finds no resource: taken off at the Outfeed, NOK.
@@ -50,7 +50,7 @@ class PlannedProduct(RecipeProduct):
             units.record(self, units.DEVIATION, what="rejected", node=task.id, detail=self.rejected)
             own = [t.id for t in self.graph.ready() if t.skill in self.settings.rejects]     # its process graph's way
             self.decide("reject", own[0] if own else "Rejecting", alternatives=["go on", "Rejecting"],
-                        criteria="its inspection did not pass it: out of the line by the scrap bin", why=self.rejected,
+                        criteria="its inspection did not pass it: out of the line by the reject bin", why=self.rejected,
                         forced=forced)
         if not own:
             self.graph = rejecting(self.graph)

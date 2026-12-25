@@ -109,7 +109,7 @@ class Settings:
     product_id: str = ""                  # the product type's AAS ID: a unit speaks as <it>#<unit>, its own AAS's ID
     batch_id: str = ""                    # the batch's AAS ID (its unit's AAS refers to it)
     unloads: str = "Unload"               # a step of this skill takes the unit off the line (the Outfeed's)
-    rejects: tuple[str, ...] = ("Rejecting", "Scrap")    # and of these, a unit that did not pass (the scrap bin's)
+    rejects: tuple[str, ...] = ("Rejecting",)    # and of these, a unit that did not pass (the reject bin's)
 
 
 class RecipeProduct(Agent):

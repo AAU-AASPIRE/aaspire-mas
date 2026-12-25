@@ -12,7 +12,7 @@ The multi-agent orchestrator of the line: product, order and resource agents tha
 The resource agents run a skill over the module's OPC UA server ([modlink](https://github.com/AAU-AASPIRE/aaspire-tools),
 `--executor opcua`), through the AAS server and the DMP (`--executor dmp`), or simulated.
 
-A unit whose inspection did not pass drops its remaining steps and looks for the capability `Rejecting` (the scrapping module);
+A unit whose inspection did not pass drops its remaining steps and looks for the capability `Rejecting` (the rejecting module);
 its AAS says NOK. To see it: `--reject-every N` in simulation, or the inspection module's skills `FailNext` and `FailEvery`,
 run between two units through the gateway (`POST /line/skill`).
 

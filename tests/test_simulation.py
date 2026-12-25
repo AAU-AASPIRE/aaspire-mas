@@ -76,10 +76,10 @@ def test_a_vial_that_waits_on_a_dock_steps_aside_for_one_with_no_other_way():
     assert run["agents"]["collisions"] == 0 and len(run["log"]["units"]) == 8
 
 
-def test_vials_that_do_not_pass_go_to_the_scrap_bin():
+def test_vials_that_do_not_pass_go_to_the_reject_bin():
     run = run_of({**LINE, "reject": 1})
     assert run["ok"] and run["rate"] == 0 and all(u["rejected"] for u in run["log"]["units"])
-    assert run["log"]["docks"]["Scrap"] == [600, 840, 0]
+    assert run["log"]["docks"]["Reject"] == [600, 840, 0]
 
 
 def test_a_module_that_fails_is_recovered_and_the_vial_it_failed_is_given_up_with_no_other_module():

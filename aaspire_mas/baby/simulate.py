@@ -40,7 +40,7 @@ from types import SimpleNamespace
 SKILLS = {"filling": "Fill", "stoppering": "Stopper", "capping": "Cap", "inspection": "Inspect"}
 COLUMNS, ROWS, TILE = 3, 4, 240
 ENDS = {"Infeed": (120, 120, None), "Outfeed": (600, 120, None)}
-SCRAP = (600, 840, None)              # KUKA5's corner: where a vial that did not pass goes
+REJECT = (600, 840, None)              # KUKA5's corner: where a vial that did not pass goes
 MOTION = {"speed": 500, "accel": 2000, "turnSpeed": 3, "turnAccel": 10, "overhead": 0.1}
 NETWORK = {"answers": [0.0, 0.0], "orders": [0.0, 0.0], "think": [0.0, 0.0], "loss": 0.0}
 POLICIES = ("earliest-finish", "nearest", "fastest", "least-loaded")
@@ -80,7 +80,7 @@ def problem(line) -> str:
         times = m.get("times", [])
         if not isinstance(times, list) or len(times) > 200 or not all(number(t, 0.1, 600) for t in times):
             return f"{m['id']}: times: up to 200 of 0.1 to 600 s"
-    if len({_agent(m["id"]) for m in modules} | {"infeed", "outfeed", "scrap", "transport"}) < len(modules) + 4:
+    if len({_agent(m["id"]) for m in modules} | {"infeed", "outfeed", "reject", "transport"}) < len(modules) + 4:
         return "two modules have the same id, or one that of a part of the table"
     if not isinstance(recipe, list) or not recipe or not all(isinstance(k, str) for k in recipe) or len(set(recipe)) < len(recipe):
         return "the vial has no steps, or one twice"
@@ -262,7 +262,7 @@ def one(line: dict, seed: int, log: bool = False, wall: float | None = None, liv
     load, unload, reject = line.get("load", 2), line.get("unload", 2), line.get("reject", 0)
     motion = {**MOTION, **line.get("motion", {})}
     network = {**NETWORK, **line.get("network", {})}
-    ends = {**ENDS, **({"Scrap": SCRAP} if reject else {})}
+    ends = {**ENDS, **({"Reject": REJECT} if reject else {})}
     try:
         laid = lay_out(Layout(COLUMNS, ROWS, frozenset()), {**ends, **{m["id"]: tuple(m["dock"]) for m in modules}}, shuttles)
     except ValueError as e:                             # (planar's LineError: no room for so many, say)
@@ -271,13 +271,13 @@ def one(line: dict, seed: int, log: bool = False, wall: float | None = None, liv
         return failed(seed, "; ".join(f"{name}: {why}" for name, why in laid.left_out.items()))
 
     module_of = {_agent(m["id"]): m for m in modules}
-    names = {**{a: m["id"] for a, m in module_of.items()}, "infeed": "Loading", "outfeed": "Unloading", "scrap": "Scrapping",
+    names = {**{a: m["id"] for a, m in module_of.items()}, "infeed": "Loading", "outfeed": "Unloading", "reject": "Rejecting",
              "transport": "Table"}
     planned_line.routes = lambda table: laid.spec
-    planned_line.AGENTS = {**{a: m["id"] for a, m in module_of.items()}, **({"scrap": "Scrap"} if reject else {})}
+    planned_line.AGENTS = {**{a: m["id"] for a, m in module_of.items()}, **({"reject": "Reject"} if reject else {})}
     planned_line.LAB_SKILLS = {**{a: [Skill(SKILLS[m["kind"]], m["seconds"])] for a, m in module_of.items()},
-                               **({"scrap": [Skill("Rejecting", unload)]} if reject else {})}
-    planned_line.MODULES = {**{a: a for a in module_of}, "infeed": "Loading", "outfeed": "Unloading", "scrap": "Scrapping"}
+                               **({"reject": [Skill("Rejecting", unload)]} if reject else {})}
+    planned_line.MODULES = {**{a: a for a in module_of}, "infeed": "Loading", "outfeed": "Unloading", "reject": "Rejecting"}
     stand = standing(laid.spec)[:shuttles]
     driver = _driver(planned_line.layout("simulated"), {k + 1: (x / 1000, y / 1000, 0.0) for k, (x, y) in enumerate(stand)}, motion)
     transport = _transport(network, streams("network"))

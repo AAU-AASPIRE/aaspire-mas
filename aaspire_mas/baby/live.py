@@ -457,7 +457,7 @@ class Live:
         from planar.lines import LineError
         stage = self.stage
         has = stage.planned.port.graph.spec["stations"]
-        ends = {s: tuple(d["dock"]) for s, d in has.items() if s in ("Infeed", "Outfeed", "Scrap")}
+        ends = {s: tuple(d["dock"]) for s, d in has.items() if s in ("Infeed", "Outfeed", "Reject")}
         here = sorted((a for a in stage.module_of if self._here(a)), key=lambda a: (a == name, stage.module_of[a]["id"] not in has))
         docks = {**ends, **{stage.module_of[a]["id"]: self.standing[a] for a in here if a not in self.refused or a == name}}
         try:

@@ -42,7 +42,7 @@ BEFORE = "ProcessStructure"             # the one graph as a submodel, before D7
 HANDLING = ("Occupying", "Releasing", "Transporting", "MoveToPosition", "Receiving")
 ALL, ANY = "All", "Any"
 END_TO_END = "EndToEnd"                 # an edge that orders the ends of its processes, not whether the second runs
-REJECTING, UNLOADING = ("Rejecting", "Scrap"), "Unloading"     # the unit's ends (plan D57), by capability
+REJECTING, UNLOADING = ("Rejecting",), "Unloading"     # the unit's ends (plan D57), by capability
 WAITING, SUCCEEDED, FAILED, SKIPPED = "waiting", "succeeded", "failed", "skipped"
 
 
@@ -247,7 +247,7 @@ class GraphWalk:
 
     @property
     def finished(self) -> bool:
-        """Ended at one of the unit's ends (plan D57): rejected (a Rejecting or Scrap ran), or every product step
+        """Ended at one of the unit's ends (plan D57): rejected (a Rejecting ran), or every product step
         carried out and, where the graph unloads the unit, unloaded."""
         if not self.ended or self.failed:
             return False

@@ -197,7 +197,7 @@ REJECT = "Rejecting"                # the step a unit that did not pass ends wit
 
 def rejecting(graph) -> Graph:
     """What is left of a unit that did not pass: the steps it has had, and one more, Rejecting (asked of every
-    resource agent: the scrapping module's offers it)."""
+    resource agent: the rejecting module's offers it)."""
     had = [replace(t, after=()) for t in graph.tasks.values() if t.id in graph.done and t.id != REJECT]
     found = Graph([*had, Task(REJECT, [b.EVERY_RESOURCE], [request(REJECT)], 0.0, (), REJECT)])
     found.done = {t.id: graph.done[t.id] for t in had}
