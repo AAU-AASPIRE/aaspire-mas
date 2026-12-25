@@ -34,6 +34,7 @@ def _find_planar() -> None:
 _find_planar()
 try:
     from planar.planned import Planner, Request, Reservations, RouteGraph, Timing, Visit
+    from planar.autolayout import ready_places
     from planar.coordinator import Pose
     from planar.windowed import WindowedTable
 except ImportError as e:                                       # pragma: no cover (planar-controller not there)
@@ -58,6 +59,9 @@ class CoordinatedTablePort:
     * to its next station's **dock** when the dock is free and it is the next there: of the shuttles whose
       next station that is, the one with the earliest booked start (then the higher priority);
     * else into that station's **queue**, the free place nearest the dock (closer than where it is);
+    * else, the next one for a station without a queue, to the station's **ready place** (``planar.autolayout.
+      ready_places``: beside the dock, turned as the dock wants, in nobody's way), so that it is in the dock about two
+      seconds after the one before it sets off; the dock free on its way there, straight in;
     * else it waits where it is;
     * docked, it is held (pinned) for the station's step: until the product agent's go (``hold``), or for
       the leg's time (the Infeed's loading, the Outfeed's unloading);
@@ -110,6 +114,7 @@ class CoordinatedTablePort:
         self._faulted: dict[int, float] = {}   # since when a shuttle reads in a fault
         self.blocks: dict[int, list[str]] = {}  # the stations a shuttle out of service blocks (on their dock)
         self.buffers = self._waiting_places()  # name: (x, y) m
+        self.ready = self._ready_places()      # station: where the next shuttle for it waits, turned as its dock wants
         self.new: RouteGraph | None = None     # another route layout, taken as soon as the shuttles stand (``lay_out``)
         self._halted: float | None = None      # since when they are stopped for it
         self.aborted = False                   # the line aborted: nobody is sent on (``abort``, ``resume``)
@@ -139,6 +144,10 @@ class CoordinatedTablePort:
             if self.service is not None:             # kept free for a shuttle to be taken off
                 cells = [c for c in cells if c != lay.cell_at(g.places[self.service].x, g.places[self.service].y)]
         return {f"B:{c[0]},{c[1]}": tuple(v * 1.0 for v in lay.center(c)) for c in cells}
+
+    def _ready_places(self) -> dict[str, str]:
+        at = self.graph.places
+        return {station: self._where(at[p].x, at[p].y) for station, p in ready_places(self.graph).items()}
 
     # another route layout ------------------------------------------------------------------------------
 
@@ -202,6 +211,7 @@ class CoordinatedTablePort:
                  or math.dist(where(old, s), where(new, s)) > 0.001}
         self.graph = new
         self.buffers = self._waiting_places()                 # (the new layout's)
+        self.ready = self._ready_places()
         self.factors = {k: f for k, f in self.factors.items() if not moved & set(k)}
         self._route_legs = self._times = None
         self._held_since.clear()
@@ -471,6 +481,8 @@ class CoordinatedTablePort:
             return self._said(t, seen)
         there = self.driver.read()
         for x in sorted(self.shuttles, key=lambda s: (self._due(s), self.priority[s], s)):
+            if x in self.moving and self._dock_is_free_now(x):
+                self._cancel(x)
             if x in self.moving or x in self.out or x in self.resting or x not in there:
                 continue
             if x in self.docked:
@@ -608,19 +620,43 @@ class CoordinatedTablePort:
             self.coord.pin(x, True)
             self.events.append((t, x, "arrived", station))
             return
+        rz, first = self.graph.stations[station].rz, self._first_for(station) == x
+        if first and not self._taken(dock, x):
+            self._send(x, dock, rz, t)
+            return
+        place = self._up_to(chain, here, x, first=1)    # into the queue (not the dock: not its turn)
+        if place is not None:
+            self._send(x, place, rz, t)
+        elif first and station in self.ready and here != self.ready[station] and self._clear(self.ready[station], x):
+            self._send(x, self.ready[station], rz, t, turned=True)
+
+    def _first_for(self, station: str) -> int:
+        """Of the shuttles whose next station this is, the one that is next in its dock."""
+        chain = self._chain(station)
         nexts = [s for s in self.shuttles if s not in self.docked and s not in self.out and self.legs[s]
                  and self.legs[s][0][1] == station]
         # of the ones standing in its queue only the front one: any other would have to pass it (two units booked for
         # the same moment: which of them is first is not told the same everywhere, and both waited for ever)
         lined = [s for s in nexts if self.at.get(s) in chain[1:]]
         front = min(lined, key=lambda s: chain.index(self.at[s]), default=None)
-        first = min((s for s in nexts if s not in lined or s == front), key=lambda s: (self._due(s), self.priority[s], s))
-        if first == x and not self._taken(dock, x):
-            self._send(x, dock, self.graph.stations[station].rz, t)
-            return
-        place = self._up_to(chain, here, x, first=1)    # into the queue (not the dock: not its turn)
-        if place is not None:
-            self._send(x, place, self.graph.stations[station].rz, t)
+        return min((s for s in nexts if s not in lined or s == front), key=lambda s: (self._due(s), self.priority[s], s))
+
+    def _dock_is_free_now(self, x) -> bool:
+        """On its way to a station's ready place, and the dock has become free: it goes straight in."""
+        station = self.legs[x][0][1] if self.legs[x] else None
+        return (station in self.ready and self.moving[x] == self.ready[station] and self._first_for(station) == x
+                and not self._taken(self.graph.stations[station].dock, x))
+
+    def _clear(self, place: str, x) -> bool:
+        """Nobody but ``x`` stands on any of the place's cells, or is on the way to one."""
+        cells = self._cells(place)
+        return not any(cells & self._cells(self.moving.get(s) or self.at.get(s)) for s in self.shuttles if s != x)
+
+    def _cells(self, place: str | None) -> frozenset:
+        """The cells a place covers (a waiting place by its own name); none for nowhere."""
+        if place in self.buffers:
+            place = self.graph.place_at(*self.buffers[place])
+        return self.graph.places[place].cells if place in self.graph.places else frozenset()
 
     def _wait_off(self, x, t):
         """A leg to a waiting place: to the free buffer nearest where it is (where it is, if it is on one or
@@ -700,7 +736,7 @@ class CoordinatedTablePort:
             best = i
         return None if best is None else chain[best]
 
-    def _send(self, x, place, rz_deg, t):
+    def _send(self, x, place, rz_deg, t, turned=False):
         if t < self.retry_at.get(x, 0.0):
             return
         p = self.graph.places[place] if place in self.graph.places else _At(*self.buffers[place])
@@ -726,7 +762,8 @@ class CoordinatedTablePort:
                 self.at[x] = self._stands(x)
                 self.retry_at[x] = self._now + 1.0        # not sent again at once
                 self.events.append((self._now, x, "fault", f"to {place}: {getattr(error, 'name', error)}"))
-        error = self.coord.submit(x, Pose(p.x, p.y, rz), finished)
+        # turned: so when it is there (else only where the place itself says how)
+        error = self.coord.submit(x, Pose(p.x, p.y, rz), finished, heading=rz_deg if turned else None)
         if getattr(error, "value", error):
             self.moving.pop(x, None)
             self.events.append((t, x, "refused", f"to {place}: {getattr(error, 'name', error)}"))

@@ -4,6 +4,7 @@ while the batch runs."""
 import asyncio
 import copy
 import json
+import math
 from pathlib import Path
 import sys
 
@@ -230,3 +231,39 @@ def test_a_layout_the_shuttles_cannot_come_to_in_time_is_refused_and_the_table_g
     port.lay_out(lay_out(flyways(example_line.table("lab")), THERE, 3)[0])
     said = [e[2] for e in ticks(port, 1)]
     assert "layout refused" in said and port.graph is before and port.new is None
+
+
+def two_for_filling():
+    """Shuttles 1 and 2 to Filling and on to Capping, 1 first; and how the table goes on from where it is."""
+    port, driver = table_port({**HERE, "Filling": (60, 360, 90.0), "Capping": (120, 900, 0.0)})
+    for x in (1, 2):
+        port.submit(x, (x,), [(f"u{x}:fill", "Filling", 0.0, 9.0, True), (f"u{x}:cap", "Capping", 0.0, 9.0, True)], None, 0.0)
+
+    def on(seconds: float) -> list:
+        since = port._now
+        return [e for k in range(1, round(seconds / 0.05) + 1) for e in port.tick(since + k * 0.05)]
+    return port, driver, on
+
+
+def test_the_next_shuttle_waits_beside_the_dock_turned_as_it_wants_and_is_in_it_soon_after_the_one_before_leaves():
+    port, driver, on = two_for_filling()
+    on(25)
+    dock, r = port.graph.places[port.graph.stations["Filling"].dock], driver.read()[2]
+    assert port.at[1] == dock.name and port.at[2] == port.ready["Filling"]
+    assert math.dist((r.x, r.y), (dock.x, dock.y)) < 0.32 and abs(math.degrees(r.rz) - 90) < 1
+    left = port._now
+    port.go(1, port._now)
+    arrived = [when for when, x, what, station in on(10) if (x, what, station) == (2, "arrived", "Filling")]
+    assert arrived and arrived[0] - left < 2.5 and driver.collisions == []
+
+
+def test_a_shuttle_on_its_way_to_wait_beside_a_dock_that_becomes_free_goes_straight_in():
+    port, driver, on = two_for_filling()
+    while 1 not in port.docked or port.moving.get(2) != port.ready["Filling"]:
+        on(0.05)
+        assert port._now < 25 and port.at[2] != port.ready["Filling"]
+    port.go(1, port._now)
+    on(0.1)
+    assert port.moving[2] == port.graph.stations["Filling"].dock
+    on(10)
+    assert 2 in port.docked and driver.collisions == []
