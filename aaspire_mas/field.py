@@ -9,7 +9,8 @@ it. **That moves its axis**: somebody has to stand at it.
 What is known of a module (``Field.of``): ``aas`` (its AAS), ``name``, ``kind`` (the capability it offers: filling,
 stoppering, capping, inspection; else what it is called), ``connected``, ``why`` (not), ``state`` (PackML, a number),
 ``doing`` (the skill of its capability that runs now), ``took`` (how long that took the last times it was seen, s:
-``mean``, ``spread``, ``n``), ``sensors`` (what its equipment measures: "LinearAxis/ActualPosition": 41.0).
+``mean``, ``spread``, ``n``), ``sensors`` (what its equipment measures: "LinearAxis/ActualPosition": 41.0), ``axis`` (where its
+axis was when, by the module's own clock, which its controller puts on the value: ``at``, s since 1970, and ``mm``).
 """
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ from .protocols.modules import EXECUTE, UNREACHABLE, ModuleError
 
 KINDS = {"Filling": "filling", "Stoppering": "stoppering", "Capping": "capping", "Inspection": "inspection"}
 EVERY_S = 0.2                         # between two tellings of what changed
+AXIS = "Equipment/LinearAxis/ActualPosition"
 SEEN = 20                             # steps whose times are kept, a module
 SESSION = "simulation"                # the occupation of a module that is a station of a simulated line
 LOG = logging.getLogger(__name__)
@@ -81,13 +83,15 @@ class Followed:
         took = list(self.took)
         sensors = {path.removeprefix("Equipment/"): round(v.value, 3) if isinstance(v.value, float) else v.value
                    for path, v in values.items() if path.startswith("Equipment/") and isinstance(v.value, (bool, int, float))}
+        axis = values.get(AXIS)
+        axis = axis if axis is not None and isinstance(axis.value, (int, float)) else None
         return {"aas": resource.aas_id, "name": resource.id_short, "kind": self.kind, "connected": link.connected,
                 "why": "" if link.connected else link.state.detail[:200],
                 "state": as_int(state.value, UNREACHABLE) if state is not None else UNREACHABLE,
                 "doing": self.skill.name if self.skill is not None and self.since is not None else None,
                 "took": {"mean": round(statistics.fmean(took), 2), "spread": round(statistics.pstdev(took), 2), "n": len(took)}
                 if took else None,
-                "sensors": sensors}
+                "sensors": sensors, "axis": {"at": round(axis.at, 3), "mm": round(axis.value, 3)} if axis is not None else None}
 
     async def close(self) -> None:
         self._remove()
@@ -131,7 +135,7 @@ class Field:
         found = self.modules.get(aas)
         if found is None:
             return {"aas": aas, "name": aas.rsplit("/", 1)[-1], "kind": "", "connected": False, "why": "no such module in the AASs",
-                    "state": UNREACHABLE, "doing": None, "took": None, "sensors": {}}
+                    "state": UNREACHABLE, "doing": None, "took": None, "sensors": {}, "axis": None}
         return found.told()
 
     async def watch(self, first: float = 3.0) -> AsyncIterator[list[dict]]:

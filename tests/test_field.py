@@ -86,6 +86,21 @@ def test_a_module_is_followed_without_a_call_and_its_steps_are_timed():
     asyncio.run(main())
 
 
+def test_where_the_axis_was_is_told_with_the_module_s_own_time():
+    from modlink.link import Value
+
+    async def main():
+        field = a_field(Watched(state=EXECUTE))
+        watch = field.watch()
+        [first] = await anext(watch)
+        assert first["axis"] is None                            # this one has none
+        link = field.modules[AAS].link
+        link.module(field.modules[AAS].resource.root).values["Equipment/LinearAxis/ActualPosition"] = Value(41.0, "Good", 1000.2, 1000.05)
+        assert field.of(AAS)["axis"] == {"at": 1000.05, "mm": 41.0}
+        await watch.aclose()
+    asyncio.run(main())
+
+
 def test_without_an_aas_server_it_says_so():
     def nothing(_source):
         raise OSError("refused")

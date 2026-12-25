@@ -726,6 +726,7 @@ def test_the_table_is_streamed_for_the_live_view_as_the_planar_controller_stream
     (the web UI's live view reads either): the layout retained once, then the shuttles and the table's state."""
     import asyncio
     import json
+    import time
     from aaspire_mas.line.table import stream_table
 
     class Client:
@@ -749,8 +750,19 @@ def test_the_table_is_streamed_for_the_live_view_as_the_planar_controller_stream
             await runtime.clock.sleep(1.0)
             said.append("Capping has no queue")
             await runtime.clock.sleep(1.0)
+            before = len(client.sent)
+            await planned.transport._table(planned.transport.port.driver.read)
+            shuttle = next(iter(planned.transport.port.driver.xbots.values()))
+            shuttle.x += 0.01                                          # as if moved between two readings of the table
+            time.sleep(0.005)
+            await planned.transport._table(planned.transport.port.driver.read)
+            shuttle.x -= 0.01
+            time.sleep(0.11)
+            await planned.transport._table(planned.transport.port.driver.read)
             task.cancel()
-            return client.sent
+            moved = client.sent[before:]
+            assert [(topic, len(told["of"])) for topic, told, _ in moved] == [("aaspire/lab/table/motion", 1)]
+            return client.sent[:before]
     sent = run(main(), SimClock())
     (topic, layout, retained), *states = [s for s in sent if "remarks" not in s[1]]
     assert "remarks" not in layout and [s[1]["remarks"] for s in sent if "remarks" in s[1]] == [["Capping has no queue"]]
