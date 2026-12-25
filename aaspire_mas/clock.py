@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import selectors
 import time
-from typing import Awaitable, TypeVar
+from typing import Awaitable, Callable, TypeVar
 
 T = TypeVar("T")
 
@@ -87,6 +87,8 @@ class _Selector(selectors.DefaultSelector):
             # Only I/O can wake the loop (nothing is scheduled), or a thread will answer (it wakes
             # the loop when it does): wait for it in wall time, the simulated time standing still.
             return super().select(None)
+        if self._loop.pace is not None and not self._loop.pace(timeout):
+            return []                             # something else to do first
         self._loop.advance(timeout)
         return []
 
@@ -97,6 +99,9 @@ class VirtualTimeLoop(asyncio.SelectorEventLoop):
     def __init__(self, clock: SimClock | None = None):
         self._now = 0.0
         self.in_threads = 0                       # work handed to threads, not answered yet
+        # Called with the seconds to the next timer before the loop jumps there: a run that somebody watches waits here
+        # for the wall clock. False: it has scheduled something meanwhile, which goes first.
+        self.pace: Callable[[float], bool] | None = None
         self.clock = clock or SimClock()
         self.clock.loop = self
         super().__init__(_Selector(self))

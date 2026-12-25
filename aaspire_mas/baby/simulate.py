@@ -22,6 +22,7 @@ The same line and seed give the same run.
 
     python -m aaspire_mas.baby.simulate 1 < line.json             # one run, with the random numbers of seed 1
     python -m aaspire_mas.baby.simulate 1 log < line.json         # with everything that happened in it
+    python -m aaspire_mas.baby.simulate 1 live                    # while somebody watches: ``live``
 """
 from __future__ import annotations
 
@@ -34,6 +35,7 @@ import os
 import random
 import sys
 import time
+from types import SimpleNamespace
 
 SKILLS = {"filling": "Fill", "stoppering": "Stopper", "capping": "Cap", "inspection": "Inspect"}
 COLUMNS, ROWS, TILE = 3, 4, 240
@@ -224,10 +226,13 @@ def failed(seed: int, why: str) -> dict:
             "parts": {"work": 0, "handling": 0, "move": 0, "wait": 0, "talk": 0}, "stations": [], "messages": 0}
 
 
-def one(line: dict, seed: int, log: bool = False, wall: float | None = None) -> dict:
+def one(line: dict, seed: int, log: bool = False, wall: float | None = None, live=None) -> dict:
     """One run, as the page's own model gives one (engine/run.ts, ``RunResult``): ``ok`` or ``why`` not, the batch's
     ``span``, the vials' times, the stations' use, and with ``log`` every move, step and message. Beside it ``agents``:
-    what they decided. It replaces what the planned line is made of: one line a process."""
+    what they decided. It replaces what the planned line is made of: one line a process.
+
+    ``live`` (``live.Live``): the run keeps pace with the wall clock, tells what happens as it goes and takes a person's
+    orders; it has no ``wall`` and is not ended for standing still: the person may be about to help."""
     began_wall = time.monotonic()
     wall = wall_for(line) if wall is None else wall
     logging.disable(logging.WARNING)
@@ -299,10 +304,14 @@ def one(line: dict, seed: int, log: bool = False, wall: float | None = None) -> 
                 motion_options={"speed": motion["speed"] / 1000, "accel": motion["accel"] / 1000,
                                 "turn_speed": motion["turnSpeed"], "turn_accel": motion["turnAccel"]})
             tasks: set[asyncio.Task] = set()
+            stage = SimpleNamespace(
+                line=line, seed=seed, log=log, clock=clock, planned=planned, runtime=runtime, driver=driver, transport=transport,
+                faults=faults, away=[], cut=[], names=names, motion=motion, laid=laid, stand=stand, module_of=module_of,
+                tasks=tasks, behave=None, batch=None, began=None)
 
             def behave(name: str, agent) -> None:
                 """The module's steps vary, fail and judge as the line says; what the agent quotes stays the mean."""
-                m, plain = module_of[name], agent.execute
+                m, plain = module_of[name], agent.execute if live is None else live.watched(name, agent)
                 times, failing, verdicts = streams(f"{name} time"), streams(f"{name} fault"), streams(f"{name} verdict")
 
                 async def repaired():
@@ -331,14 +340,20 @@ def one(line: dict, seed: int, log: bool = False, wall: float | None = None) -> 
                         agent.skills[skill].duration = seconds
                 if name in module_of:
                     behave(name, agent)
+                elif live is not None:
+                    agent.execute = live.watched(name, agent)
             quickest = {k: min(m["seconds"] for m in modules if m["kind"] == k) for k in line["recipe"]}
             order_of = ["load", *line["recipe"], "unload"]
             does = {"load": ("Load", load), "unload": ("Unload", unload), **{k: (SKILLS[k], s) for k, s in quickest.items()}}
             steps = [Step(name, *does[name], tuple(order_of[max(0, i - 1):i])) for i, name in enumerate(order_of)]
 
             transport.on = True
-            began = clock.now()
-            batch = await order(planned.line, vials, wip=shuttles, steps=steps, settings=planned.settings, product=Vial)
+            stage.began = began = clock.now()
+            stage.batch = batch = await order(planned.line, vials, wip=shuttles, steps=steps, settings=planned.settings, product=Vial)
+            stage.behave = behave
+            told = Told(stage)
+            if live is not None:
+                live.begin(stage, told)
             why, seen, since = "", None, began
             while not batch.done.is_set():
                 try:
@@ -349,7 +364,9 @@ def one(line: dict, seed: int, log: bool = False, wall: float | None = None) -> 
                 now, on = clock.now(), [(len(u.history), u.docked_at) for u in batch.units]
                 if on != seen or any(f["t1"] > now for f in faults):
                     seen, since = on, now
-                if now - since > STILL_S:
+                if live is not None:
+                    live.still(now - since)
+                elif now - since > STILL_S:
                     why = "the line got stuck"
                 elif time.monotonic() - began_wall > wall:
                     why = f"not finished after {wall:.0f} s of computing"
@@ -357,116 +374,171 @@ def one(line: dict, seed: int, log: bool = False, wall: float | None = None) -> 
                     break
             for task in tasks:
                 task.cancel()
-            return _told(line, seed, why, batch, began, clock.now(), planned, runtime, driver, transport, faults, names,
-                         motion, laid, stand, log, module_of)
+            found = told.result(why, clock.now())
+            return found if live is None else live.end(found)
     found = run(scenario(), SimClock(START))
     return {**found, "computing": round(time.monotonic() - began_wall, 2)}
 
 
-def _told(line, seed, why, batch, began, now, planned, runtime, driver, transport, faults, names, motion, laid, stand, log,
-          module_of) -> dict:
-    """What came of a run: see ``one``."""
-    entries = runtime.tracer.entries
-    at = lambda t: round(t - began, 3)                                           # noqa: E731
-    table = began - planned.port.t0                                              # the table's clock when the batch began
-    legs: dict[str, list] = {}
-    sent, received, messages = {}, [], 0
-    decided = dict.fromkeys(("plans", "gaveWay", "switched", "late", "heldUp"), 0)
-    for e in entries:
-        kind, event = e["kind"], e.get("event")
-        if e["time"] < began:
-            continue
-        if kind == "sent":
-            sent[e["message_id"]] = e
-            messages += 1
-        elif kind == "received" and log:
-            received.append(e)
-        elif kind == "decision":
-            what = str(e["what"])
-            decided["plans"] += what == "next step"
-            decided["gaveWay"] += what.startswith("give way")
-            decided["switched"] += what == "switch"
-        elif kind == "event" and event == "Late":
-            decided["late"] += 1
-        elif kind == "table" and event == "held up":
-            decided["heldUp"] += 1
-        elif kind == "transport" and event == "accepted":
-            legs.setdefault(e["agent"], []).append([e["time"], now])
-        elif kind == "transport" and event in ("carried", "not carried") and legs.get(e["agent"]):
-            legs[e["agent"]][-1][1] = e["time"]
+class Told:
+    """What a run tells: its result (``result``), and as it goes on what is new (``live``), from the agents' journal, the
+    vials' histories and the table's moves. ``run``: what ``one`` made (a namespace)."""
 
-    moves: dict[int, list] = {x: [] for x in driver.xbots}
-    for xid, t0, t1, *rest in driver.log:
-        moves[xid].append((t0 - table, t1 - table, *rest))
-    units, whole = [], []
-    n_of = {u.unit: n for n, u in enumerate(batch.units, 1)}
-    for n, u in enumerate(batch.units, 1):
+    def __init__(self, run):
+        self.run, self.table = run, run.began - run.planned.port.t0             # (the table's clock when the batch began)
+        self.seen, self.messages, self.legs = 0, 0, {}
+        self.sent, self.received = {}, []
+        self.decided = dict.fromkeys(("plans", "gaveWay", "switched", "late", "heldUp"), 0)
+
+    def at(self, t: float) -> float:
+        return round(t - self.run.began, 3)
+
+    def read(self) -> None:
+        """The journal's entries since the last time."""
+        entries, decided = self.run.runtime.tracer.entries, self.decided
+        for e in entries[self.seen:]:
+            kind, event = e["kind"], e.get("event")
+            if e["time"] < self.run.began:
+                continue
+            if kind == "sent":
+                self.sent[e["message_id"]] = e
+                self.messages += 1
+            elif kind == "received" and self.run.log:
+                self.received.append(e)
+            elif kind == "decision":
+                what = str(e["what"])
+                decided["plans"] += what == "next step"
+                decided["gaveWay"] += what.startswith("give way")
+                decided["switched"] += what == "switch"
+            elif kind == "event" and event == "Late":
+                decided["late"] += 1
+            elif kind == "table" and event == "held up":
+                decided["heldUp"] += 1
+            elif kind == "transport" and event == "accepted":
+                self.legs.setdefault(e["agent"], []).append([e["time"], None])
+            elif kind == "transport" and event in ("carried", "not carried") and self.legs.get(e["agent"]):
+                self.legs[e["agent"]][-1][1] = e["time"]
+        self.seen = len(entries)
+
+    def unit(self, n: int, u) -> tuple[dict, dict]:
+        """A vial as the page has one, and its steps done."""
+        at, names = self.at, self.run.names
         done = {d.step: d for d in u.history if d.outcome == "done"}
         end = done.get("Rejecting") or done.get("unload")
         span = lambda d: [at(d.start), at(d.end)] if d else None                 # noqa: E731
-        unit = {"n": n, "shuttle": u.shuttle or 0, "t0": at(u.released_at or began), "t1": at(end.end) if end else None,
+        unit = {"n": n, "shuttle": u.shuttle or 0, "t0": at(u.released_at or self.run.began), "t1": at(end.end) if end else None,
                 "steps": [{"kind": k, "at": names[done[k].resource], "t0": at(done[k].start), "t1": at(done[k].end)}
-                          for k in line["recipe"] if k in done],
+                          for k in self.run.line["recipe"] if k in done],
                 "givenUp": u.finished.is_set() and not u.complete,
                 "loads": span(done.get("load")), "unloads": span(end), "rejected": bool(u.rejected)}
         if unit["givenUp"]:                              # taken off where its last leg ended
-            unit["t1"] = at(max([b for _, b in legs.get(u.address, [])], default=u.released_at or began))
+            unit["t1"] = at(max([b or self.run.clock.now() for _, b in self.legs.get(u.address, [])],
+                               default=u.released_at or self.run.began))
             unit["unloads"] = unit["loads"] and [unit["t1"], unit["t1"]]
-        units.append({k: v for k, v in unit.items() if v is not None or k == "t1"})
-        if end is None or not u.complete:
-            continue
-        flow = unit["t1"] - unit["t0"]
-        work = sum(s["t1"] - s["t0"] for s in unit["steps"])
-        handling = sum(b - a for a, b in (unit["loads"], unit["unloads"]))
-        under_way = [(a - began, b - began) for a, b in legs.get(u.address, [])]
-        move = sum(max(0.0, min(t1, b) - max(t0, a)) for a, b in under_way for t0, t1, *_ in moves.get(u.shuttle, []))
-        standing = sum(b - a for a, b in under_way) - move                       # held up, or waiting for its dock
-        first = max(0.0, under_way[0][0] - unit["t0"]) if under_way else 0.0     # and for a shuttle, at first
-        talk = max(0.0, flow - work - handling - move - standing - first)
-        fill, stopper = done.get("filling"), done.get("stoppering")
-        whole.append({"t1": unit["t1"], "flow": flow, "work": work, "handling": handling, "move": move, "talk": talk,
-                      "wait": flow - work - handling - move - talk, "good": not u.rejected,
-                      "exposed": stopper.end - fill.end if fill and stopper else 0.0})
-    lost = [(n, u) for n, u in enumerate(batch.units, 1) if u.finished.is_set() and not u.complete]
-    ok = not why and bool(whole)
-    why = "; ".join(filter(None, [
-        why and f"{why}: {len(whole)} of {line['vials']} vials done",
-        why and next((p for p in laid.problems if "there is no way" in p), next(iter(laid.problems), "")),
-        lost and f"{len(lost)} of {line['vials']} vials given up (vial {lost[0][0]}: {_given_up(lost[0][1], names)})"]))[:400]
-    ends = sorted(v["t1"] for v in whole)
-    span = ends[-1] if ok else max(at(now), 1.0)
-    mean = lambda key: sum(v[key] for v in whole) / len(whole) if whole else 0.0        # noqa: E731
-    first = min(line["shuttles"], len(ends) - 1)
-    stopped = {a: [f for f in faults if f["at"] == a] for a in module_of}
-    stations = []
-    for agent, m in module_of.items():
-        runs = [r for r in planned.line.resources[agent].runs if r.outcome == "done"]
-        stations.append({"id": m["id"], "kind": m["kind"], "used": sum(r.end - r.start for r in runs) / span, "done": len(runs),
-                         "down": sum(min(at(f["t1"]), span) - at(f["t0"]) for f in stopped[agent]) / span})
-    found = {
-        "ok": ok, "why": why, "givenUp": len(lost), "seed": seed, "span": round(span, 3),
-        "rate": 3600 * sum(v["good"] for v in whole) / span if ok else 0,
-        "steady": 3600 * (len(ends) - 1 - first) / (ends[-1] - ends[first]) if ok and len(ends) > first + 1 else 0,
-        "flow": mean("flow"), "exposed": mean("exposed"),
-        "parts": {k: mean(k) for k in ("work", "handling", "move", "wait", "talk")},
-        "stations": stations, "messages": messages, "problems": list(laid.problems), "agents": {**decided, "collisions": len(driver.collisions)}}
-    if log:
-        found["log"] = {
-            "docks": {names.get({"Infeed": "infeed", "Outfeed": "outfeed"}.get(s, ""), s) if s not in ("Infeed", "Outfeed") else s:
-                      [d["dock"][0], d["dock"][1], d["dock"][2] or 0] for s, d in laid.spec["stations"].items()},
-            "units": units,
-            "messages": _messages(sent, received, transport.lost, runtime.directory, names, at),
-            "stations": [{"id": m["id"], "kind": m["kind"], "steps": sorted(
-                [{"unit": n_of.get(r.unit, 0), "t0": at(r.start), "t1": at(r.end)} for r in planned.line.resources[agent].runs
-                 if r.outcome == "done"]
-                + [{"unit": n_of.get(f["unit"], 0), "t0": at(f["t0"]), "t1": at(f["t1"]), "fault": True} for f in stopped[agent]],
-                key=lambda s: s["t0"])} for agent, m in module_of.items()],
-            "shuttles": [{"id": x, "start": list(stand[x - 1]), "moves": [
-                {"t0": round(t0, 3), "t1": round(t1, 3), "a": _mm(a), "b": _mm(b), "h": _quarter(h), "g": _quarter(g),
-                 **({"corner": _mm(corner[0]), "radius": round(1000 * corner[1], 1)} if corner else {})}
-                for t0, t1, a, b, h, g, corner in rows if t1 > 0]} for x, rows in moves.items()],
-            "motion": {**motion, "settle": 0}}
-    return found
+        return {k: v for k, v in unit.items() if v is not None or k == "t1"}, done
+
+    def steps(self, agent: str, n_of: dict) -> list[dict]:
+        """What a module did: its steps, its faults, and those cut off as it was unplugged."""
+        at, run = self.at, self.run
+        return sorted(
+            [{"unit": n_of.get(r.unit, 0), "t0": at(r.start), "t1": at(r.end)} for r in run.planned.line.resources[agent].runs
+             if r.outcome == "done"]
+            + [{"unit": n_of.get(f["unit"], 0), "t0": at(f["t0"]), "t1": at(f["t1"]), "fault": True}
+               for f in run.faults if f["at"] == agent]
+            + [{"unit": n_of.get(c["unit"], 0), "t0": at(c["t0"]), "t1": at(c["t1"]), "cut": True}
+               for c in run.cut if c["at"] == agent],
+            key=lambda s: s["t0"])
+
+    def n_of(self) -> dict:
+        return {u.unit: n for n, u in enumerate(self.run.batch.units, 1)}
+
+    def moves(self) -> dict[int, list]:
+        found: dict[int, list] = {x: [] for x in self.run.driver.xbots}
+        for xid, t0, t1, *rest in self.run.driver.log:
+            found[xid].append((t0 - self.table, t1 - self.table, *rest))
+        return found
+
+    def result(self, why: str, now: float) -> dict:
+        """What came of the run: see ``one``."""
+        self.read()
+        run, at = self.run, self.at
+        line, batch, began, laid = run.line, run.batch, run.began, run.laid
+        moves, legs = self.moves(), {a: [(t0, now if t1 is None else t1) for t0, t1 in found] for a, found in self.legs.items()}
+        units, whole = [], []
+        for n, u in enumerate(batch.units, 1):
+            unit, done = self.unit(n, u)
+            units.append(unit)
+            if "unloads" not in unit or not u.complete:
+                continue
+            flow = unit["t1"] - unit["t0"]
+            work = sum(s["t1"] - s["t0"] for s in unit["steps"])
+            handling = sum(b - a for a, b in (unit["loads"], unit["unloads"]))
+            under_way = [(a - began, b - began) for a, b in legs.get(u.address, [])]
+            move = sum(max(0.0, min(t1, b) - max(t0, a)) for a, b in under_way for t0, t1, *_ in moves.get(u.shuttle, []))
+            standing = sum(b - a for a, b in under_way) - move                   # held up, or waiting for its dock
+            first = max(0.0, under_way[0][0] - unit["t0"]) if under_way else 0.0     # and for a shuttle, at first
+            talk = max(0.0, flow - work - handling - move - standing - first)
+            fill, stopper = done.get("filling"), done.get("stoppering")
+            whole.append({"t1": unit["t1"], "flow": flow, "work": work, "handling": handling, "move": move, "talk": talk,
+                          "wait": flow - work - handling - move - talk, "good": not u.rejected,
+                          "exposed": stopper.end - fill.end if fill and stopper else 0.0})
+        lost = [(n, u) for n, u in enumerate(batch.units, 1) if u.finished.is_set() and not u.complete]
+        ok = not why and bool(whole)
+        why = "; ".join(filter(None, [
+            why and f"{why}: {len(whole)} of {line['vials']} vials done",
+            why and next((p for p in laid.problems if "there is no way" in p), next(iter(laid.problems), "")),
+            lost and f"{len(lost)} of {line['vials']} vials given up (vial {lost[0][0]}: {_given_up(lost[0][1], run.names)})"]))[:400]
+        ends = sorted(v["t1"] for v in whole)
+        span = ends[-1] if ok else max(at(now), 1.0)
+        mean = lambda key: sum(v[key] for v in whole) / len(whole) if whole else 0.0        # noqa: E731
+        first = min(line["shuttles"], len(ends) - 1)
+        stations = []
+        for agent, m in run.module_of.items():
+            runs = [r for r in run.planned.line.resources[agent].runs if r.outcome == "done"]
+            down = [(at(f["t0"]), min(at(f["t1"]), span)) for f in run.faults if f["at"] == agent] + [
+                (at(a["t0"]), min(at(a["t1"] or now), span)) for a in run.away if a["at"] == agent]
+            stations.append({"id": m["id"], "kind": m["kind"], "used": sum(r.end - r.start for r in runs) / span, "done": len(runs),
+                             "down": _covered(down) / span})
+        found = {
+            "ok": ok, "why": why, "givenUp": len(lost), "seed": run.seed, "span": round(span, 3),
+            "rate": 3600 * sum(v["good"] for v in whole) / span if ok else 0,
+            "steady": 3600 * (len(ends) - 1 - first) / (ends[-1] - ends[first]) if ok and len(ends) > first + 1 else 0,
+            "flow": mean("flow"), "exposed": mean("exposed"),
+            "parts": {k: mean(k) for k in ("work", "handling", "move", "wait", "talk")},
+            "stations": stations, "messages": self.messages, "problems": list(laid.problems),
+            "agents": {**self.decided, "collisions": len(run.driver.collisions)}}
+        if run.log:
+            found["log"] = {
+                "docks": self.docks(), "units": units,
+                "messages": _messages(self.sent, self.received, run.transport.lost, run.runtime.directory, run.names, at),
+                "stations": self.stations(),
+                "shuttles": [{"id": x, "start": list(run.stand[x - 1]), "moves": [_move(m) for m in rows if m[1] > 0]}
+                             for x, rows in moves.items()],
+                "motion": {**run.motion, "settle": 0}}
+        return found
+
+    def docks(self) -> dict[str, list]:
+        """Where a shuttle stands at each station of the table's layout."""
+        return {s: [d["dock"][0], d["dock"][1], d["dock"][2] or 0] for s, d in self.run.laid.spec["stations"].items()}
+
+    def stations(self) -> list[dict]:
+        n_of = self.n_of()
+        return [{"id": m["id"], "kind": m["kind"], "steps": self.steps(agent, n_of)} for agent, m in self.run.module_of.items()]
+
+
+def _covered(spans: list) -> float:
+    """How long at least one of them is on."""
+    covered, until = 0.0, -math.inf
+    for a, b in sorted(spans):
+        covered += max(0.0, b - max(a, until))
+        until = max(until, b)
+    return covered
+
+
+def _move(row) -> dict:
+    t0, t1, a, b, h, g, corner = row
+    return {"t0": round(t0, 3), "t1": round(t1, 3), "a": _mm(a), "b": _mm(b), "h": _quarter(h), "g": _quarter(g),
+            **({"corner": _mm(corner[0]), "radius": round(1000 * corner[1], 1)} if corner else {})}
 
 
 def _given_up(unit, names: dict) -> str:
@@ -512,6 +584,9 @@ def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if hasattr(os, "nice"):
         os.nice(10)                       # the line's own agents go first
+    if "live" in argv[1:]:
+        from .live import main as run_live
+        return run_live(int(argv[0]))
     line = json.load(sys.stdin)
     if why := problem(line):
         print(why, file=sys.stderr)
