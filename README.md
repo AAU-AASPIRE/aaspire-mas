@@ -25,8 +25,8 @@ python -m pytest                                                            # wi
 The broker runs in the lab stack ([deploy](https://github.com/AAU-AASPIRE/deploy), `aas/`).
 
 **The planned line on the planar table** (`aaspire_mas.baby`): the same agents on the lab's 3 × 4 table, one
-filler and two stoppering stations. The product agents negotiate their stations with the resource agents
-(quotes, bookings by priority), a transport agent has the table route their shuttles (planar-controller's
+filler and two stoppering stations. A product agent asks the resource agents for quotes of its next step, books
+the station that has it done first (by priority) and plans the one after it when that is done; a transport agent has the table route their shuttles (planar-controller's
 planner), and each unit is carried from station to station on its shuttle. One resource agent per module
 holds its module while it is ready and runs its skills over OPC UA (`baby/module_resource.py`). Each unit
 has its own minimal AAS, derived from its product type and referring to its batch (`units.py`); the agents
@@ -40,6 +40,8 @@ python -m aaspire_mas.baby.planned_line --fault stopper-1@30:20             # D6
 python -m aaspire_mas.baby.planned_bench [label]                                   # the scenarios, 5 runs each, to planned-bench.jsonl
 python -m aaspire_mas.gateway --connect tcp/localhost:7447 --http 8096             # the line's state, unit mode and commands for the web UI
 ```
+
+The studies of the agents, made once for a paper or a decision, are beside the package: `python studies/<name>.py --help`.
 
 The gateway is the line's PackML state machine (start, hold, unhold, stop, abort, reset; `mode`: Production,
 Maintenance, Manual, while Stopped or Aborted). It passes each command to the agents as a person's order
