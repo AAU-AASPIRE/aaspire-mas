@@ -72,9 +72,12 @@ def test_a_module_is_followed_without_a_call_and_its_steps_are_timed():
             controller._set("Skills/Dose/State", 1)
             assert field.of(AAS)["doing"] == "Dose"
             clock[0] += seconds
+            assert abs(time.time() - field.of(AAS)["began"] - seconds) < 1
             controller._set("Skills/Dose/State", 3)
         [found] = await anext(watch)
         assert found["took"] == {"mean": 4.0, "spread": 1.0, "n": 2} and found["doing"] is None
+        assert [(round(to - since), done) for since, to, done in found["steps"]] == [(3, True), (5, True)]
+        assert first["steps"] == [] and first["since"] <= found["steps"][-1][1] and "steps" not in field.of(AAS)
         controller.restart()
         while (await anext(watch))[0]["connected"]:
             pass
@@ -83,6 +86,26 @@ def test_a_module_is_followed_without_a_call_and_its_steps_are_timed():
         await watch.aclose()
         assert not field.modules and controller.calls == []      # nobody looks: the links are closed
         assert list(field.took[AAS]) == [3.0, 5.0]
+    asyncio.run(main())
+
+
+def test_a_robot_is_timed_as_the_stations_are_but_is_none():
+    async def main():
+        controller = Watched(state=EXECUTE)
+        real = resource(skill_link("Dose"))
+        real.aas_id, real.module_state, real.capabilities = AAS, "Module/State", {"Loading": CapabilityLink("Loading", (), "Dose")}
+        real.realizing = lambda _meaning: real.skills["Dose"]
+        field = Field("nowhere", True, load=lambda _source: [real], connect=lambda r: FakeLink(controller, r))
+        watch = field.watch()
+        [first] = await anext(watch)
+        controller._set("Skills/Dose/State", 1)
+        controller._set("Skills/Dose/State", 4)
+        [found] = await anext(watch)
+        assert first["kind"] == real.root.lower() and found["took"] is None
+        assert [done for _, _, done in found["steps"]] == [False]                 # it failed
+        with pytest.raises(ModuleError, match="no capability of the line"):
+            await field.run(AAS)
+        await watch.aclose()
     asyncio.run(main())
 
 
@@ -126,7 +149,9 @@ def test_the_page_sees_the_real_modules():
     async def main():
         async with TestClient(TestServer(application(Runs(1, field=a_field(controller))))) as client:
             async with client.ws_connect("/simulate/shadow") as socket:
-                [first] = (await socket.receive_json())["modules"]
+                told = await socket.receive_json()
+                [first] = told["modules"]
+                assert abs(told["now"] - time.time()) < 5
                 controller._module(ABORTED)
                 [then] = (await socket.receive_json())["modules"]
         assert (first["state"], then["state"]) == (EXECUTE, ABORTED)

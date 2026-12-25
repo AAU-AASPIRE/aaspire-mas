@@ -8,9 +8,11 @@ it. **That moves its axis**: somebody has to stand at it.
 
 What is known of a module (``Field.of``): ``aas`` (its AAS), ``name``, ``kind`` (the capability it offers: filling,
 stoppering, capping, inspection; else what it is called), ``connected``, ``why`` (not), ``state`` (PackML, a number),
-``doing`` (the skill of its capability that runs now), ``took`` (how long that took the last times it was seen, s:
+``doing`` (the skill of its capability that runs now) and ``began`` (since when, by this service's clock), ``took`` (how long that took the last times it was seen, s:
 ``mean``, ``spread``, ``n``), ``sensors`` (what its equipment measures: "LinearAxis/ActualPosition": 41.0), ``axis`` (where its
-axis was when, by the module's own clock, which its controller puts on the value: ``at``, s since 1970, and ``mm``).
+axis was when, by the module's own clock, which its controller puts on the value: ``at``, s since 1970, and ``mm``). With the
+first telling and after each step also ``steps``: its last ones, each [from, to, whether it succeeded], and ``since``: when it
+was begun to be followed, so that nobody takes the time that nobody looked for a long wait (s since 1970, by this service's clock).
 """
 from __future__ import annotations
 
@@ -24,9 +26,11 @@ from typing import AsyncIterator, Callable
 from .protocols.modules import EXECUTE, UNREACHABLE, ModuleError
 
 KINDS = {"Filling": "filling", "Stoppering": "stoppering", "Capping": "capping", "Inspection": "inspection"}
+HANDLING = ("Loading", "Unloading", "Rejecting")     # the robots': followed as the others are, no stations of a simulated line
 EVERY_S = 0.2                         # between two tellings of what changed
 AXIS = "Equipment/LinearAxis/ActualPosition"
 SEEN = 20                             # steps whose times are kept, a module
+STEPS = 60                            # steps kept with when they were
 SESSION = "simulation"                # the occupation of a module that is a station of a simulated line
 LOG = logging.getLogger(__name__)
 
@@ -51,12 +55,15 @@ def described(source: str) -> list:
 class Followed:
     """One real module: its link, and what is known of it."""
 
-    def __init__(self, resource, changed: Callable[[str], None], took: deque, connect=None,
-                 now: Callable[[], float] = time.monotonic):
+    def __init__(self, resource, changed: Callable[..., None], took: deque, connect=None,
+                 now: Callable[[], float] = time.monotonic, steps: deque | None = None, clock: Callable[[], float] = time.time):
         from modlink.codes import SkillState
         self.resource, self.changed, self.took, self.now = resource, changed, took, now
+        self.steps, self.clock = deque(maxlen=STEPS) if steps is None else steps, clock
+        self.followed = clock()
         self.RUNNING, self.SUCCEEDED = SkillState.RUNNING, SkillState.SUCCEEDED
-        capability = next((c for c in resource.capabilities if c in KINDS), None)
+        capability = next((c for c in resource.capabilities if c in KINDS or c in HANDLING), None)
+        self.station = capability in KINDS
         self.kind = KINDS.get(capability, resource.root.lower())
         self.skill = resource.realizing(capability) if capability else None
         self.link = connect(resource) if connect else resource.connect()
@@ -68,14 +75,18 @@ class Followed:
             if change.value == self.RUNNING:
                 self.since = self.now()
             elif self.since is not None:
-                if change.value == self.SUCCEEDED:
-                    self.took.append(self.now() - self.since)
+                took, done = self.now() - self.since, change.value == self.SUCCEEDED
+                if done:
+                    self.took.append(took)
+                self.steps.append((round(self.clock() - took, 2), round(self.clock(), 2), done))
                 self.since = None
+                self.changed(self.resource.aas_id, True)
+                return
         if not change.path and not change.connected:
             self.since = None
         self.changed(self.resource.aas_id)
 
-    def told(self) -> dict:
+    def told(self, steps: bool = False) -> dict:
         from modlink.codes import as_int
         resource, link = self.resource, self.link
         values = link.module(resource.root).values if link.connected else {}
@@ -85,13 +96,15 @@ class Followed:
                    for path, v in values.items() if path.startswith("Equipment/") and isinstance(v.value, (bool, int, float))}
         axis = values.get(AXIS)
         axis = axis if axis is not None and isinstance(axis.value, (int, float)) else None
+        history = {"steps": list(self.steps), "since": round(self.followed, 2)} if steps else {}
         return {"aas": resource.aas_id, "name": resource.id_short, "kind": self.kind, "connected": link.connected,
                 "why": "" if link.connected else link.state.detail[:200],
                 "state": as_int(state.value, UNREACHABLE) if state is not None else UNREACHABLE,
                 "doing": self.skill.name if self.skill is not None and self.since is not None else None,
+                "began": round(self.clock() - (self.now() - self.since), 2) if self.since is not None else None,
                 "took": {"mean": round(statistics.fmean(took), 2), "spread": round(statistics.pstdev(took), 2), "n": len(took)}
                 if took else None,
-                "sensors": sensors, "axis": {"at": round(axis.at, 3), "mm": round(axis.value, 3)} if axis is not None else None}
+                "sensors": sensors, "axis": {"at": round(axis.at, 3), "mm": round(axis.value, 3)} if axis is not None else None, **history}
 
     async def close(self) -> None:
         self._remove()
@@ -104,13 +117,14 @@ class Field:
         self.source, self.commands, self.load, self.connect = source, commands, load, connect
         self.modules: dict[str, Followed] = {}
         self.took: dict[str, deque] = {}              # by AAS, kept while nobody looks
+        self.steps: dict[str, deque] = {}
         self.held: dict[str, object] = {}             # the real stations of a run, by AAS
-        self._watching: list[tuple[set, asyncio.Event]] = []
+        self._watching: list[tuple[dict, asyncio.Event]] = []         # what changed for each: whether with a new step
         self._opening = asyncio.Lock()
 
-    def _changed(self, aas: str) -> None:
+    def _changed(self, aas: str, step: bool = False) -> None:
         for changed, awake in self._watching:
-            changed.add(aas)
+            changed[aas] = changed.get(aas, False) or step
             awake.set()
 
     async def _open(self) -> None:
@@ -121,7 +135,8 @@ class Field:
                 resources = await asyncio.to_thread(self.load, self.source)
             except Exception as e:                    # noqa: BLE001 (no server, no JSON: said)
                 raise FieldError(f"the AASs at {self.source} could not be read: {type(e).__name__}: {e}") from e
-            self.modules = {r.aas_id: Followed(r, self._changed, self.took.setdefault(r.aas_id, deque(maxlen=SEEN)), self.connect)
+            self.modules = {r.aas_id: Followed(r, self._changed, self.took.setdefault(r.aas_id, deque(maxlen=SEEN)), self.connect,
+                                                steps=self.steps.setdefault(r.aas_id, deque(maxlen=STEPS)))
                             for r in resources}
             await asyncio.gather(*[m.link.start() for m in self.modules.values()])
 
@@ -131,31 +146,31 @@ class Field:
                 modules, self.modules = self.modules, {}
                 await asyncio.gather(*[m.close() for m in modules.values()], return_exceptions=True)
 
-    def of(self, aas: str) -> dict:
+    def of(self, aas: str, steps: bool = False) -> dict:
         found = self.modules.get(aas)
         if found is None:
             return {"aas": aas, "name": aas.rsplit("/", 1)[-1], "kind": "", "connected": False, "why": "no such module in the AASs",
-                    "state": UNREACHABLE, "doing": None, "took": None, "sensors": {}, "axis": None}
-        return found.told()
+                    "state": UNREACHABLE, "doing": None, "began": None, "took": None, "sensors": {}, "axis": None}
+        return found.told(steps)
 
     async def watch(self, first: float = 3.0) -> AsyncIterator[list[dict]]:
         """What is known of every module, then of those that changed, some five times a second. The links are open while
         anybody watches; ``first``: so long they have to answer before the first telling."""
-        changed, awake = set(), asyncio.Event()
+        changed, awake = {}, asyncio.Event()
         mine = (changed, awake)
         self._watching.append(mine)
         try:
             await self._open()
             await asyncio.gather(*[m.link.wait_connected(first) for m in self.modules.values()])
             changed.clear()
-            yield [self.of(aas) for aas in self.modules]
+            yield [self.of(aas, True) for aas in self.modules]
             while True:
                 await awake.wait()
                 awake.clear()
-                found = sorted(changed)
+                found = sorted(changed.items())
                 changed.clear()
                 if found:
-                    yield [self.of(aas) for aas in found]
+                    yield [self.of(aas, step) for aas, step in found]
                 await asyncio.sleep(EVERY_S)
         finally:
             self._watching.remove(mine)
@@ -180,7 +195,7 @@ class Field:
     async def run(self, aas: str) -> dict:
         """The skill of its capability, with its defaults (its axis moves); its results."""
         held, skill = self._held(aas), self.modules[aas].skill
-        if skill is None:
+        if skill is None or not self.modules[aas].station:
             raise ModuleError("it offers no capability of the line")
         run = await held.run(skill.name)
         if not run.succeeded:

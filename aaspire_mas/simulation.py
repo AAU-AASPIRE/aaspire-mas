@@ -10,7 +10,7 @@ without ``--aas`` it reads no AAS and reaches no module, so it can run beside th
                             unplugged, plugged in elsewhere, ...). First {"line": {...}, "seed": 1}, then the orders; back
                             come its rows (both: ``baby.live``). It ends with the connection.
     GET  /simulate/shadow   a WebSocket (with ``--aas``): the real modules' states and sensor values as they change,
-                            {"modules": [...]} (``field.Field.of``), all of them first.
+                            {"modules": [...], "now": ...} (``field.Field.of``; this service's clock), all of them first.
 
     python -m aaspire_mas.simulation --http 8097 [--workers 8] [--aas http://localhost:8081 [--commands]]
 
@@ -28,6 +28,7 @@ import asyncio
 import json
 import os
 import sys
+import time
 from typing import AsyncIterator
 
 from aiohttp import web
@@ -269,7 +270,7 @@ def application(runs: Runs) -> web.Application:
 
         async def tell() -> None:
             async for found in watch:
-                await socket.send_json({"modules": found})
+                await socket.send_json({"modules": found, "now": round(time.time(), 2)})
         telling = asyncio.ensure_future(tell())
         try:
             hung_up = asyncio.ensure_future(socket.receive())
