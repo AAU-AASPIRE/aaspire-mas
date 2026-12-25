@@ -33,12 +33,12 @@ class Line:
 
     async def ask(self, method, url, body=None, seconds=3.0, headers=None):
         path = url.split("//", 1)[1]
-        if method == "POST":
+        if path.startswith("bt/") and self.gone:
+            self.gone -= 1
+            raise NoAnswer("http://bt does not answer: ClientConnectorError")
+        if method == "POST":                                  # what reached them
             self.asked.append(path)
         if path.startswith("bt/"):
-            if self.gone:
-                self.gone -= 1
-                raise NoAnswer("http://bt does not answer: ClientConnectorError")
             return self.controller(path.removeprefix("bt/"))
         if path.endswith("/release") and self.planning:
             await asyncio.sleep(self.planning)
