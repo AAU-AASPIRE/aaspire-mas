@@ -73,6 +73,7 @@ INFEED, OUTFEED, WAIT = "Infeed", "Outfeed", "wait"
 QUOTE_SECONDS = 60.0
 TRAVEL_SECONDS = 10.0             # how long the travel times quoted hold (they change as it learns)
 DECISION_SECONDS = 60.0
+PERIOD_S = 0.02                   # between two looks at the table (a read of Planar Motor's controller takes 16 ms)
 RESUME_SECONDS = 10.0             # how long a recovery waits for the shuttles to stand
 
 
@@ -130,7 +131,7 @@ class TransportAgent(Agent):
     stop_seconds = 120.0                             # how long a stop waits for the legs under way
 
     def __init__(self, address: str, port: TablePort, stations: dict[str, str], load_s: float = 2.0,
-                 unload_s: float = 2.0, period: float = 0.05, threaded: bool = False, previous=None, runtime=None,
+                 unload_s: float = 2.0, period: float = PERIOD_S, threaded: bool = False, previous=None, runtime=None,
                  learning: TravelLearning | None = None, learned: str | None = None, hands_off: float = 0.0):
         """``stations``: resource agent -> the table's station it stands at. ``threaded``: the table on a
         thread of its own, one call at a time (on the wall clock: a plan that takes seconds must not stop

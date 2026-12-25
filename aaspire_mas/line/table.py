@@ -270,7 +270,7 @@ def port_options(found: dict) -> dict:
 
 
 def transport_agent(name: str, table: str | dict, stations: dict[str, str], driver=None, shuttles: int = 3,
-                    period: float = 0.05, threaded: bool = False, previous=None, learned: str | None = None,
+                    period: float = 0.02, threaded: bool = False, previous=None, learned: str | None = None,
                     hands_off: float = 0.0, moves: dict | None = None):
     """The table's transport agent (its port: the coordinated table on ``driver``, planar's simulated one with
     ``shuttles`` where they wait, at the Infeed first, by default; ``moves``: how the shuttles move, ``motion`` of the table's

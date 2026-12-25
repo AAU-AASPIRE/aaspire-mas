@@ -57,7 +57,7 @@ from aaspire_mas.supervisor import PERMANENT, Child
 from aaspire_mas.trace import MemoryTracer
 
 from . import LAB_ENDS, LAB_INSPECT, LAB_LOAD, LAB_SKILLS, LAB_STATES, LAB_UNLOAD, LAB_VIAL, Settings, order, speaking_as, start
-from .transport_agent import TransportAgent
+from .transport_agent import PERIOD_S, TransportAgent
 from aaspire_mas.runtime import LAB
 
 # The resource agents and the table's stations they stand at (planar-controller config/routes/*.json).
@@ -226,7 +226,7 @@ class Planned:
 async def start_planned(table: str = "lab", shuttles: int = 3, driver=None, rule: str = "state",
                         policy: str = "earliest-finish", settings: Settings | None = None,
                         threaded: bool = False, motion_options: dict | None = None,
-                        period: float = 0.05, ends: bool = True, changeover: float = CHANGEOVER_S,
+                        period: float = PERIOD_S, ends: bool = True, changeover: float = CHANGEOVER_S,
                         learn: bool = True, learned: str | None = None, modules: dict | None = None) -> Planned:
     """The line on the table: resource agents at the stations, the transport agent on the table (``driver``:
     planar's simulated one by default, the shuttles where they wait, at the Infeed first), ticking the table every ``period`` s
@@ -368,7 +368,7 @@ def print_fault(report: dict) -> None:
 
 
 async def batch_run(table: str, units: int, shuttles: int, rule: str, policy: str, driver=None,
-                    period: float = 0.05, fault: Fault | None = None) -> dict:
+                    period: float = PERIOD_S, fault: Fault | None = None) -> dict:
     async with Runtime(tracer=MemoryTracer()) as runtime:
         planned = await start_planned(table, shuttles, driver, rule, policy, period=period)
         t0 = runtime.clock.now()
@@ -476,7 +476,7 @@ STALL_S = 120.0        # a live run with no step done and no shuttle docked for 
 
 
 async def live_run(table: str, units: int, shuttles: int, rule: str, policy: str, driver, out: Path,
-                   limit_s: float = 900.0, period: float = 0.05, shown: dict | None = None,
+                   limit_s: float = 900.0, period: float = PERIOD_S, shown: dict | None = None,
                    fault: Fault | None = None) -> dict:
     """The line on the agents' real clock, recorded as it goes. ``shown``: what the live window draws (the
     port, the shuttles' numbers, their tracks, the re-plans, the latest readings), kept up to date here and
@@ -600,7 +600,7 @@ def main(argv=None) -> int:
     p.add_argument("--pmc-ip", default="127.0.0.1")
     p.add_argument("--hands-off", type=float, default=HANDS_OFF_S,
                    help="with --driver pmc: s from the last shuttle detected to the first move (the operator's hands)")
-    p.add_argument("--period", type=float, default=0.05,
+    p.add_argument("--period", type=float, default=PERIOD_S,
                    help="s between the transport agent's ticks of the table (each reads every shuttle)")
     p.add_argument("--live", action="store_true", help="with --driver pmc: show it in a window as it goes")
     p.add_argument("--gif", action="store_true", help="with --live: save the window as live.gif")
