@@ -23,10 +23,10 @@ from aaspire_mas.line.manager import is_table                                  #
 from aaspire_mas.line.table import describe_table, from_server, service_point   # noqa: E402
 from test_disconnected import Server                                           # noqa: E402
 
-MADE = ("stopperingStation", "cappingStation", "loadingStation", "unloadingStation", "inspectionStation",
+MADE = ("stopperingStation", "cappingStation", "loadingStation", "unloadingStation", "rejectingStation", "inspectionStation",
         "PlanarShuttle1", "PlanarTable", "AAUFillingLine")
 CENTRES = {"Infeed": (120, 120, 180), "Outfeed": (600, 120, 180), "Filling": (60, 600, 90), "Stoppering": (120, 900, 0),
-           "Capping": (600, 900, 0), "Inspection": (660, 600, -90)}
+           "Capping": (360, 900, 0), "Inspection": (660, 360, -90), "Rejecting": (600, 840, 0)}
 
 
 @pytest.fixture(scope="module")
@@ -94,13 +94,13 @@ def test_connecting_to_the_table_leaves_the_execution_model_s_aass_as_they_are(l
 
 def test_the_table_and_the_modules_are_told_apart(line):
     assert [n for n, e in line.items() if is_table(e)] == ["PlanarTable"]
-    assert sum(is_module(e) for e in line.values()) == 6
+    assert sum(is_module(e) for e in line.values()) == 7
 
 
 def test_the_line_s_service_point_gets_a_place_and_the_place_goes_with_it(line):
-    assert service_point(list(line.values())) == (690.0, 420.0)
+    assert service_point(list(line.values())) == (690.0, 540.0)
     spec, say = from_server(Server(line.values()), 3)
-    assert math.dist(spec["service"], (690, 420)) <= 180 and spec["service"] not in spec["buffers"] and say == []
+    assert math.dist(spec["service"], (690, 540)) <= 180 and spec["service"] not in spec["buffers"] and say == []
     moved = copy.deepcopy(line["AAUFillingLine"])
     at(coordinates(moved)["Service"], "X")["value"], at(coordinates(moved)["Service"], "Y")["value"] = "60", "360"
     there = from_server(Server({**line, "AAUFillingLine": moved}.values()), 3)[0]["service"]
@@ -124,15 +124,15 @@ def test_a_service_point_moved_while_the_table_runs_gets_a_new_layout_one_moved_
         manager.table_env = line["PlanarTable"]
         manager.agents = {name: SimpleNamespace(address=name.lower(), module=env, connected=True)
                           for name, env in line.items() if is_module(env) and not is_table(env) and "Shuttle" not in name}
-        await manager._lay_out(moved(690, 420))
+        await manager._lay_out(moved(690, 540))
         graph = SimpleNamespace(spec=manager.layout)
 
         async def lay_out(spec):
             asked.append(spec["service"])
             graph.spec = spec
         manager.transport = SimpleNamespace(port=SimpleNamespace(graph=graph, shuttles=[1, 2, 3]), lay_out=lay_out)
-        said = [await manager._lay_out(moved(*point)) for point in ((690, 420), (660, 440), (60, 700), (60, 700))]
+        said = [await manager._lay_out(moved(*point)) for point in ((690, 540), (660, 560), (60, 700), (60, 700))]
         return manager.layout["service"], said
     first, said = asyncio.run(main())
-    assert math.dist(first, (690, 420)) <= 180 and len(asked) == 1 and math.dist(asked[0], (60, 700)) <= 180
+    assert math.dist(first, (690, 540)) <= 180 and len(asked) == 1 and math.dist(asked[0], (60, 700)) <= 180
     assert [bool(s) for s in said] == [False, False, True, False]
