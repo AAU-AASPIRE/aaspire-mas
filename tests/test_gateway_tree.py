@@ -1,11 +1,12 @@
 """The line under the behaviour tree: the gateway's commands carried out by bt-controller and the order manager, the line's
 state and machines read there. Both are played here, as they answer over HTTP."""
+import asyncio
 import base64
 import json
 
 from aaspire_mas import Runtime, SimClock, run
 from aaspire_mas.behaviour_tree import NoAnswer, Tree
-from aaspire_mas.gateway import ABORTED, EXECUTE, HELD, IDLE, STOPPED, STOPPING, Gateway
+from aaspire_mas.gateway import ABORTED, EXECUTE, HELD, IDLE, STARTING, STOPPED, STOPPING, Gateway
 from aaspire_mas.trace import MemoryTracer
 
 AAS = "https://smartproductionlab.aau.dk/aas/"
@@ -21,6 +22,7 @@ class Line:
         self.asked, self.complete, self.notices = [], True, True
         self.machines = {"FillingModule": "Execute", "LoadingModule": "Idle", "PlanarTable": "Aborted"}
         self.dead: set[int] = set()
+        self.planning = 0.0                                   # how long the order manager plans before it releases
 
     def tree(self) -> Tree:
         return Tree("http://bt", "http://orders", "http://store", "http://aas", ask=self.ask, answers=self.answers)
@@ -37,6 +39,8 @@ class Line:
                 self.gone -= 1
                 raise NoAnswer("http://bt does not answer: ClientConnectorError")
             return self.controller(path.removeprefix("bt/"))
+        if path.endswith("/release") and self.planning:
+            await asyncio.sleep(self.planning)
         if path.startswith("orders/"):
             return self.manager(path.removeprefix("orders/"))
         if path.startswith("store/"):
@@ -73,6 +77,9 @@ class Line:
             return 200, list(self.orders.values())
         _, number, command = path.split("/")
         order = self.orders[int(number)]
+        if command == "abort":
+            order["state"] = "Aborted"
+            return 200, order
         before, after, state = {"release": ("Checked", "Running", "EXECUTE"), "hold": ("Running", "Held", "HELD"),
                                 "unhold": ("Held", "Running", "EXECUTE")}[command]
         if order["state"] != before:
@@ -151,7 +158,7 @@ def test_stop_lets_the_units_on_the_line_finish_and_the_line_is_stopped_after_th
     with_gateway(line, old)
 
     async def preparing(gateway, _):
-        assert "brought up" in (await gateway.command("stop", "test", "why"))["refused"]
+        assert "not taken in Starting" in (await gateway.command("stop", "test", "why"))["refused"]
     with_gateway(Line("EXECUTE", ((78, "Scheduled"),)), preparing)
 
 
@@ -176,6 +183,48 @@ def test_the_line_stays_aborted_until_its_reset_though_the_controller_starts_aga
     line.notices = False
     with_gateway(line, unseen)
     assert "bt/operations/Reset" not in line.asked
+
+
+def test_an_order_planned_for_minutes_is_starting_until_its_units_run_and_says_why_it_did_not():
+    async def start(gateway, _):
+        assert (await gateway.command("start", "test", "the first order"))["accepted"] and gateway.state == STARTING
+        view = gateway.view()
+        assert view["starting"]["order"] == 78 and [c for c, can in view["commands"].items() if can] == ["abort"]
+        assert not (await gateway.command("start", "test", "again"))["accepted"]
+        await asyncio.sleep(120)
+        await gateway._read_tree()
+        assert gateway.state == EXECUTE and "starting" not in gateway.view() and "not_started" not in gateway.view()
+    line = Line()
+    line.planning = 100.0
+    with_gateway(line, start)
+    assert line.asked == ["orders/orders/78/release"]
+
+    async def fails(gateway, _):
+        assert (await gateway.command("start", "test", "the first order"))["accepted"]
+        line.orders[78]["state"] = "Planning"
+        await asyncio.sleep(120)
+        await gateway._read_tree()
+        assert gateway.state == IDLE and gateway.view()["not_started"]["order"] == 78
+        assert "Planning" in gateway.view()["not_started"]["why"]
+    line = Line()
+    line.planning = 100.0
+    with_gateway(line, fails)
+
+
+def test_an_abort_while_an_order_is_planned_holds_for_that_order_too():
+    async def abort(gateway, _):
+        await gateway.command("start", "test", "the first order")
+        assert (await gateway.command("abort", "test", "an emergency"))["accepted"] and gateway.state == ABORTED
+        assert "still being released" in (await gateway.command("reset", "test", "too soon"))["refused"]
+        await asyncio.sleep(120)
+        await gateway._read_tree()
+        assert gateway.state == ABORTED and line.orders[78]["state"] == "Aborted" and line.state == "STOPPED"
+        assert (await gateway.command("reset", "test", "cleared"))["accepted"] and gateway.state == IDLE
+    line = Line()
+    line.planning = 100.0
+    with_gateway(line, abort)
+    assert line.asked == ["orders/orders/78/release", "bt/operations/Abort", "bt/operations/Abort", "orders/orders/78/abort",
+                          "bt/operations/Reset"]
 
 
 def test_a_controller_that_does_not_answer_is_said_and_takes_no_command():

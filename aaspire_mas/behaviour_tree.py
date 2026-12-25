@@ -4,10 +4,10 @@ is needed for it, and none is asked.
 
 | Command | What is done |
 | --- | --- |
-| start | the order manager releases a Checked order (``order``: its number; not needed where one alone is Checked), its resources brought up first |
+| start | the order manager releases a Checked order (``order``: its number; not needed where one alone is Checked), its resources brought up first. Planning that can take minutes: the line is Starting until its units run, and only an abort is taken |
 | hold, unhold | the running order's at the order manager, so that the order says so too; else bt-controller's (a task without an order) |
 | stop | bt-controller's Complete: no more units, the ones on the line finish; with nothing running its Stop |
-| abort | bt-controller's Abort, at once: no further step is begun. A step that a module has begun goes on to its end |
+| abort | bt-controller's Abort, at once: no further step is begun. A step that a module has begun goes on to its end. An order still being released is aborted as soon as the order manager answers |
 | reset | bt-controller's Clear and Reset, once the order manager has seen how its order ended |
 
 The modules' unit mode is not the tree's to change: ``mode`` is refused.
@@ -33,7 +33,7 @@ from typing import Awaitable, Callable
 log = logging.getLogger("aaspire_mas")
 
 IDLE, EXECUTE, HELD, STOPPING, STOPPED, ABORTED = "Idle", "Execute", "Held", "Stopping", "Stopped", "Aborted"
-RESETTING, UNREACHABLE = "Resetting", "Unreachable"
+STARTING, RESETTING, UNREACHABLE = "Starting", "Resetting", "Unreachable"
 STATES = {"IDLE": IDLE, "COMPLETE": IDLE, "STARTING": EXECUTE, "EXECUTE": EXECUTE, "COMPLETING": EXECUTE, "UNHOLDING": EXECUTE,
           "UNSUSPENDING": EXECUTE, "HOLDING": HELD, "HELD": HELD, "SUSPENDING": HELD, "SUSPENDED": HELD, "STOPPING": STOPPING,
           "STOPPED": STOPPED, "ABORTING": ABORTED, "ABORTED": ABORTED, "CLEARING": RESETTING, "RESETTING": RESETTING}
@@ -88,9 +88,13 @@ class Tree:
     """bt-controller, the order manager and the state store behind the line's commands and view. ``ask``, ``answers``: tests'."""
 
     def __init__(self, controller: str, orders: str = "", store: str = "", aas: str = "", ask: Ask = ask, answers=answers,
-                 sleep=asyncio.sleep, settle: float = 20.0):
+                 sleep=asyncio.sleep, settle: float = 20.0, patience: float = 5.0, planning: float = 900.0):
         self.controller, self.manager, self.store, self.aas = (u.rstrip("/") for u in (controller, orders, store, aas))
         self._ask, self._answers, self._sleep, self.settle = ask, answers, sleep, settle
+        self.patience, self.planning = patience, planning      # how long a start is waited for, and how long it may take
+        self.starting: dict | None = None             # the order being released: its number, since when
+        self.not_started: dict | None = None          # the last one whose release failed later than its command's answer: why
+        self._release_task: asyncio.Task | None = None
         self.health: dict = {}
         self.why = f"bt-controller at {controller} was not asked yet"          # it does not answer: why
         self.orders: list[dict] = []
@@ -107,6 +111,8 @@ class Tree:
             return ABORTED
         if self.why:
             return UNREACHABLE
+        if self.starting or any(o["state"] == "Scheduled" for o in self.orders):
+            return STARTING                           # planned, or its resources being brought up
         batch, state = self.health.get("batch") or {}, STATES.get(str(self.health.get("state")), UNREACHABLE)
         if batch.get("closed"):                       # completed before its quantity was made
             return {EXECUTE: STOPPING, IDLE: STOPPED if self.health.get("state") == "COMPLETE" else IDLE}.get(state, state)
@@ -122,7 +128,7 @@ class Tree:
         runs = not self.why and STATES.get(str(self.health.get("state"))) in RUNNING
         if self.aborted == "asked" and not runs:
             self.aborted = "seen"
-        elif self.aborted == "seen" and runs:         # an order was released since: the line is not Aborted any more
+        elif self.aborted == "seen" and runs and not self.starting:         # an order was released since: the line is not Aborted any more
             self.aborted = None
         return self.state
 
@@ -202,7 +208,8 @@ class Tree:
         batch = self.health.get("batch") or {}
         return {"controller": {"state": self.health.get("state"), "batch": batch, **({"why": self.why} if self.why else {}),
                                **({"in_question": self.health["in_question"]} if self.health.get("in_question") else {})},
-                "orders": self.orders, **({"orders_why": self.orders_why} if self.orders_why else {})}
+                "orders": self.orders, **({"orders_why": self.orders_why} if self.orders_why else {}),
+                **({"starting": self.starting} if self.starting else {}), **({"not_started": self.not_started} if self.not_started else {})}
 
     def _checked(self) -> list[dict]:
         return [o for o in self.orders if o["state"] == "Checked"]
@@ -255,9 +262,35 @@ class Tree:
             order = checked[0]
         elif not str(order).isdigit() or int(order) not in checked:
             return f"order {order} is not Checked"
-        refused = await self._order(int(order), "release")
-        await self.read_orders()
-        return refused
+        self.starting, self.not_started = {"order": int(order), "since": time.time()}, None
+        self._release_task = asyncio.ensure_future(self._release(int(order)))
+        done, _ = await asyncio.wait({self._release_task}, timeout=self.patience)
+        if not done:
+            return ""                                 # the line is Starting; what comes of it is in the view
+        self.not_started = None                       # the command's own answer says it
+        return self._release_task.result()
+
+    async def _release(self, number: int) -> str:
+        """Release the order; why it was refused. An abort that came meanwhile holds for it too: the order manager plans first
+        and would begin it afterwards."""
+        try:
+            try:
+                refused, answered = await self._order(number, "release", self.planning), True
+            except NoAnswer as e:
+                refused, answered = str(e), False
+            if self.aborted and not (refused and answered):
+                log.warning("order %s was released after the abort: aborted", number)
+                for what in (lambda: self._controller("Abort"), lambda: self._order(number, "abort")):
+                    try:
+                        await what()
+                    except NoAnswer as e:
+                        log.warning("the abort of order %s: %s", number, e)
+                refused = "aborted while it was being released"
+            await self.read_orders()
+            self.not_started = {"order": number, "why": refused} if refused else None
+            return refused
+        finally:
+            self.starting = None
 
     async def _run(self, before: str, command: str, operation: str, reached: str) -> str:
         await self.read_orders()
@@ -276,8 +309,8 @@ class Tree:
         if state not in RUNNING:
             return await self._controller("Stop") or await self._until(lambda: self.state == STOPPED, STOPPED)
         await self.read_orders()
-        if preparing := [o["number"] for o in self.orders if o["state"] == "Scheduled"]:
-            return f"the resources for order {preparing[0]} are being brought up: stop once its units run, or abort"
+        if self.state == STARTING:                    # since the last look
+            return "an order's resources are being brought up: stop once its units run, or abort"
         refused = await self._controller("Complete")
         if not refused and state == HELD:             # the ones on the line finish
             refused = await self._unhold()
@@ -290,6 +323,8 @@ class Tree:
         return refused
 
     async def _reset(self) -> str:
+        if self.starting:
+            return f"order {self.starting['order']} is still being released: it is aborted as soon as the order manager answers"
         refused = await self._until(lambda: not self.why and STATES.get(str(self.health.get("state"))) not in RUNNING, "at rest")
         if not refused:
             refused = await self._settled()

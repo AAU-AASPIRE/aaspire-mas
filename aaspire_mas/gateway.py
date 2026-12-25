@@ -81,14 +81,14 @@ import logging
 import sys
 import time
 
-from .behaviour_tree import ABORTED, EXECUTE, HELD, IDLE, RESETTING, STOPPED, STOPPING, Tree
+from .behaviour_tree import ABORTED, EXECUTE, HELD, IDLE, RESETTING, STARTING, STOPPED, STOPPING, Tree
 from .governance import PAUSE, QUARANTINE, RESUME, order
 from .protocols.modules import ABORT, PRODUCTION, RECOVER, SET_MODE, STOP_MODULE, UNIT_MODES
 from .protocols.stock import REFILL, SET_STOCK
 
 log = logging.getLogger("aaspire_mas")
 
-STATES = (IDLE, EXECUTE, HELD, STOPPING, STOPPED, ABORTED, RESETTING)
+STATES = (IDLE, STARTING, EXECUTE, HELD, STOPPING, STOPPED, ABORTED, RESETTING)
 COMMANDS = {  # command: (the states it is taken in, the state it leads to)
     "start": ({IDLE}, EXECUTE),
     "hold": ({EXECUTE}, HELD),
