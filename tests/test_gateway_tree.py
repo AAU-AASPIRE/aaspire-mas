@@ -23,6 +23,7 @@ class Line:
         self.machines = {"FillingModule": "Execute", "LoadingModule": "Idle", "PlanarTable": "Aborted"}
         self.dead: set[int] = set()
         self.deaf = False                                     # it does not call off what it plans
+        self.old = False                                      # a bt-controller without /units
         self.planning = 0.0                                   # how long the order manager plans before it releases
 
     def tree(self) -> Tree:
@@ -39,7 +40,7 @@ class Line:
         if method == "POST":                                  # what reached them
             self.asked.append(path)
         if path.startswith("bt/"):
-            return self.controller(path.removeprefix("bt/"))
+            return self.controller(path.removeprefix("bt/"), body)
         if path.endswith("/release") and self.planning:
             await asyncio.sleep(self.planning)
         if path.startswith("orders/"):
@@ -53,10 +54,14 @@ class Line:
             return 200, {"value": "opc.tcp://host.docker.internal:4840"}
         return 404, {}
 
-    def controller(self, path):
+    def controller(self, path, body=None):
         if path == "health":
             return 200, {"state": self.state, "batch": dict(self.batch)}
+        if path == "units":
+            return (404, "") if self.old else (200, {"state": self.state, "units": [{"ordinal": 1, "open": []}]})
         operation = path.removeprefix("operations/")
+        if operation == "Confirm":
+            return (200, {"release": "follows"}) if body == {"Call": "urn:uuid:c"} else (404, {"error": f"no call {body['Call']} is in question"})
         if operation == "Complete":
             if not self.complete:
                 return 404, ""
@@ -256,6 +261,43 @@ def test_a_controller_that_does_not_answer_is_said_and_takes_no_command():
     line = Line("EXECUTE")
     line.gone = 1000
     with_gateway(line, gone)
+
+
+def test_where_the_units_are_is_bt_controllers_answer_or_why_there_is_none():
+    async def units(gateway, _):
+        import aiohttp
+        runner = await gateway.serve(0, "127.0.0.1")
+        try:
+            url = f"http://127.0.0.1:{runner.addresses[0][1]}/line/units"
+            async with aiohttp.ClientSession() as session:
+                async def get():
+                    async with session.get(url) as answer:
+                        return answer.status, await answer.json()
+                assert await get() == (200, {"state": "EXECUTE", "units": [{"ordinal": 1, "open": []}]})
+                line.old = True
+                status, found = await get()
+                assert status == 503 and "older than the gateway" in found["error"]
+                line.gone = 1
+                status, found = await get()
+                assert status == 503 and "does not answer" in found["error"]
+                gateway.orchestrator = "mas"
+                status, found = await get()
+                assert status == 409 and "not in charge" in found["error"]
+        finally:
+            await runner.cleanup()
+    line = Line("EXECUTE")
+    with_gateway(line, units)
+
+
+def test_a_person_confirms_a_call_without_an_answer_and_the_gateway_keeps_who_and_why():
+    async def confirm(gateway, _):
+        taken = await gateway.confirm("urn:uuid:c", "test", "the module stands still")
+        assert taken["accepted"] and taken["release"] == "follows" and gateway.view()["last"][-1]["why"] == "the module stands still"
+        assert "no call" in (await gateway.confirm("urn:uuid:d", "test", "why"))["refused"]
+        assert "why" in (await gateway.confirm("urn:uuid:c", "test", ""))["refused"]
+        gateway.orchestrator = "mas"
+        assert "not in charge" in (await gateway.confirm("urn:uuid:c", "test", "why"))["refused"]
+    with_gateway(Line("EXECUTE"), confirm)
 
 
 def test_the_machines_are_the_state_stores_and_one_that_is_gone_is_not_available():

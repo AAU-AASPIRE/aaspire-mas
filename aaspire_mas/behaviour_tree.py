@@ -204,6 +204,26 @@ class Tree:
         self._endpoints[iri] = (time.monotonic(), found)
         return found
 
+    async def units(self) -> tuple[int, dict]:
+        """Where each unit is and what it waits for, as bt-controller tells it (its ``GET /units``); why not, where it does not."""
+        try:
+            status, found = await self._ask("GET", f"{self.controller}/units")
+        except NoAnswer as e:
+            return 503, {"error": str(e)}
+        if status == 404:
+            return 503, {"error": "this bt-controller has no /units: it is older than the gateway"}
+        return (200, found) if status == 200 and isinstance(found, dict) else (503, {"error": f"bt-controller answers {status}"})
+
+    async def confirm(self, call: str) -> tuple[str, str]:
+        """A person has looked at the resource of a call without an answer: why that was refused ("" where it was taken), and what
+        becomes of the unit's release."""
+        try:
+            status, answer = await self._ask("POST", f"{self.controller}/operations/Confirm", {"Call": call})
+        except NoAnswer as e:
+            return str(e), ""
+        said = answer if isinstance(answer, dict) else {}
+        return ("", str(said.get("release", ""))) if status == 200 else (str(said.get("error") or f"bt-controller answers {status}"), "")
+
     def view(self) -> dict:
         """What the gateway's view has under the tree besides the line's own."""
         batch = self.health.get("batch") or {}
