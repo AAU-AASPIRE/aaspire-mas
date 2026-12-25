@@ -117,6 +117,29 @@ def test_a_join_is_read_from_the_process_aas():
     assert joins["Unloading"] == ALL and joins["Loading"] == "Any"
 
 
+def test_the_agents_do_not_overlap_two_processes_an_edge_lets_overlap():
+    """The way to a station may start before the claim of it has ended and ends no earlier (plan D82): the agents take the
+    claim first, as without the Relations, and an EndToEnd edge alone does not decide that its second runs."""
+    environment = json.loads(json.dumps(PROCESS))
+    structures = next(s for s in environment["submodels"] if s["idShort"] == "ProcessStructures")
+    precedes = next(e for e in structures["submodelElements"][0]["value"] if e["idShort"] == "Precedes")
+    plain = next(e for e in precedes["value"] if e["modelType"] == "RelationshipElement")
+    precedes["value"].remove(plain)
+    for relation in ("StartToStart", "EndToEnd"):
+        precedes["value"].append({**plain, "idShort": f"{plain['idShort']}_{relation}",
+                                  "modelType": "AnnotatedRelationshipElement",
+                                  "annotations": [{"modelType": "Property", "idShort": "Relation",
+                                                   "valueType": "xs:string", "value": relation}]})
+    edges = read(environment, VIAL).edges
+    assert sorted(e.relation for e in edges if e.relation) == ["EndToEnd", "StartToStart"]
+
+    processes = {n: Process(n, LAB + c) for n, c in [("Check", "Inspection"), ("Claim", "Occupying"), ("Way", "Unloading")]}
+    walk = GraphWalk(ProcessGraph("Way", processes, [
+        Edge("Check", "Claim", outcome=LAB + "Passed"), Edge("Claim", "Way", relation="EndToEnd"), Edge("Check", "Way")]))
+    walk.complete("Check", {"InspectionResult": "Failed"})
+    assert walk.state["Claim"] == SKIPPED and [p.id for p in walk.ready()] == ["Way"]
+
+
 @pytest.mark.parametrize("change, said", [
     (lambda s: s.update(idShort="ProcessStructure"), "planned anew"),
     (lambda s: s["submodelElements"].append({**s["submodelElements"][0], "idShort": "Other"}), "holds 2 structures"),

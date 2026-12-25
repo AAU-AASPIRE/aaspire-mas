@@ -22,7 +22,8 @@ by its guard); a process is reached when all its incoming edges are decided, and
 (``Join`` Any, the rule where none is stated) or, where its ``Join`` is All, every one is, else it is skipped and its
 outgoing edges are false. An Outcome guard is true when the first process reported that outcome among its
 results (by its IRI or its name); a Condition the agents cannot evaluate yet, so it is false (never a guess that
-lets a unit on).
+lets a unit on). An edge with a Relation (plan D82) lets its two processes overlap: the agents do not overlap them, the
+second waits for the first's end; an EndToEnd one says nothing of whether the second runs.
 
 The reader is the agents' own (a reader per consumer, as the execution-model work decided); it reads the AAS's
 JSON as a server holds it.
@@ -41,6 +42,7 @@ BEFORE = "ProcessStructure"             # the one graph as a submodel, before D7
 PROCESS_ASSET_TYPE = "https://smartproductionlab.aau.dk/Process"
 HANDLING = ("Occupying", "Releasing", "Transporting", "MoveToPosition", "Receiving")
 ALL, ANY = "All", "Any"
+END_TO_END = "EndToEnd"                 # an edge that orders the ends of its processes, not whether the second runs
 REJECTING, UNLOADING = ("Rejecting", "Scrap"), "Unloading"     # the unit's ends (plan D57), by capability
 WAITING, SUCCEEDED, FAILED, SKIPPED = "waiting", "succeeded", "failed", "skipped"
 
@@ -70,6 +72,7 @@ class Edge:
     second: str
     outcome: str = ""                      # an Outcome guard: the outcome's IRI
     condition: str = ""                    # a Condition guard: the name of one of the Guards
+    relation: str = ""                     # StartToStart or EndToEnd: the ends it orders; none: end to start
 
 
 @dataclass
@@ -149,7 +152,8 @@ def read(process: dict, product: dict | None = None) -> ProcessGraph | None:
             raise ValueError(f"{relation['idShort']}: joins {first} and {second}, not both processes of the graph")
         notes = {a["idShort"]: a for a in relation.get("annotations") or []}
         edges.append(Edge(first, second, _last(notes.get("Outcome")) if "Outcome" in notes else "",
-                          _last(notes.get("Condition")) if "Condition" in notes else ""))
+                          _last(notes.get("Condition")) if "Condition" in notes else "",
+                          str(notes["Relation"].get("value") or "") if "Relation" in notes else ""))
     name = (process.get("assetAdministrationShells") or [{}])[0].get("idShort", "")
     graph = ProcessGraph(name, processes, edges, roles)
     _acyclic(graph)
@@ -309,7 +313,9 @@ class GraphWalk:
             return True
         if any(i not in self.decided for i in incoming):
             return None
-        values = [self.decided[i] for i in incoming]
+        values = [self.decided[i] for i in incoming if self.graph.edges[i].relation != END_TO_END]
+        if not values:
+            return True
         return all(values) if self.graph.processes[process].join == ALL else any(values)
 
     def _settle(self) -> None:
