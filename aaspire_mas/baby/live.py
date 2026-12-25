@@ -192,7 +192,7 @@ class Live:
             raise ValueError(f"{order['id']} is unplugged already")
         if (step := self.under_way.get(name)) is not None:
             now = clock.now()
-            self.stage.cut.append({"at": name, "unit": step["unit"], "t0": step["start"], "t1": now})
+            self.stage.cut.append({"at": name, "unit": step["unit"], "t0": step["start"], "t1": now, "to": step["end"]})
             self.cutting.add(name)
             step["task"].cancel()
         if not any(a["at"] == name and a["t1"] is None for a in self.stage.away):

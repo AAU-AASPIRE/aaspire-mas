@@ -445,7 +445,7 @@ class Told:
              if r.outcome == "done"]
             + [{"unit": n_of.get(f["unit"], 0), "t0": at(f["t0"]), "t1": at(f["t1"]), "fault": True}
                for f in run.faults if f["at"] == agent]
-            + [{"unit": n_of.get(c["unit"], 0), "t0": at(c["t0"]), "t1": at(c["t1"]), "cut": True}
+            + [{"unit": n_of.get(c["unit"], 0), "t0": at(c["t0"]), "t1": at(c["t1"]), "to": at(c["to"]), "cut": True}
                for c in run.cut if c["at"] == agent],
             key=lambda s: s["t0"])
 
