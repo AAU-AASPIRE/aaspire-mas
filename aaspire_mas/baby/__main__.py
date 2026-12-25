@@ -65,7 +65,7 @@ async def main_async(args) -> int:
     async with Runtime(transport(args), tracer=tracer) as runtime:
         clock = runtime.clock
         t0 = clock.now()
-        settings = Settings(renew_seconds=5.0 * args.scale, answer_seconds=max(0.2, args.scale),
+        settings = Settings(held_seconds=5.0 * args.scale, answer_seconds=max(0.2, args.scale),
                             again_seconds=args.scale, late_seconds=2.0 * args.scale, priority_rule=args.priority)
         if args.table == "lab":
             skills, poses, steps, settings = lab(args.layout, args.scale, policy=args.policy, settings=settings)

@@ -1,29 +1,23 @@
 """Bookings (mas-framework.md, 5.4): each resource's list of who will use it when.
 
-A booking is a unit's claim on a resource for a window: ``tentative`` (expires unless renewed, so a
-product agent that changes its plan or dies frees its slots by doing nothing) → ``firm`` (the
-step is next: the binding call for proposals follows) → ``started`` → ``done`` | ``failed``; or
-``expired`` | ``cancelled``. The answer to a booking names the bookings that overlap it: the unit's
-**conflict set**, the only products it negotiates with (5.6). A booking is a plan; the station's
-process queue is the truth on the floor (D35, D37): Occupy is called only when the booking is due.
+A booking is a unit's claim on a resource for a window: ``firm`` (the unit's next step) → ``started`` → ``done`` |
+``failed``; or ``expired`` | ``cancelled``. The answer to a booking names the bookings that overlap it: the unit's
+**conflict set**, the only products it negotiates with (5.6). A booking is a plan; the station's process queue is the
+truth on the floor (D35, D37): the binding call for proposals follows when the unit is there.
 
-Messages (protocol ``BOOKING``), to the resource agent's inbox: ``book`` (Unit, Step, Start, Duration,
-Tentative, Priority, Renew), ``renew``, ``makeFirm``, ``cancel`` (BookingId); answered by ``agree`` (the
-booking, the bookings it overlaps now) or ``refuse`` (why). ``agree``, ``refuse`` and ``cancel`` are VDI/VDE
-2193-1's (Table 2), meant as it means them; ``book``, ``renew`` and ``makeFirm`` are this protocol's own.
-``makeFirm`` is not Table 2's *confirm* (which tells that a statement is true), hence a name of its own. The list is served under
-``resource/<name>/bookings``. ``Renew``: how often the unit renews its tentative bookings (seconds, on its
-clock): such a booking lives ``RENEWALS`` times that without a renewal (the list's ``ttl`` if it does not
-say), so a line run at another time scale keeps its bookings. A resource agent adds the ``Bookings`` behaviour and has ``bookings``
-(a ``BookingList``) and ``publish_state``; a product agent books with ``request``.
+Messages (protocol ``BOOKING``), to the resource agent's inbox: ``book`` (Unit, Step, Start, Duration, Priority: in
+place of the unit's earlier booking of that step there) and ``cancel`` (BookingId); answered by ``agree`` (the booking,
+the bookings it overlaps now) or ``refuse`` (why). ``agree``, ``refuse`` and ``cancel`` are VDI/VDE 2193-1's (Table 2),
+meant as it means them; ``book`` is this protocol's own. The list is served under ``resource/<name>/bookings``. A
+resource agent adds the ``Bookings`` behaviour and has ``bookings`` (a ``BookingList``) and ``publish_state``; a
+product agent books with ``request``. (Tentative bookings of the steps after the next, their renewals and a message
+to make them firm were here until 25 Dec 2026: measured, they won no time.)
 
 **Priority** (5.5, 5.6): a booking carries its unit's priority key (``Priority``: a JSON list, the
 smaller first), computed by every agent the same way from the same data, so no stalemate can arise.
 A unit plans around the bookings of the units above it (prioritized planning): the earliest start a
-resource quotes it leaves out the bookings of units below it that are not due yet, which give way
-when they find the overlap: a tentative one when it is next renewed, a firm one (that unit's next
-step) when it is made firm again just before its call for proposals (the answers to ``renew`` and
-``makeFirm`` name the overlaps too). A booking that is due or started is never taken over.
+resource quotes it leaves out the bookings of units below it that are not due yet; the unit below finds the overlap when
+it books again, and gives way. A booking that is due or started is never taken over.
 """
 from __future__ import annotations
 
@@ -35,15 +29,11 @@ from ..message import I40Message, new_id
 
 BOOKING = "https://smartproductionlab.aau.dk/agents/booking/1/0"     # VDI/VDE 2193-1 Annex A: .../version/revision
 REQUESTER, PROVIDER = "bookingRequester", "bookingProvider"       # the roles
-BOOK, RENEW, MAKE_FIRM, CANCEL = "book", "renew", "makeFirm", "cancel"
+BOOK, CANCEL = "book", "cancel"
 BOOKED, REFUSE, NOT_UNDERSTOOD = "agree", "refuse", "notUnderstood"     # the answers (Table 2)
-TENTATIVE, FIRM, STARTED, DONE, FAILED, EXPIRED, CANCELLED = (
-    "tentative", "firm", "started", "done", "failed", "expired", "cancelled")
-LIVE = (TENTATIVE, FIRM, STARTED)
-OLD_STATES = {"confirmed": FIRM}           # as records before 9 Dec 2026 have them
-TTL = 10.0                       # seconds a tentative booking lives without a renewal (12.5: 5 s renewals)
-RENEWALS = 2.0                   # a booking whose unit says how often it renews lives this many periods
-OVERDUE = 600.0                  # a firm booking not started this long after its end has expired
+FIRM, STARTED, DONE, FAILED, EXPIRED, CANCELLED = "firm", "started", "done", "failed", "expired", "cancelled"
+LIVE = (FIRM, STARTED)
+OVERDUE = 600.0                  # a booking not started this long after its end has expired
 KEPT = 3600.0                    # how long an ended booking stays listed
 
 
@@ -55,10 +45,8 @@ class Booking:
     step: str
     start: float
     end: float
-    state: str = TENTATIVE
-    expires: float = 0.0         # a tentative booking's
+    state: str = FIRM
     priority: str = ""           # its unit's priority key (JSON), "" for none (below every key)
-    ttl: float = 0.0             # how long it lives without a renewal (0: as long as its list says)
 
     def overlaps(self, start: float, end: float) -> bool:
         return self.start < end and start < self.end
@@ -83,8 +71,7 @@ class Booking:
     def from_element(cls, element: dict) -> "Booking":
         v = {e["idShort"]: e.get("value") for e in element.get("value") or []}
         return cls(v["id"], v["unit"], v["agent"], v["step"], float(v["start"]), float(v["end"]),
-                   OLD_STATES.get(v["state"], v["state"]),
-                   float(v.get("expires") or 0.0), str(v.get("priority") or ""), float(v.get("ttl") or 0.0))
+                   v["state"], str(v.get("priority") or ""))
 
 
 def fit(windows, duration: float, after: float) -> float:
@@ -109,18 +96,16 @@ class BookingList:
     between two units (on the table: one shuttle off its dock, the next on it): two bookings closer than that
     overlap, and each booking blocks that long before and after it."""
 
-    def __init__(self, ttl: float = TTL, changeover: float = 0.0):
-        self.ttl, self.bookings, self.changeover = ttl, {}, changeover
+    def __init__(self, changeover: float = 0.0):
+        self.bookings, self.changeover = {}, changeover
 
     def window(self, booking: Booking) -> tuple[float, float]:
         """What a booking blocks for the others: its own window and the changeover on either side."""
         return booking.start - self.changeover, booking.end + self.changeover
 
     def expire(self, now: float) -> list[Booking]:
-        """Tentative bookings not renewed, and firm ones never started, expire; ended ones are
-        forgotten after ``KEPT`` seconds."""
-        gone = [b for b in self.bookings.values()
-                if (b.state == TENTATIVE and b.expires < now) or (b.state == FIRM and b.end + OVERDUE < now)]
+        """Bookings never started expire; ended ones are forgotten after ``KEPT`` seconds."""
+        gone = [b for b in self.bookings.values() if b.state == FIRM and b.end + OVERDUE < now]
         for booking in gone:
             booking.state = EXPIRED
         for old in [k for k, b in self.bookings.items() if b.state not in LIVE and b.end + KEPT < now]:
@@ -153,37 +138,13 @@ class BookingList:
         return fit([self.window(b) for b in self.blocking(now, unit, priority)], duration, max(after, now))
 
     def book(self, unit: str, agent: str, step: str, start: float, duration: float, now: float,
-             tentative: bool = True, priority: str = "", ttl: float = 0.0) -> tuple[Booking, list[Booking]]:
-        """A booking (a unit's earlier one for the same step replaced) and the bookings it overlaps.
-        ``ttl``: how long it lives without a renewal (0: the list's)."""
-        for old in [b for b in self.bookings.values() if b.unit == unit and b.step == step and b.state in (TENTATIVE, FIRM)]:
+             priority: str = "") -> tuple[Booking, list[Booking]]:
+        """A booking (a unit's earlier one for the same step replaced) and the bookings it overlaps."""
+        for old in [b for b in self.bookings.values() if b.unit == unit and b.step == step and b.state == FIRM]:
             old.state = CANCELLED
-        booking = Booking(new_id(), unit, agent, step, start, start + duration, TENTATIVE if tentative else FIRM,
-                          now + (ttl or self.ttl) if tentative else 0.0, priority, ttl)
+        booking = Booking(new_id(), unit, agent, step, start, start + duration, FIRM, priority)
         self.bookings[booking.id] = booking
         return booking, self.conflicts(booking.start, booking.end, now, unit)
-
-    def _get(self, booking_id: str) -> Booking:
-        if booking_id not in self.bookings:
-            raise KeyError(f"no booking {booking_id}")
-        return self.bookings[booking_id]
-
-    def renew(self, booking_id: str, now: float) -> Booking:
-        self.expire(now)
-        booking = self._get(booking_id)
-        if booking.state != TENTATIVE:
-            raise ValueError(f"booking {booking_id} is {booking.state}, not tentative")
-        booking.expires = now + (booking.ttl or self.ttl)
-        return booking
-
-    def make_firm(self, booking_id: str, now: float | None = None) -> Booking:
-        if now is not None:
-            self.expire(now)
-        booking = self._get(booking_id)
-        if booking.state not in (TENTATIVE, FIRM):
-            raise ValueError(f"booking {booking_id} is {booking.state}")
-        booking.state = FIRM
-        return booking
 
     def mark(self, unit: str, step: str, state: str) -> None:
         """The unit's live booking for ``step`` started, done or failed (the step's own course)."""
@@ -192,7 +153,9 @@ class BookingList:
                 booking.state = state
 
     def cancel(self, booking_id: str) -> Booking:
-        booking = self._get(booking_id)
+        if booking_id not in self.bookings:
+            raise KeyError(f"no booking {booking_id}")
+        booking = self.bookings[booking_id]
         if booking.state in LIVE:
             booking.state = CANCELLED
         return booking
@@ -222,19 +185,11 @@ def answer(bookings: BookingList, message: I40Message, now: float) -> I40Message
         if message.type == BOOK:
             booked, conflicts = bookings.book(str(values.get("Unit") or message.context.get("unit") or message.sender),
                                               message.sender, str(values.get("Step") or ""), float(values["Start"]),
-                                              float(values["Duration"]), now,
-                                              str(values.get("Tentative", "true")).lower() == "true",
-                                              str(values.get("Priority") or ""), RENEWALS * float(values.get("Renew") or 0.0))
+                                              float(values["Duration"]), now, str(values.get("Priority") or ""))
+        elif message.type == CANCEL:
+            booked, conflicts = bookings.cancel(str(values["BookingId"])), []
         else:
-            if message.type == RENEW:
-                booked = bookings.renew(str(values["BookingId"]), now)
-            elif message.type == MAKE_FIRM:
-                booked = bookings.make_firm(str(values["BookingId"]), now)
-            elif message.type == CANCEL:
-                booked = bookings.cancel(str(values["BookingId"]))
-            else:
-                return message.answer(NOT_UNDERSTOOD, [], PROVIDER)
-            conflicts = bookings.conflicts(booked.start, booked.end, now, booked.unit) if booked.state in LIVE else []
+            return message.answer(NOT_UNDERSTOOD, [], PROVIDER)
     except (KeyError, ValueError, TypeError) as e:
         return message.answer(REFUSE, refusal(f"{type(e).__name__}: {e}"), PROVIDER)
     return message.answer(BOOKED, [booked.element(), {"modelType": "SubmodelElementCollection", "idShort": "Conflicts",
@@ -259,8 +214,8 @@ def _prop(name: str, value) -> dict:
 
 
 async def request(agent, resource: str, type_: str, seconds: float = 3.0, **values) -> I40Message | None:
-    """A booking message to ``resource`` (Unit, Step, Start, Duration, Tentative, Priority, Renew for ``book``;
-    BookingId for the others) and its answer, None if none came in ``seconds``."""
+    """A booking message to ``resource`` (Unit, Step, Start, Duration, Priority for ``book``;
+    BookingId for ``cancel``) and its answer, None if none came in ``seconds``."""
     message = I40Message(type_, agent.address, resource, new_id(), [_prop(k, v) for k, v in values.items()],
                          REQUESTER, PROVIDER, protocol=BOOKING)
     with agent.conversation(message.conversation, deadline=agent.clock.deadline(seconds), expect=[resource]) as talk:
@@ -272,7 +227,7 @@ async def request(agent, resource: str, type_: str, seconds: float = 3.0, **valu
 class Bookings(OnMessage):
     """A resource agent's booking desk: each booking message answered by ``agent.booking(message)``
     (by default from ``agent.bookings``, its state published after)."""
-    matches = Match(protocol=BOOKING, type=(BOOK, RENEW, MAKE_FIRM, CANCEL))
+    matches = Match(protocol=BOOKING, type=(BOOK, CANCEL))
 
     async def handle(self, message: I40Message) -> None:
         agent = self.agent

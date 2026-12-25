@@ -2,36 +2,30 @@
 
 The unit's steps are a precedence graph (``Graph`` of ``Task``s: a step's id, the keys it is asked
 for under, the request's interaction elements, its expected duration, the steps it comes after). The
-planner (``Planner.make``) plans a rolling horizon: one unit runs its steps one after another, so a
-plan is a sequence.
+planner (``Planner.make``) plans the next step, one at a time (``horizon`` 0, the default since 25 Dec 2026: looking
+three steps ahead cost 60 % more messages and won no time, also where two kinds of station were there twice):
 
-1. **Quotes**: every step within the horizon (the ready ones and the next ``horizon`` layers of the
-   graph) is quoted at once (``queryRef`` to its keys). A quote says where the station is and the
-   windows it plans this unit around (``Busy``), so the start for any arrival is known without asking
-   again.
-2. **The search**: every sequence of the next 1 + ``horizon`` steps the graph allows, with a station for
-   each, is costed: the unit travels from where it is to each station in turn (``TravelModel``; its own
+1. **Quotes**: every step that may come next is quoted at once (``queryRef`` to its keys). A quote says where the
+   station is and the windows it plans this unit around (``Busy``), so the start for any arrival is known without
+   asking again. With a ``horizon``, the steps of the graph's next ``horizon`` layers, too.
+2. **The search**: every step at every station (with a ``horizon``: every sequence of the next 1 + ``horizon`` steps
+   the graph allows) is costed: the unit travels from where it is to each station in turn (``TravelModel``; its own
    shuttle, nothing booked), arrives, starts when the station is free for it, finishes after the setup
    and the step. The **policy** chooses the sequence (``POLICIES``, by name): ``earliest-finish`` (the
    default: the horizon's finish, then a built skill before a reconfiguration, then the shorter travel,
    then fewer bookings), ``nearest``, ``fastest``, ``least-loaded``, ``weighted``. The choice is journaled
    with every candidate for the next step (arrival, start, finish, distance) and the policy.
-3. **Bookings**: the next step firmly (``firm``) and the ``book_ahead`` steps after it tentatively,
-   each at its planned start; the steps beyond are looked ahead only, not booked (``book_ahead`` 0 on the
-   planned line, the user, 8 Dec: in simulation the bookings further ahead won no time, and most were
-   given back again). A booking is kept from the last plan when it is the same step at the same resource
-   and start (no churn). A booking that overlaps one of a unit **above** this one (``priority``) gives way: the plan is
-   made again (the stations' quotes now count the booking above), at most ``yields`` times.
-4. **Renewals** (``renew``, every few seconds): the tentative bookings are renewed; a booking that
-   lapsed, or one a unit above now overlaps, says the plan must be made again. **Due** (``due``): before
-   the unit sets off for its next step, that booking is made firm again, with the same check.
+3. **The booking**: the next step's, at its planned start; what was looked at beyond it is not booked. The booking is
+   kept from the last plan when it is the same step at the same resource and start (no churn). One that overlaps a
+   unit's **above** this one (``priority``) gives way: the plan is made again (the stations' quotes now count the
+   booking above), at most ``yields`` times. A unit that waits before it sets off books again just before (``due``),
+   with the same check.
 
-**Carried** (``carrier``: the table's transport agent, a resource like the stations): each step's leg to
-its station is booked there too, beside the step (``leg_of(step)``: from when the unit sets off, for the
-travel), firm for the next and tentative after, renewed, made firm and given back like the steps'.
+**Carried** (``carrier``: the table's transport agent, a resource like the stations), only stations the table reaches
+count; the leg there is called for when the unit goes, not booked: each unit has its shuttle, so legs do not conflict.
 
 The binding call for proposals (VDI/VDE 2193-2) is the product agent's, for the next step only, when
-it is due; a booking is a plan, the station is the truth on the floor (D35, D37).
+it is there; a booking is a plan, the station is the truth on the floor (D35, D37).
 
 **Priority** (5.5): computed, not negotiated: ``priority`` gives the key every agent computes the same
 way. Under the ``state`` rule (the default; the user, 1 Dec): by the unit's product state first, a filled
@@ -49,7 +43,7 @@ import json
 from typing import Awaitable, Callable, Iterable
 
 from ..message import I40Message, new_id
-from .bookings import BOOK, CANCEL, MAKE_FIRM, RENEW, TENTATIVE, Booking, booked_of, request as booking_request
+from .bookings import BOOK, CANCEL, Booking, booked_of, request as booking_request
 from .quotes import BUSY, PROVIDER as QUOTE_PROVIDER, QUOTING, REQUEST, REQUESTER as QUOTE_REQUESTER, UNAVAILABLE, Quote, quotes_of
 from .travel import Pose, TravelModel
 
@@ -146,11 +140,6 @@ def priority(now: float, remaining: float, released: float, unit: str, due: floa
 Priorities = "str | Callable[[str], str]"      # a unit's key, or its key for a step (the state it will be in then)
 
 
-def leg_of(step: str) -> str:
-    """The booking name of the leg that carries a unit to ``step``'s station (at the carrier)."""
-    return f"to:{step}"
-
-
 def key_for(priority_key, step: str) -> str:
     """The priority a booking of ``step`` carries: the unit's key, or the key it gives for that step."""
     return priority_key(step) if callable(priority_key) else priority_key
@@ -229,11 +218,11 @@ POLICIES: dict[str, Callable[[list[Option]], tuple]] = {
 
 @dataclass
 class Slot:
-    """A step in the plan: its quote, its booking, when the unit gets there."""
+    """The next step as it is booked: its quote, how it was costed, its booking."""
     task: Task
     quote: Quote
-    booking: Booking | None = None
-    planned: Option | None = None
+    planned: Option
+    booking: Booking
 
     @property
     def agent(self) -> str:
@@ -241,20 +230,16 @@ class Slot:
 
     @property
     def start(self) -> float:
-        if self.booking:
-            return self.booking.start
-        return self.planned.start if self.planned else self.quote.earliest
+        return self.booking.start
 
     @property
     def end(self) -> float:
-        if self.booking:
-            return self.booking.end
-        return self.planned.finish if self.planned else self.quote.finish
+        return self.booking.end
 
     @property
     def travel(self) -> float:
         """Seconds the unit travels to get there (it sets off that long before the start)."""
-        return self.planned.travel if self.planned else 0.0
+        return self.planned.travel
 
     @property
     def station(self) -> Pose | None:
@@ -263,16 +248,14 @@ class Slot:
 
 @dataclass
 class Plan:
-    slots: list[Slot] = field(default_factory=list)
+    head: Slot | None = None                # the next step, booked
+    steps: int = 0                          # how many the plan looked at, and when the last of them ends
+    finish: float = 0.0
     waiting: bool = False                   # nothing doable now, but a resource is busy, unavailable or has not answered
     why: str = ""                           # when there is no next step
 
-    @property
-    def head(self) -> Slot | None:
-        return self.slots[0] if self.slots else None
-
     def signature(self) -> tuple:
-        return tuple((s.task.id, s.agent, round(s.start, 3)) for s in self.slots)
+        return (self.head.task.id, self.head.agent, round(self.head.start, 3)) if self.head else ()
 
 
 class Planner:
@@ -280,22 +263,18 @@ class Planner:
     (a pose, None if not known: no travel counted to the first station); ``travel``: how long it takes
     to get from one station to the next (None: no travel)."""
 
-    def __init__(self, agent, horizon: int = 3, quote_seconds: float = 1.0, book_seconds: float = 2.0,
+    def __init__(self, agent, horizon: int = 0, quote_seconds: float = 1.0, book_seconds: float = 2.0,
                  policy: str | Callable[[list[Option]], tuple] = "earliest-finish", yields: int = 3,
                  travel: TravelModel | None = None, position: Callable[[], Pose | None] | None = None,
-                 search_limit: int = 20_000, carrier: str | None = None, book_ahead: int | None = None,
-                 renew_seconds: float = 0.0):
-        """``renew_seconds``: how often its tentative bookings are renewed, said when booking (their lifetime)."""
+                 search_limit: int = 20_000, carrier: str | None = None):
         self.agent, self.horizon, self.quote_seconds, self.book_seconds = agent, horizon, quote_seconds, book_seconds
-        self.renew_seconds = renew_seconds
-        self.book_ahead = horizon if book_ahead is None else min(book_ahead, horizon)   # booked beyond the next
         self.pickup: Callable[[], Awaitable[float]] | None = None   # seconds before the unit can set off at all
         self.policy_name = policy if isinstance(policy, str) else getattr(policy, "__name__", "custom")
         self.policy = POLICIES[policy] if isinstance(policy, str) else policy
         self.yields, self.travel, self.position, self.search_limit = yields, travel, position, search_limit
-        self.carrier = carrier                                   # the transport agent the legs are booked at
+        self.carrier = carrier                                   # the transport agent that carries the unit
         self.plan = Plan()
-        self.booked: dict[str, tuple[str, Booking]] = {}        # by step: (resource agent, its booking)
+        self.booked: tuple[str, str, Booking] | None = None      # the next step's booking: (step, resource agent, booking)
         self.left_out: dict[str, set[str]] = {}                  # by step: resources that failed it
         self.silent: set[str] = set()                            # the steps not every resource there has answered for
         self._lock = asyncio.Lock()
@@ -369,15 +348,14 @@ class Planner:
     # The plan -----------------------------------------------------------------------------------------
 
     async def make(self, graph: Graph, priority_key: Priorities) -> Plan:
-        """The plan from now: the next step and the frontier, quoted, chosen, booked. ``priority_key``:
+        """The plan from now: the next step quoted, chosen, booked. ``priority_key``:
         the unit's key, or a function giving its key for a step (each booking ranked by the unit's product
         state at that step)."""
         async with self._lock:
             return await self._make(graph, priority_key)
 
     async def _make(self, graph: Graph, priority_key: Priorities) -> Plan:
-        agent = self.agent
-        plan = Plan()
+        agent, plan = self.agent, Plan()
         for attempt in range(1 + self.yields):
             now = agent.clock.now()
             at = self.position() if self.position else None
@@ -404,137 +382,77 @@ class Planner:
                          criteria=f"policy {self.policy_name} over the next {len(sequence)} steps", step=head.task.id,
                          plan=[o.summary(now) for o in sequence], priority=key_for(priority_key, head.task.id),
                          attempt=attempt)
-            gave_way = False
-            for position, option in enumerate(sequence[:1 + self.book_ahead]):   # (the rest looked ahead only)
-                slot, above = await self._book(Slot(option.task, option.quote, planned=option), position == 0, priority_key)
-                if slot is None:
-                    break                                # the resource took no booking: plan up to here
-                if self.carrier and not await self._book_leg(option, position == 0, priority_key):
-                    break                                # the carrier took no booking: plan up to here
-                plan.slots.append(slot)
-                if above and attempt < self.yields:
-                    agent.decide(f"give way at {slot.agent}", "give way", alternatives=["keep", "give way"],
-                                 criteria="a unit above this one has an overlapping booking", step=slot.task.id,
-                                 to=sorted({c.agent for c in above}), until=max(c.end for c in above))
-                    gave_way = True
-                    break
-            if not gave_way:
+            booked = await self._book(head, priority_key)
+            if booked is None:                               # the resource took no booking
+                plan.waiting, plan.why = True, f"{head.quote.agent} took no booking"
                 break
-        await self._cancel_except({s.task.id for s in plan.slots} | {leg_of(s.task.id) for s in plan.slots})
+            booking, above = booked
+            plan = Plan(Slot(head.task, head.quote, head, booking), len(sequence), sequence[-1].finish)
+            if not above or attempt == self.yields:
+                break
+            agent.decide(f"give way at {head.quote.agent}", "give way", alternatives=["keep", "give way"],
+                         criteria="a unit above this one has an overlapping booking", step=head.task.id,
+                         to=sorted({c.agent for c in above}), until=max(c.end for c in above))
+        if plan.head is None:
+            await self._cancel()
         self.plan = plan
         return plan
 
-    async def _book(self, slot: Slot, firm: bool, priority_key: Priorities) -> tuple[Slot | None, list[Booking]]:
-        """Book ``slot`` at its planned start (keeping the same booking from the last plan); the bookings of
-        units above that it overlaps."""
-        priority_key = key_for(priority_key, slot.task.id)
-        start, length = slot.planned.start, slot.quote.setup + slot.quote.duration
-        found = await self._reserve(slot.task.id, slot.agent, start, length, firm, priority_key)
+    async def _book(self, option: Option, priority_key: Priorities, again: bool = False) -> tuple[Booking, list[Booking]] | None:
+        """The step booked at its planned start (the same booking from the last plan kept, unless ``again``): the
+        booking and those of units above that it overlaps; None if the resource took none."""
+        step, resource = option.task.id, option.quote.agent
+        start, length, key = option.start, option.quote.setup + option.quote.duration, key_for(priority_key, step)
+        if self.booked:
+            was, at, booking = self.booked
+            if (was, at) != (step, resource):
+                await self._cancel()                          # (the same step booked there again replaces it)
+            elif not again and abs(booking.start - start) < 1e-6 and booking.end >= start + length - 1e-6:
+                return booking, []
+        found = booked_of(await booking_request(
+            self.agent, resource, BOOK, self.book_seconds, Unit=self.agent.context.get("unit", self.agent.address),
+            Step=step, Start=float(start), Duration=float(length), Priority=key))
         if found is None:
-            return None, []
+            await self._cancel()
+            return None
         booking, conflicts = found
-        slot.booking = booking
-        return slot, [c for c in conflicts if c.above(priority_key)]
+        self.booked = (step, resource, booking)
+        return booking, [c for c in conflicts if c.above(key)]
 
-    async def _book_leg(self, option: Option, firm: bool, priority_key: Priorities) -> bool:
-        """The leg to ``option``'s station booked at the carrier: from when the unit sets off, for the travel."""
-        found = await self._reserve(leg_of(option.task.id), self.carrier, option.arrival - option.travel,
-                                    max(option.travel, 0.1), firm, key_for(priority_key, option.task.id))
-        return found is not None
-
-    async def _reserve(self, name: str, resource: str, start: float, length: float, firm: bool,
-                       priority_key: str) -> tuple[Booking, list[Booking]] | None:
-        """``name`` booked at ``resource`` from ``start`` for ``length`` (the same booking from the last plan
-        kept, made firm if now firm): the booking and the bookings it overlaps; None if it took none."""
-        kept = self.booked.get(name)
-        if kept and kept[0] == resource and abs(kept[1].start - start) < 1e-6 and kept[1].end >= start + length - 1e-6:
-            booking = kept[1]
-            if firm and booking.state == TENTATIVE:
-                found = booked_of(await booking_request(self.agent, resource, MAKE_FIRM, self.book_seconds, BookingId=booking.id))
-                if found is None:
-                    self.booked.pop(name, None)
-                    return None
-                booking, conflicts = found
-            else:
-                conflicts = []
-        else:
-            if kept:                                      # booked otherwise before: given back
-                await self._cancel(name)
-            found = booked_of(await booking_request(
-                self.agent, resource, BOOK, self.book_seconds, Unit=self.agent.context.get("unit", self.agent.address),
-                Step=name, Start=float(start), Duration=float(length), Tentative=not firm, Priority=priority_key,
-                **({"Renew": float(self.renew_seconds)} if self.renew_seconds else {})))
-            if found is None:
-                return None
-            booking, conflicts = found
-        self.booked[name] = (resource, booking)
-        return booking, conflicts
-
-    # Bookings kept up ---------------------------------------------------------------------------------
-
-    async def renew(self, priority_key: Priorities) -> str | None:
-        """Renew the tentative bookings; why the plan must be made again, or None."""
-        async with self._lock:
-            for step, (resource, booking) in list(self.booked.items()):
-                if booking.state != TENTATIVE:
-                    continue
-                found = booked_of(await booking_request(self.agent, resource, RENEW, self.book_seconds, BookingId=booking.id))
-                if found is None:
-                    self.booked.pop(step, None)
-                    return f"the booking of {step} at {resource} lapsed"
-                renewed, conflicts = found
-                self.booked[step] = (resource, renewed)
-                above = [c for c in conflicts if c.above(key_for(priority_key, step))]
-                if above:
-                    return f"{', '.join(sorted({c.agent for c in above}))} (above) booked {resource} over {step}"
-        return None
+    # The booking kept up --------------------------------------------------------------------------------
 
     async def due(self, step: str, priority_key: Priorities) -> str | None:
-        """Just before the step's call for proposals: its booking made firm again; why the plan must
-        be made again first (a unit above booked over it), or None."""
+        """Just before the unit, having waited, sets off for its next step: booked again as it is; why the plan must be
+        made again first (a unit above booked over it meanwhile), or None."""
         async with self._lock:
-            if step not in self.booked:
+            head = self.plan.head
+            if head is None or not self.booked or self.booked[0] != step:
                 return None
-            resource, booking = self.booked[step]
-            found = booked_of(await booking_request(self.agent, resource, MAKE_FIRM, self.book_seconds, BookingId=booking.id))
+            found = await self._book(head.planned, priority_key, again=True)
             if found is None:
-                self.booked.pop(step, None)
-                return f"the booking of {step} at {resource} lapsed"
-            confirmed, conflicts = found
-            self.booked[step] = (resource, confirmed)
-            above = [c for c in conflicts if c.above(key_for(priority_key, step))]
+                return f"{head.agent} no longer takes the booking of {step}"
+            above = sorted({c.agent for c in found[1]})
             if above:
-                self.agent.decide(f"give way at {resource}", "give way", alternatives=["keep", "give way"],
-                                  criteria="a unit above this one booked over its next step", step=step,
-                                  to=sorted({c.agent for c in above}))
-                return f"{', '.join(sorted({c.agent for c in above}))} (above) booked {resource} over {step}"
+                self.agent.decide(f"give way at {head.agent}", "give way", alternatives=["keep", "give way"],
+                                  criteria="a unit above this one booked over its next step", step=step, to=above)
+                return f"{', '.join(above)} (above) booked {head.agent} over {step}"
         return None
 
-    async def give_back(self, step: str) -> None:
-        """``step``'s booking given back (the unit chooses again)."""
-        async with self._lock:
-            if step in self.booked:
-                await self._cancel(step)
+    def done(self) -> None:
+        """The step was carried out: its booking is the resource's record now."""
+        self.booked = None
 
-    def done(self, step: str) -> None:
-        """The step was carried out: its booking (and its leg's) is the resource's record now."""
-        self.booked.pop(step, None)
-        self.booked.pop(leg_of(step), None)
-
-    async def _cancel(self, step: str) -> None:
-        resource, booking = self.booked.pop(step)
-        await booking_request(self.agent, resource, CANCEL, self.book_seconds, BookingId=booking.id)
-
-    async def _cancel_except(self, keep: set[str]) -> None:
-        for step in [s for s in self.booked if s not in keep]:
-            await self._cancel(step)
+    async def _cancel(self) -> None:
+        if self.booked:
+            (_, resource, booking), self.booked = self.booked, None
+            await booking_request(self.agent, resource, CANCEL, self.book_seconds, BookingId=booking.id)
 
     async def release(self) -> None:
-        """Every booking given back (the unit released, or quarantined)."""
+        """The booking given back (the unit released, or quarantined)."""
         async with self._lock:
-            await self._cancel_except(set())
+            await self._cancel()
 
     @property
-    def bookings(self) -> list[tuple[str, str, Booking]]:
-        return [(step, resource, booking) for step, (resource, booking) in self.booked.items()]
-
+    def booked_at(self) -> str | None:
+        """The resource its next step is booked at."""
+        return self.booked[1] if self.booked else None

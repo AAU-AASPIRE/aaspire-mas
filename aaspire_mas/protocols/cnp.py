@@ -12,11 +12,12 @@ whatever the task, the same messages and the same rules.
    finished, or the deadline has passed. A participant that is not there (its inbox has nobody) is
    not waited for.
 4. It **awards** the round: ``acceptProposal`` to the one it chose (or none), ``rejectProposal`` to the
-   others; and waits for the **result**: ``informConfirm`` or ``failure``. A proposal that comes after
+   others; and waits for the **result**: ``informConfirm`` or ``failure``. While it waits it may ``cancel`` what it
+   accepted (FIPA's cancel): a participant that can still stop ends it with a ``failure``. A proposal that comes after
    its round is over is rejected (``LateProposals``), so it does not hold its participant.
 
 ``Initiator.call`` gives the ``Round``; a participant agent adds ``Calls`` and ``Awards`` (and serves its
-keys with ``serve_calls``) and implements ``propose(call)``, ``perform(accept)`` and ``rejected(message)``.
+keys with ``serve_calls``) and implements ``propose(call)``, ``perform(accept)`` and ``rejected(message)`` (and ``cancelled(message)`` where it can stop).
 """
 from __future__ import annotations
 
@@ -54,6 +55,10 @@ class Round:
     async def accept(self, chosen: I40Message, elements: list[dict] | None = None, role: str = b.REQUESTER) -> None:
         await self.agent.send(chosen.answer(b.ACCEPT, elements if elements is not None else chosen.elements, role))
         self.awarded = chosen
+
+    async def cancel(self, role: str = b.REQUESTER) -> None:
+        """What was accepted is no longer wanted: the result, if it could still be stopped, is a failure."""
+        await self.agent.send(self.awarded.answer(b.CANCEL, [], role))
 
     async def result(self, seconds: float) -> I40Message | None:
         """The awarded participant's ``informConfirm`` or ``failure`` within ``seconds``; a proposal of
@@ -152,13 +157,18 @@ class Calls(OnMessage):
 
 class Awards(OnMessage):
     """A participant's: an acceptance is performed (``agent.perform``, in a task of its own, so the next
-    decision is not kept waiting) and its result or failure sent; a rejection is ``agent.rejected``."""
-    matches = Match(type=(b.ACCEPT, b.REJECT))
+    decision is not kept waiting) and its result or failure sent; a rejection is ``agent.rejected``, a cancellation
+    ``agent.cancelled`` (none: it carries on)."""
+    matches = Match(type=(b.ACCEPT, b.REJECT, b.CANCEL), protocol=b.BIDDING)
 
     async def handle(self, decision: I40Message) -> None:
         agent = self.agent
         if decision.type == b.REJECT:
             await agent.rejected(decision)
+            return
+        if decision.type == b.CANCEL:
+            if hasattr(agent, "cancelled"):
+                await agent.cancelled(decision)
             return
         agent.spawn(self._perform(decision), "perform")
 

@@ -83,7 +83,7 @@ def test_the_unit_moves_station_to_station_and_its_choice_is_journaled_with_ever
     assert unit.history[0].start >= unit.moves[0].end                   # there before it starts
     choice = next(c for c in tracer.where(agent="vial-1", kind="decision", what="next step")
                   if c["chosen"].startswith("stopper"))
-    assert "earliest-finish" in choice["criteria"] and len(choice["plan"]) == 2
+    assert "earliest-finish" in choice["criteria"] and len(choice["plan"]) == 1        # the next step only
     candidates = {c["agent"]: c for c in choice["alternatives"]}
     assert set(candidates) == {"stopper-1", "stopper-2"}
     assert candidates["stopper-2"]["distance"] > candidates["stopper-1"]["distance"]

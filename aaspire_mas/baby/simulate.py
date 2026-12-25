@@ -5,7 +5,7 @@ time. Nothing real moves, and nothing reaches the line's router. ``aaspire_mas.s
     {"modules": [{"id": "Filling", "kind": "filling", "dock": [360, 900, 0], "seconds": 10.8, "spread": 0.6,
                   "faultEvery": 0, "repair": 60}, ...],
      "recipe": ["filling", "stoppering", "capping", "inspection"], "shuttles": 3, "vials": 12, "load": 2, "unload": 2,
-     "reject": 0, "policy": "earliest-finish", "rule": "state", "lookAhead": 3,
+     "reject": 0, "policy": "earliest-finish", "rule": "state", "lookAhead": 0,
      "motion": {"speed": 500, "accel": 2000, "turnSpeed": 3, "turnAccel": 10, "overhead": 0.1},
      "network": {"answers": [0.0135, 0.076], "orders": [0.0004, 0.0013], "think": [0.012, 0.03], "loss": 0}}
 
@@ -87,7 +87,7 @@ def problem(line) -> str:
     if missing := [str(k) for k in recipe if k not in {m["kind"] for m in modules}]:
         return f"no module does {', '.join(missing)}"
     for name, least, most in (("shuttles", 1, 7), ("vials", 1, 200), ("lookAhead", 0, 3)):
-        value = line.get(name, 3 if name == "lookAhead" else None)
+        value = line.get(name, 0 if name == "lookAhead" else None)
         if not isinstance(value, int) or not number(value, least, most):
             return f"{name}: {least} to {most}"
     if not all(number(line.get(name, 2), 0, 60) for name in ("load", "unload")):
@@ -302,7 +302,7 @@ def one(line: dict, seed: int, log: bool = False, wall: float | None = None, liv
             clock = runtime.clock
             planned = await planned_line.start_planned(
                 "simulated", shuttles, driver, policy=line.get("policy", POLICIES[0]), rule=line.get("rule", RULES[0]),
-                settings=Settings(horizon=line.get("lookAhead", 3)),
+                settings=Settings(horizon=line.get("lookAhead", 0)),
                 motion_options={"speed": motion["speed"] / 1000, "accel": motion["accel"] / 1000,
                                 "turn_speed": motion["turnSpeed"], "turn_accel": motion["turnAccel"]})
             tasks: set[asyncio.Task] = set()

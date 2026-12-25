@@ -130,14 +130,10 @@ CONCEPTS = {c.name: c for c in [
     Concept("TravelSeconds", "A leg's expected time, by the table's formula (its AAS's TravelTime).", REAL, "s"),
     Concept("TravelDistance", "A leg's length along the table's route graph.", REAL, "mm"),
     # booking
-    Concept("Booking", "A unit's claim on a resource for a window: tentative, firm, started, done, failed, expired, cancelled.", COLLECTION),
+    Concept("Booking", "A unit's claim on a resource for a window: firm, started, done, failed, expired, cancelled.", COLLECTION),
     Concept("Conflicts", "The bookings a booking overlaps: the unit's conflict set.", COLLECTION),
     Concept("BookingId", "A booking, by its ID.", STRING),
-    Concept("Tentative", "Whether a booking is tentative (it expires unless renewed) rather than firm.", BOOLEAN),
-    Concept("BookingState", "tentative, firm, started, done, failed, expired or cancelled.", STRING),
-    Concept("Expires", "When a tentative booking expires unless renewed.", TIMESTAMP, EPOCH),
-    Concept("RenewPeriod", "How often the unit renews its tentative bookings: such a booking lives two periods without a renewal.", REAL, "s"),
-    Concept("BookingLifetime", "How long a tentative booking lives without a renewal (0: as long as its resource says).", REAL, "s"),
+    Concept("BookingState", "firm, started, done, failed, expired or cancelled.", STRING),
     # ordering and a product's record
     Concept("Product", "The product, by its AAS idShort or ID.", STRING),
     Concept("ProductRecord", "What was done to one unit: its product, agent, unit and the attempts at its steps.", COLLECTION),
@@ -177,14 +173,13 @@ NAMES = {
     ("State", "SubmodelElementCollection"): "UnitState", "Shuttle": "Shuttle",
     ("Busy", "Property"): "BusyNow", "Result": "Result", "Results": "Results", "Reconfigured": "Reconfigured",
     "Seconds": "StepSeconds", ("Station", "Property"): "StationName", "Booking": "Booking", "Conflicts": "Conflicts",
-    "BookingId": "BookingId", "Tentative": "Tentative", "Renew": "RenewPeriod", "Product": "Product", ("Product", "SubmodelElementCollection"): "ProductRecord", "Quantity": "Quantity",
+    "BookingId": "BookingId", "Product": "Product", ("Product", "SubmodelElementCollection"): "ProductRecord", "Quantity": "Quantity",
     "Agents": "Agents", "Steps": "Steps", "Name": "Name", "Outcome": "Outcome", "Detail": "Detail",
     "Travel": "TravelTimes", **{n: n for n in ("FromStation", "ToStation", "FromX", "FromY", "FromRz", "ToX", "ToY", "ToRz",
                                               "TravelSeconds", "TravelDistance")},
 }
 BOOKING_FIELDS = {"id": "BookingId", "unit": "Unit", "agent": "Agent", "step": "Step", "start": "Start",
-                  "end": "End", "state": "BookingState", "expires": "Expires", "priority": "PriorityKey",
-                  "ttl": "BookingLifetime"}
+                  "end": "End", "state": "BookingState", "priority": "PriorityKey"}
 PARENTS = {"Booking": BOOKING_FIELDS, "Steps": {"Step": "StepAttempt"}, "Travel": {"": "TravelLeg"}}
 
 

@@ -35,7 +35,6 @@ def test_the_units_negotiate_their_stations_and_the_table_carries_them_without_a
     planned, batch, t0, tracer, _ = line_run()
     assert all(u.complete for u in batch.units)
     assert planned.port.driver.collisions == []
-    legs = [bk for bk in planned.transport.bookings.bookings.values() if bk.step.startswith("to:")]
     for u in batch.units:
         # each step called for only once its shuttle had carried it to the station booked: the leg called
         # for at the transport agent (binding) like a step, its result the shuttle docked
@@ -50,9 +49,6 @@ def test_the_units_negotiate_their_stations_and_the_table_carries_them_without_a
         # they found the transport agent as they find a station: asked every resource agent for Transporting
         carrier = [e for e in tracer.where(agent=u.address, kind="decision") if e.get("what") == "carrier"]
         assert carrier and carrier[0]["chosen"] == "transport" and u.carrier == "transport"
-        # and booked their legs there, as they booked their steps at the stations
-        assert {bk.step for bk in legs if bk.unit == u.unit} >= {"to:load", "to:fill", "to:stopper", "to:cap",
-                                                                 "to:inspect", "to:unload"}
     found = measures(batch, t0, planned.transport.loaded_at)
     assert all(x["open"] > 0 and x["waiting filled open"] >= 0 for x in found["units"])
     # the two stoppering stations (the slowest step): both used
@@ -569,14 +565,14 @@ def test_with_no_count_every_shuttle_on_the_table_is_taken_and_one_too_many_is_r
         wait_for_shuttles(Pmc(), 2, hands_off=5.0, say=said.append, clock=lambda: now[0], sleep=sleep)
 
 
-def test_a_leg_whose_booking_its_unit_gives_back_is_stopped_where_its_shuttle_is():
+def test_a_leg_its_unit_cancels_is_stopped_where_its_shuttle_is():
     """The user, 3 Dec: a unit whose shuttle waits for the station it booked (Filling2 then, taken) while another
-    that can do the step is free chooses again. It gives its leg's booking back: the transport agent stops
+    that can do the step is free chooses again. It cancels its leg: the transport agent stops
     the leg (the shuttle stays where it is) and the leg fails, saying why, so the unit plans again."""
     import asyncio
     from aaspire_mas.baby.transport_agent import TransportAgent
     from aaspire_mas.message import I40Message
-    from aaspire_mas.protocols.bookings import BOOKING, CANCEL, CANCELLED
+    from aaspire_mas.protocols.bidding import ACCEPT, CANCEL
 
     class Table:
         shuttles = [3]
@@ -590,18 +586,16 @@ def test_a_leg_whose_booking_its_unit_gives_back_is_stopped_where_its_shuttle_is
         async with Runtime():
             table = Table()
             agent = TransportAgent("transport", table, {})
-            booking, _ = agent.bookings.book("unit-1", "vial-1", "to stopper", 0.0, 5.0, 0.0, tentative=False)
-            agent.bookings.mark("unit-1", "to stopper", "started")
             ended = asyncio.get_running_loop().create_future()
             agent.legs["unit-1"], agent.units["unit-1"] = ("Stoppering2", ended), 3
-            agent.performing["unit-1"] = (None, "Stoppering2", "to stopper")
-            await agent.booking(I40Message(CANCEL, "vial-1", "transport", "c", [
-                {"modelType": "Property", "idShort": "BookingId", "valueType": "xs:string", "value": booking.id}],
-                protocol=BOOKING))
-            with pytest.raises(Exception, match="gave the leg back"):
+            agent.performing["unit-1"] = (I40Message(ACCEPT, "vial-1", "transport", "c"), "Stoppering2")
+            await agent.cancelled(I40Message(CANCEL, "vial-1", "transport", "another"))
+            assert not ended.done()                                    # not its conversation
+            await agent.cancelled(I40Message(CANCEL, "vial-1", "transport", "c"))
+            with pytest.raises(Exception, match="cancelled the leg"):
                 await ended
-            return table.rerouted, booking.state
-    assert asyncio.run(main()) == ([(3, [])], CANCELLED)
+            return table.rerouted
+    assert asyncio.run(main()) == [(3, [])]
 
 
 def test_a_shuttle_s_go_counts_only_while_it_is_docked():

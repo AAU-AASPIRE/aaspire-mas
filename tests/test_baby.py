@@ -2,7 +2,7 @@
 this process and in simulated time, and over Zenoh: the start-up in order, units through the line
 over quotes, bookings and the binding call, a described skill created only when a proposal that
 needs it is accepted, a failed step planned again elsewhere, priority (a unit gives way to one above
-it, at booking and at renewal), people's orders (journaled, refused without who and why), and a
+it, when it books and just before it sets off), people's orders (journaled, refused without who and why), and a
 unit restarted in the middle of a step sent to quarantine."""
 import asyncio
 import json
@@ -139,44 +139,25 @@ def test_a_failed_step_is_announced_and_planned_again_without_that_station():
     assert failed.source == "capper-1" and failed.data["step"] == "cap"
 
 
-def test_a_unit_gives_way_to_one_above_it_when_it_books_and_when_it_renews():
-    """Prioritized planning (5.5, 5.6): a unit due soon ranks above one with no due time. The filler
-    busy, "first" books its next free slot, then "urgent" books over it (not due yet): "first" finds it
-    when it confirms its booking just before its step, and gives way. Later "high" books over the
-    tentative label slot of "low", which finds it at its next renewal and plans again."""
+def test_a_unit_gives_way_to_one_above_it_that_booked_over_it_while_it_waited():
+    """Prioritized planning (5.5, 5.6): a unit due soon ranks above one with no due time. The filler busy, "first"
+    books its next free slot, then "urgent" books over it (not due yet): "first" finds it when it books again just
+    before its step, and gives way."""
     async def main():
-        stations = {"filler": [Skill("Fill", 10.0)], "slow": [Skill("Prep", 8.0)], "labeller": [Skill("Label", 4.0)]}
         async with Runtime(tracer=MemoryTracer()) as runtime:
-            await baby.start(resources=stations)
-            now = runtime.clock.now()
-            blocker = RecipeProduct("blocker", [Step("fill", "Fill", 10.0)], Settings())
-            await blocker.start()
-            await asyncio.sleep(1)
-            first = RecipeProduct("first", [Step("fill", "Fill", 10.0)], Settings())
-            await first.start()
-            await asyncio.sleep(1)
-            urgent = RecipeProduct("urgent", [Step("fill", "Fill", 10.0)], Settings(due=now + 30))
-            await urgent.start()
-            await asyncio.gather(blocker.finished.wait(), first.finished.wait(), urgent.finished.wait())
-            filled = {u.address: u.history[0].start - now for u in (blocker, first, urgent)}
-            # The label slot: "low" books it tentatively; "high" (due soon) later books over it.
-            now = runtime.clock.now()
-            low = RecipeProduct("low", [Step("fill", "Fill", 10.0), Step("label", "Label", 4.0, ("fill",))],
-                                Settings(book_ahead=1))         # (its label booked tentatively)
-            await low.start()
-            await asyncio.sleep(1)
-            high = RecipeProduct("high", [Step("prep", "Prep", 8.0), Step("label", "Label", 4.0, ("prep",))],
-                                 Settings(due=now + 20))
-            await high.start()
-            await asyncio.gather(low.finished.wait(), high.finished.wait())
-            labelled = {u.address: next(d.start for d in u.history if d.step == "label") - now for u in (low, high)}
-            return filled, labelled, runtime.tracer
-    filled, labelled, tracer = run(main(), SimClock())
+            await baby.start(resources={"filler": [Skill("Fill", 10.0)]})
+            now, units = runtime.clock.now(), []
+            for name, due in (("blocker", None), ("first", None), ("urgent", now + 30)):
+                units.append(RecipeProduct(name, [Step("fill", "Fill", 10.0)], Settings(due=due)))
+                await units[-1].start()
+                await asyncio.sleep(1)
+            await asyncio.gather(*(u.finished.wait() for u in units))
+            return {u.address: u.history[0].start - now for u in units}, runtime.tracer
+    filled, tracer = run(main(), SimClock())
     assert filled == {"blocker": 0.0, "urgent": 10.0, "first": 20.0}
     assert tracer.where(agent="first", kind="decision", chosen="give way")
-    assert labelled == {"high": 9.0, "low": 13.0}
-    again = [e for e in tracer.where(agent="low", kind="plan", event="again") if "(above)" in e["why"]]
-    assert again and "high" in again[0]["why"]
+    again = [e for e in tracer.where(agent="first", kind="plan", event="again") if "(above)" in e["why"]]
+    assert again and "urgent" in again[0]["why"]
 
 
 def test_a_unit_that_always_has_to_give_way_gives_up_after_its_replans():
@@ -298,7 +279,7 @@ def test_the_line_over_zenoh_stations_in_one_runtime_units_in_another():
             async with Runtime(ZenohTransport("baby-test", connect=[endpoint]), tracer=MemoryTracer()) as units:
                 await asyncio.sleep(0.5)
                 orders = await baby.start("supervisor-units", watch_line=False)
-                settings = Settings(renew_seconds=0.25, answer_seconds=0.5, again_seconds=0.05, late_seconds=0.2)
+                settings = Settings(answer_seconds=0.5, again_seconds=0.05, late_seconds=0.2)
                 batch = await baby.order(orders, 3, wip=3, steps=baby.recipe(scale), settings=settings)
                 await asyncio.wait_for(batch.done.wait(), 60)
                 return batch, line, stations.tracer, units.tracer
@@ -321,6 +302,10 @@ def test_a_held_up_unit_switches_station_once_per_step_never_back():
     finish = {"stopper-2": 30.0, "stopper-1": 20.0}                 # first: stopper-1 the sooner
     given = []
 
+    class Leg:
+        async def cancel(self):
+            given.append("cancelled")
+
     class Planner:
         async def quotes(self, task, now, priority):
             return [NS(agent=a, doable=True) for a in finish]
@@ -328,18 +313,15 @@ def test_a_held_up_unit_switches_station_once_per_step_never_back():
         def option(self, task, q, now, at, seconds=None):
             return NS(finish=finish[q.agent] + (seconds or 0.0), quote=q, summary=lambda now: q.agent)
 
-        async def give_back(self, step):
-            given.append(step)
-
     unit = NS(clock=NS(now=lambda: 0.0), planner=Planner(), priority=(0,), at=None, held_up=True, held_times={},
-              settings=Settings(), switched=set(), _choosing=asyncio.Lock(), decide=lambda *a, **k: None)
+              settings=Settings(), switched=set(), leg=Leg(), _choosing=asyncio.Lock(), decide=lambda *a, **k: None)
     unit.carrying = NS(task=NS(id="stopper"), agent="stopper-2")
     asyncio.run(RecipeProduct.choose_again(unit, "held up"))
-    assert given == ["to:stopper"] and unit.switched == {"stopper"}
+    assert given == ["cancelled"] and unit.switched == {"stopper"}
     unit.carrying = NS(task=NS(id="stopper"), agent="stopper-1")        # its new leg, held up again
     finish.update({"stopper-2": 10.0})                               # and now the one it left the sooner
     asyncio.run(RecipeProduct.choose_again(unit, "held up"))
-    assert given == ["to:stopper"]
+    assert given == ["cancelled"]
 
 
 def test_a_held_up_unit_costs_the_travel_from_where_its_shuttle_is():
@@ -350,6 +332,10 @@ def test_a_held_up_unit_costs_the_travel_from_where_its_shuttle_is():
 
     given = []
 
+    class Leg:
+        async def cancel(self):
+            given.append("cancelled")
+
     class Planner:
         async def quotes(self, task, now, priority):
             return [NS(agent=a, doable=True) for a in ("stopper-1", "stopper-2")]
@@ -359,11 +345,8 @@ def test_a_held_up_unit_costs_the_travel_from_where_its_shuttle_is():
             return NS(finish=now + travel + {"stopper-1": 9.0, "stopper-2": 10.0}[q.agent], quote=q,
                       summary=lambda now: q.agent)
 
-        async def give_back(self, step):
-            given.append(step)
-
     unit = NS(clock=NS(now=lambda: 0.0), planner=Planner(), priority=(0,), at=None, held_up=True,
-              held_times={"stopper-1": 9.5, "stopper-2": 0.6}, settings=Settings(), switched=set(),
+              held_times={"stopper-1": 9.5, "stopper-2": 0.6}, settings=Settings(), switched=set(), leg=Leg(),
               _choosing=asyncio.Lock(), decide=lambda *a, **k: None)
     unit.carrying = NS(task=NS(id="stopper"), agent="stopper-2")
     asyncio.run(RecipeProduct.choose_again(unit, "held up"))
@@ -371,7 +354,7 @@ def test_a_held_up_unit_costs_the_travel_from_where_its_shuttle_is():
 
 
 def test_a_unit_whose_shuttle_moves_on_no_longer_chooses_again():
-    """Live, 3 Dec: held up by the Infeed, then moving, a unit still chose again on its renewals, with the
+    """Live, 3 Dec: held up by the Infeed, then moving, a unit still chose again every few seconds, with the
     times of where it had been held, as it reached Filling2. Moving on (held=False) ends it."""
     from types import SimpleNamespace as NS
     from aaspire_mas.baby.product import HeldWatch
@@ -380,13 +363,13 @@ def test_a_unit_whose_shuttle_moves_on_no_longer_chooses_again():
     events = [NS(data={"unit": "u", "held": True, "agent": "stopper-2", "times": {"stopper-1": 2.1}}),
               NS(data={"unit": "u", "held": False})]
 
-    async def get():
+    async def get(timeout=None):
         return events.pop(0)
 
     async def choose_again(why):
         chosen.append(why)
 
-    unit = NS(unit="u", carrying=NS(), held_up=False, held_times={}, _held=NS(get=get), choose_again=choose_again)
+    unit = NS(unit="u", carrying=NS(), held_up=False, held_times={}, _held=NS(get=get), settings=Settings(), choose_again=choose_again)
     watch = NS(agent=unit)
     asyncio.run(HeldWatch.run(watch))
     assert unit.held_up and unit.held_times == {"stopper-1": 2.1} and chosen == ["held up for stopper-2"]

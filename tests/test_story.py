@@ -24,7 +24,7 @@ def test_one_vial_talks_to_two_stations_and_the_transport_agent(recording):
     for station in ("filling", "stoppering", "transport"):              # each step and each leg: the same four messages
         assert of(one, "callForProposal", "vial-1", station) and of(one, "proposal", station)
         assert of(one, "acceptProposal", "vial-1", station) and of(one, "informConfirm", station)
-        assert of(one, "book", "vial-1", station) and of(one, "agree", station)
+        assert bool(of(one, "book", "vial-1", station)) == (station != "transport")   # a leg is not booked: they do not conflict
     asked = of(one, "callForProposal", "vial-1", "filling")[0]["elements"]
     assert asked["Capability"] == "Filling" and asked["Properties"]["FillVolume"] == 2.0      # the product's AAS
     offered = of(one, "proposal", "filling")[0]["elements"]["Offer"]

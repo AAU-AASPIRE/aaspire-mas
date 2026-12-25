@@ -7,9 +7,9 @@ A product agent asks it as it asks a station:
 | Message | From the product agent | The transport agent |
 | --- | --- | --- |
 | quote (``queryRef``) | Transporting from a station to another | **Ready** with the travel time (the route graph's, with slack) and the earliest pickup; **Unavailable** with no shuttle in service |
-| ``book`` / ``renew`` / ``makeFirm`` / ``cancel`` | the leg to each step's station, beside the step's booking (firm for the next, tentative after) | its booking list; legs do not conflict (each unit has its shuttle) |
 | call for proposals (binding) | the leg due: to a station (``To``: its agent), to a waiting place (``wait``) or off the line (``Outfeed``), with the station's booked start and the unit's priority | a **proposal** naming the unit's shuttle (a free one on its first leg, the one nearest the Infeed's dock); a **refusal**: no shuttle free (busy: ask again), the unit's shuttle out of service, the station blocked |
 | accept | | the shuttle sets off (from the station it was held at, if any), routed among the others by priority; **informConfirm** when it is docked at the station (or waiting: with where it waits, X, Y, Rz; or unloaded at the Outfeed), **failure** if it cannot get there |
+| cancel | the leg under way is not wanted any more (it chose another station while its shuttle waited) | the shuttle stays where it is, the leg fails |
 
 It quotes the travel times between the stations when asked (a quote for Transporting ``To`` any station, ``*``:
 the answer's ``Travel`` element, ``TableTravel``): each the quickest way in time from one dock to the other,
@@ -50,9 +50,7 @@ from aaspire_mas import Agent, Cyclic, Periodic
 from aaspire_mas.agent import NOTHING
 from aaspire_mas.message import I40Message
 from aaspire_mas.protocols import bidding as b
-from aaspire_mas.protocols import bookings, quotes
-from aaspire_mas.protocols.bookings import (BOOKING, CANCEL, BookingList, Bookings, answer as booking_answer,
-                                            values_of as booking_values)
+from aaspire_mas.protocols import quotes
 from aaspire_mas.protocols.cnp import Awards, Calls, serve_calls
 from aaspire_mas.protocols.events import RELEASED, Events
 from aaspire_mas.protocols.modules import (ABORT, LINE_HALTED, PRODUCTION, RECOVER, SET_MODE, STOP_MODULE, UNIT_MODES,
@@ -128,7 +126,7 @@ def _prop(name: str, value) -> dict:
 
 class TransportAgent(Agent):
     kind = "transport"
-    protocols = ((b.BIDDING, b.PROVIDER), (QUOTING, quotes.PROVIDER), (BOOKING, bookings.PROVIDER))
+    protocols = ((b.BIDDING, b.PROVIDER), (QUOTING, quotes.PROVIDER))
     controls = Agent.controls + (ABORT, RECOVER, STOP_MODULE, SET_MODE, TO_SERVICE, BACK_IN_SERVICE)
     stop_seconds = 120.0                             # how long a stop waits for the legs under way
 
@@ -153,14 +151,12 @@ class TransportAgent(Agent):
         self.loaded_at: dict[str, float] = {}        # when each was loaded (it left the Infeed: open from then)
         self.first_start: dict[str, float] = {}      # not loaded yet: its first station's booked start
         self.unloading: set[str] = set()             # units on a leg to ``Outfeed``: unloaded by it (none there)
-        self.bookings = BookingList()
-        self.performing: dict[str, tuple[I40Message, str, str]] = {}   # unit: (its leg's accept, station, step)
+        self.performing: dict[str, tuple[I40Message, str]] = {}   # unit: (its leg's accept, station)
         self.held: set[str] = set()                                       # units whose shuttle is held up (said)
         self._resume: dict[str, tuple[I40Message, str, str]] = {}
         if previous is not None:                     # restarted after a crash: what it carried, it carries still
             self.units, self.loaded, self.loaded_at = previous.units, previous.loaded, previous.loaded_at
             self.unloading = previous.unloading
-            self.bookings = previous.bookings
             self._resume = dict(previous.performing)  # the legs under way: answered when they end
         self.proposed: dict[str, tuple[str, int, float, dict]] = {}   # by conversation: (unit, shuttle, until, the call)
         self.legs: dict[str, tuple[str, asyncio.Future]] = {}    # unit: (the station its leg goes to, its end)
@@ -202,7 +198,7 @@ class TransportAgent(Agent):
         self.port.start(self.clock.now())
 
     async def setup(self) -> None:
-        for behaviour in (Calls(), Awards(), Bookings(), Tick(self.period), Released()):
+        for behaviour in (Calls(), Awards(), Tick(self.period), Released()):
             self.add_behaviour(behaviour)
         await serve_calls(self, self.key())
         self._released = await self.events.subscribe(RELEASED, history=False)
@@ -216,8 +212,8 @@ class TransportAgent(Agent):
         if self.table_state == "Aborted":                 # (aborted while it was away: the table was not told)
             await self._abort_table()
         await self.publish_state()
-        for unit, (accept, station, step) in self._resume.items():   # the table carries them on meanwhile
-            self.spawn(self._answer_when_there(unit, accept, station, step), f"leg of {unit}")
+        for unit, (accept, station) in self._resume.items():   # the table carries them on meanwhile
+            self.spawn(self._answer_when_there(unit, accept, station), f"leg of {unit}")
         self._resume = {}
 
     async def lay_out(self, spec: dict) -> None:
@@ -258,7 +254,7 @@ class TransportAgent(Agent):
             raise LegFailed(f"{to} is at no station of the table")
         return station
 
-    # Quotes and bookings ------------------------------------------------------------------------------
+    # Quotes ------------------------------------------------------------------------------
 
     async def answer(self, message: I40Message) -> I40Message | None:
         """A quote request (served under its key beside the calls)."""
@@ -290,21 +286,6 @@ class TransportAgent(Agent):
                 if pickup is not None:
                     quote.duration, quote.earliest = 0.0, max(after, now + pickup)
         return message.answer(QUOTE, [quote.element()], quotes.PROVIDER)
-
-    async def booking(self, message: I40Message) -> I40Message:
-        """A leg booked like a step at a station, but legs do not conflict: each unit has its shuttle (the
-        shuttles are the WIP limit), and the table routes them among each other. A leg under way whose booking
-        its unit gives back (it chose another station while its shuttle waited) is stopped: its shuttle stays
-        where it is, the leg fails with the reason, and the unit asks for its next leg."""
-        if message.type == CANCEL:
-            booking = self.bookings.bookings.get(str(booking_values(message.elements).get("BookingId")))
-            if booking is not None and self.performing.get(booking.unit, (None, None, None))[2] == booking.step:
-                await self._give_back(booking.unit)
-        found = booking_answer(self.bookings, message, self.clock.now())
-        for element in found.elements:
-            if element.get("idShort") == "Conflicts":
-                element["value"] = []
-        return found
 
     # The contract net ---------------------------------------------------------------------------------
 
@@ -568,14 +549,18 @@ class TransportAgent(Agent):
             legs.append((f"{unit}:wait", WAIT, 0.0, 0.0, False))
         else:
             legs.append((f"{unit}:{to}", station, start, duration, True))
-        step = str(values.get("Step") or "")
-        self.bookings.mark(unit, step, "started")
-        self.performing[unit] = (accept, station, step)
+        self.performing[unit] = (accept, station)
         self.was_held.discard(unit)
         await self._table(self.port.go, shuttle, self.clock.now())          # held at a station: it leaves now
         await self._table(self.port.submit, shuttle, priority_key, legs, INFEED, self.clock.now())
         self.trace("table", event="leg", unit=unit, shuttle=shuttle, to=to, station=station)
-        return await self._there(unit, station, step)
+        return await self._there(unit, station)
+
+    async def cancelled(self, message: I40Message) -> None:
+        """A leg under way its unit no longer wants (it chose another station while its shuttle waited): stopped."""
+        for unit, (accept, _) in list(self.performing.items()):
+            if accept.conversation == message.conversation:
+                await self._give_back(unit)
 
     async def _give_back(self, unit: str) -> None:
         """The unit's leg under way stopped, where its shuttle is (not if it has just got there)."""
@@ -585,9 +570,9 @@ class TransportAgent(Agent):
             return
         await self._table(self.port.reroute, shuttle, [], INFEED, self.clock.now())
         self.trace("table", event="given back", shuttle=shuttle, station=target, unit=unit)
-        self._end(unit, error="its unit gave the leg back (it chose again)")
+        self._end(unit, error="its unit cancelled the leg (it chose again)")
 
-    async def _there(self, unit: str, station: str, step: str) -> list[dict]:
+    async def _there(self, unit: str, station: str) -> list[dict]:
         """Until the unit's leg has ended: its result (raises if it failed)."""
         ended = asyncio.get_running_loop().create_future()
         self.legs[unit] = (station, ended)
@@ -604,7 +589,6 @@ class TransportAgent(Agent):
             raise
         self.legs.pop(unit, None)
         self.performing.pop(unit, None)
-        self.bookings.mark(unit, step, "done")
         await self._learn(unit, station, self.clock.now() - started)
         shuttle = self.units.get(unit)
         if unit in self.unloading:                                   # unloaded: the shuttle goes home
@@ -638,11 +622,11 @@ class TransportAgent(Agent):
         if self.learned:
             self.learning.save(self.learned)
 
-    async def _answer_when_there(self, unit: str, accept: I40Message, station: str, step: str) -> None:
+    async def _answer_when_there(self, unit: str, accept: I40Message, station: str) -> None:
         """A leg its last incarnation accepted: answered on the same conversation when it ends."""
-        self.performing[unit] = (accept, station, step)
+        self.performing[unit] = (accept, station)
         try:
-            answer = accept.answer(b.DONE, await self._there(unit, station, step), b.PROVIDER)
+            answer = accept.answer(b.DONE, await self._there(unit, station), b.PROVIDER)
         except Exception as e:  # noqa: BLE001 (the unit is told why)
             answer = accept.answer(b.FAILED, _reason(f"{type(e).__name__}: {e}"), b.PROVIDER)
         await self.send(answer)
@@ -783,7 +767,7 @@ class Tick(Periodic):
 
 class Released(Cyclic):
     """A unit released: its shuttle given back (once it has left the Outfeed, or at once if it never got
-    there: a person takes the unit off), its legs' bookings dropped."""
+    there: a person takes the unit off)."""
     matches = NOTHING
     critical = False
 
@@ -793,7 +777,6 @@ class Released(Cyclic):
         if event is None:
             return
         unit = str(event.data.get("unit") or "")
-        agent.bookings.drop(unit)
         if unit in agent.legs:                            # released on its way (its agent gone): the leg ends here
             await agent._give_back(unit)
         if unit in agent.units:

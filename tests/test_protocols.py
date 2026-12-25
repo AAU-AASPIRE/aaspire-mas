@@ -20,7 +20,7 @@ from aaspire_mas import Agent, Runtime, SimClock, run                        # n
 from aaspire_mas.message import I40Message                                   # noqa: E402
 from aaspire_mas.policy import Policy                                        # noqa: E402
 from aaspire_mas.protocols import bidding as b                               # noqa: E402
-from aaspire_mas.protocols.bookings import BOOK, BOOKED, BOOKING, BookingList  # noqa: E402
+from aaspire_mas.protocols.bookings import BOOK, BOOKED, BOOKING, OVERDUE, BookingList  # noqa: E402
 from aaspire_mas.protocols.cnp import Initiator                              # noqa: E402
 from aaspire_mas.protocols.events import DOWN, RECONFIGURED, Events          # noqa: E402
 from aaspire_mas.protocols.quotes import QUOTING, REQUEST, quotes_of         # noqa: E402
@@ -120,8 +120,8 @@ def test_a_line_resource_quotes_the_planners_timing_around_the_other_units_booki
             filling = start_resources({"FillingModule": modules["FillingModule"]})[0]
             await filling.start()
             now = filling.clock.now()
-            filling.bookings.book("vial-2", "product/vial-2", "Filling", now + 100, 20, now, tentative=False)
-            filling.bookings.book("vial-1", "product/vial-1", "Filling", now + 50, 10, now, tentative=False)
+            filling.bookings.book("vial-2", "product/vial-2", "Filling", now + 100, 20, now)
+            filling.bookings.book("vial-1", "product/vial-1", "Filling", now + 50, 10, now)
             asker = Agent("vial-1-product")                              # its address is not the unit
             asker.context["unit"] = "vial-1"
             await asker.start()
@@ -140,15 +140,13 @@ def filling_changeover(modules) -> float:
 
 
 def test_bookings_and_their_conflict_sets():
-    bookings = BookingList(ttl=10)
+    bookings = BookingList()
     first, none = bookings.book("unit-1", "p1", "Filling", 100, 20, now=0)
     second, conflicts = bookings.book("unit-2", "p2", "Filling", 110, 20, now=0)
     assert none == [] and [c.unit for c in conflicts] == ["unit-1"]
     assert bookings.earliest(15, after=100, now=0, unit="unit-3") == 130  # after both
-    bookings.make_firm(first.id)
-    assert [b.unit for b in bookings.live(now=11)] == ["unit-1"]       # the tentative one expired
-    renewed, _ = bookings.book("unit-2", "p2", "Filling", 120, 20, now=11)
-    assert bookings.renew(renewed.id, now=20).expires == 30 and len(bookings.live(now=25)) == 2
+    bookings.mark("unit-1", "Filling", "started")
+    assert [b.unit for b in bookings.live(now=131 + OVERDUE)] == ["unit-1"]     # the one never started has expired
 
 
 def test_a_booking_by_message_names_the_conflicts(line):
@@ -158,8 +156,8 @@ def test_a_booking_by_message_names_the_conflicts(line):
         async with Runtime():
             filling = start_resources({"FillingModule": modules["FillingModule"]})[0]
             await filling.start()
-            answers = []
-            for unit, start in (("unit-1", 100.0), ("unit-2", 110.0)):
+            answers, now = [], filling.clock.now()
+            for unit, start in (("unit-1", now + 100.0), ("unit-2", now + 110.0)):
                 product = Agent(f"p-{unit}")
                 await product.start()
                 with product.conversation(deadline=product.clock.deadline(2)) as c:

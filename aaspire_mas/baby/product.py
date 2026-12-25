@@ -1,14 +1,12 @@
 """The baby line's product agent: one per unit, its steps a recipe (a precedence graph of named skills,
 no bill of processes and no matching). Each round:
 
-1. it **plans** (``Planner``): the steps within its horizon quoted, the sequence of stations chosen by
-   its policy (``Settings.policy``; the travel between stations counted with ``Settings.travel`` from
-   where the unit is), the next step booked firmly and the rest tentatively, giving way to the units
-   above it; ``PlanChanged`` when the plan is not the last one;
-2. it **waits** until it must set off for the next step (its start less the travel), or until the plan
-   must be made again: a renewal found a booking lapsed or a unit above in its slot, a station it
-   booked was reconfigured, moved, failed a step or went down, an order paused or quarantined it;
-3. it **sets off**: its booking made firm again first (a unit above may have taken it: J4, before the
+1. it **plans** (``Planner``): the next step quoted, its station chosen by its policy (``Settings.policy``; the
+   travel between stations counted with ``Settings.travel`` from where the unit is), and booked, giving way to the
+   units above it; ``PlanChanged`` when the plan is not the last one;
+2. it **waits** until it must set off for the step (its start less the travel), or until the plan must be made
+   again: the station it booked was reconfigured, moved, failed a step or went down, an order paused or quarantined it;
+3. it **sets off**: it books again first (a unit above may have taken its slot: J4, before the
    move, not after), then the move to the station's transfer point on its own shuttle (``moves``; the
    baby line's travel is the estimate's time), then the **call for proposals** to that station
    (VDI/VDE 2193-2: binding), asking again while it is busy; ``Late`` when it starts later than booked;
@@ -18,11 +16,11 @@ no bill of processes and no matching). Each round:
 **Carried by the planar table** (``Settings.transport``: its transport agent, ``transport_agent.py``), a
 resource like the stations: the unit costs its plans with the table's travel times (quoted by the transport
 agent when asked, ``TableTravel``: the quickest way between two stations, with slack by the table's AAS; asked
-again once the quote has expired); it books each step's leg there beside the step (``Planner(carrier=...)``); when the
-step is due it makes both firm, then **calls for proposals for the leg** (binding, to the station's agent),
-accepts the transport agent's proposal (its shuttle: a free one on the first leg) and waits for the
+again once the quote has expired). It does not wait to set off: the step booked, it **calls for proposals for the
+leg** (binding, to the station's agent), accepts the transport agent's proposal (its shuttle: a free one on the first leg) and waits for the
 result: docked at the station (the shuttle holds it there until its next leg is accepted), or a failure
-(its shuttle out of service: quarantine; the station blocked: planned without it). With nothing to do
+(its shuttle out of service: quarantine; the station blocked: planned without it). Its shuttle held up on the way
+(the dock taken) and another station the sooner, it cancels the leg and plans again (``choose_again``). With nothing to do
 next it has its shuttle carried to a waiting place (``wait``), off the station; at the end, to the
 Outfeed (unloaded; a unit that did not finish is taken off the line there). Where the Infeed and the
 Outfeed have agents of their own (the robot's), loading and unloading are steps of its recipe
@@ -39,17 +37,17 @@ import asyncio
 from dataclasses import dataclass, field
 import uuid
 
-from aaspire_mas import Agent, Cyclic, OneShot, Periodic, units
+from aaspire_mas import Agent, Cyclic, OneShot, units
 from aaspire_mas.agent import NOTHING
 from aaspire_mas.governance import PAUSE, QUARANTINE
 from aaspire_mas.protocols import bidding as b
 from aaspire_mas.protocols.bookings import BOOKING, REQUESTER as BOOKING_REQUESTER
-from aaspire_mas.protocols.cnp import Initiator, LateProposals
+from aaspire_mas.protocols.cnp import Initiator, LateProposals, Round
 from aaspire_mas.protocols.events import (DOWN, LATE, PLAN_CHANGED, RECONFIGURED, RELEASED, RELOCATED, STEP_FAILED,
                                           SUSPECTED, Events)
 from aaspire_mas.protocols.modules import MODULE_FAULT, MODULE_STATE, follow_line
 from aaspire_mas.protocols.stock import RESTOCKED, STOCK_LOW
-from aaspire_mas.protocols.planning import Graph, Planner, Slot, Task, leg_of, priority
+from aaspire_mas.protocols.planning import Graph, Planner, Slot, Task, priority
 from aaspire_mas.message import I40Message, new_id
 from aaspire_mas.protocols.travel import ANY_STATION, Pose, TableTravel, TravelModel, legs_of
 from aaspire_mas.protocols.quotes import (PROVIDER as QUOTE_PROVIDER, QUOTING, REQUEST as QUOTE_REQUEST,
@@ -89,14 +87,13 @@ class Move:
 
 @dataclass
 class Settings:
-    horizon: int = 3                      # steps looked ahead beyond the next (12.5: 3)
-    book_ahead: int = 0                   # of those, booked tentatively (12.5: 0, the user 8 Dec; was 3)
-    renew_seconds: float = 5.0            # tentative bookings renewed (12.5: 5 s)
+    horizon: int = 0                      # steps looked ahead beyond the next (3 until 25 Dec: it won no time)
     switch_share: float = 0.05            # its shuttle held up: another station taken if it finishes the step this
                                           # share of the time left sooner (12.5: 5 % of the cost; the user, 3 Dec)
     answer_seconds: float = 1.0           # a call's and a quote request's deadline
     step_seconds: float = 600.0           # a step's result awaited; a step waited for
     again_seconds: float = 1.0            # asked again while busy
+    held_seconds: float = 5.0             # its shuttle still held up: its station chosen again this often
     late_seconds: float = 2.0             # later than booked by more: Late
     retries: int = 1                      # a failed step planned again without its resource
     replans: int = 20                     # plans for one step before it is given up
@@ -144,6 +141,7 @@ class RecipeProduct(Agent):
         self.docked_at: str | None = None                 # the station its shuttle holds it at (until its next leg)
         self.shuttle_out = False                          # its shuttle went out of service
         self.carrying: Slot | None = None                 # the step whose leg is under way
+        self.leg: Round | None = None                     # that leg's contract
         self.held_up = False                              # and its shuttle waits to get into the station
         self.held_times: dict[str, float] = {}            # then, the table's travel from there to each station
         self.travel_until = -1.0                          # until when the table's travel times quoted hold
@@ -152,8 +150,7 @@ class RecipeProduct(Agent):
         self._choosing = asyncio.Lock()
         self.carrier = self.settings.transport            # the transport agent that carries it (found at start)
         self.planner = Planner(self, self.settings.horizon, self.settings.answer_seconds, policy=self.settings.policy,
-                               travel=self.settings.travel, position=lambda: self.at, carrier=self.settings.transport,
-                               book_ahead=self.settings.book_ahead, renew_seconds=self.settings.renew_seconds)
+                               travel=self.settings.travel, position=lambda: self.at, carrier=self.settings.transport)
         self.planner.pickup = self._pickup if self.settings.transport else None
         self.events = Events(self)
         self._replan = asyncio.Event()
@@ -200,7 +197,7 @@ class RecipeProduct(Agent):
                                                    STOCK_LOW, RESTOCKED, history=False)
         self.publishes(*(f"events/{k}/{self.address}" for k in (PLAN_CHANGED, LATE, SUSPECTED, RELEASED)))
         await follow_line(self)                           # restarted while the line is held or aborted: paused
-        for behaviour in (Work(), Renewals(self.settings.renew_seconds), Watch(), LateProposals()):
+        for behaviour in (Work(), Watch(), LateProposals()):
             self.add_behaviour(behaviour)
         if self.settings.transport:
             self._faults = await self.events.subscribe(SHUTTLE_FAULT, history=False)
@@ -286,8 +283,7 @@ class RecipeProduct(Agent):
             if plan.signature() != self.signature:
                 self.signature = plan.signature()
                 await self.events.publish(PLAN_CHANGED, next=plan.head.task.id if plan.head else "",
-                                          at=plan.head.agent if plan.head else "", steps=len(plan.slots),
-                                          finish=plan.slots[-1].end if plan.slots else 0.0)
+                                          at=plan.head.agent if plan.head else "", steps=plan.steps, finish=plan.finish)
             head = plan.head
             if head is None:
                 if settings.transport and self.docked_at is not None:
@@ -298,13 +294,6 @@ class RecipeProduct(Agent):
                 self.history.append(Done(self.graph.ready()[0].id if self.graph.ready() else "", "nobody", detail=plan.why))
                 return
             if settings.transport:
-                if why := (await self.planner.due(head.task.id, self.priority)
-                           or await self.planner.due(leg_of(head.task.id), self.priority)):
-                    self.trace("plan", event="again", why=why)
-                    again += 1
-                    if self._given_up(again, head, why):
-                        return
-                    continue
                 if not await self.carry(head.agent, head) or self.paused or self.quarantined:
                     self.trace("plan", event="again", why=self.replan_why or ("paused" if self.paused else "quarantine"))
                     again += 0 if self.paused or self.quarantined else 1
@@ -334,10 +323,9 @@ class RecipeProduct(Agent):
                 for taken in self.graph.complete(head.task.id, done.results) or ():
                     with self.correlated(step=head.task.id):
                         self.decide(**taken)
-                self.planner.done(head.task.id)
+                self.planner.done()
                 for step in self.graph.covered(head.quote.covers):     # done there too (built in)
                     self.graph.complete(step, {"covered_by": head.agent, "with": head.task.id})
-                    await self.planner.give_back(step)
                     units.record(self, units.STEP, node=step, outcome="done", resource=head.agent,
                                  resource_id=self.runtime.directory.id_of(head.agent), start=done.start, end=done.end,
                                  detail=f"done with {head.task.id}")
@@ -346,7 +334,7 @@ class RecipeProduct(Agent):
             else:
                 left_out = self.planner.left_out.setdefault(head.task.id, set())
                 left_out.add(head.agent)
-                self.planner.done(head.task.id)
+                self.planner.done()
                 if len(left_out) > settings.retries:
                     if hasattr(self.graph, "fail"):
                         self.graph.fail(head.task.id)
@@ -495,8 +483,7 @@ class RecipeProduct(Agent):
         if to == self.docked_at:
             return True
         clock, settings = self.clock, self.settings
-        name = leg_of(slot.task.id) if slot else to
-        elements = [requirement(TRANSPORTING), _prop("To", to), _prop("Step", name),
+        elements = [requirement(TRANSPORTING), _prop("To", to), _prop("Step", slot.task.id if slot else to),
                     _prop("Start", float(slot.start if slot else clock.now())),
                     _prop("Duration", float(slot.end - slot.start if slot else 0.0)),
                     _prop("Priority", self.priority(slot.task.id if slot else None))]
@@ -504,7 +491,7 @@ class RecipeProduct(Agent):
         with self.correlated(step=f"to {to}"):
             asked = clock.monotonic()
             while True:
-                # Asked of the transport agent it booked the leg with (found among every resource agent at its start)
+                # Asked of its transport agent (found among every resource agent at its start)
                 round_ = await (initiator.call(elements, to=[self.carrier], seconds=settings.answer_seconds) if self.carrier
                                 else initiator.call(elements, key=b.EVERY_RESOURCE, seconds=settings.answer_seconds))
                 mine = [p for p in round_.proposals if p.sender == self.carrier]
@@ -522,11 +509,11 @@ class RecipeProduct(Agent):
             self.docked_at = None
             self.trace("transport", event="accepted", to=to, shuttle=self.shuttle)
             await round_.accept(proposal)
-            self.carrying, self.held_up, self.held_times = slot, False, {}
+            self.carrying, self.leg, self.held_up, self.held_times = slot, round_, False, {}
             try:
                 result = await round_.result(settings.step_seconds)
             finally:
-                self.carrying, self.held_up, self.held_times = None, False, {}
+                self.carrying, self.leg, self.held_up, self.held_times = None, None, False, {}
             if result is None or result.type != b.DONE:
                 return self._not_carried(to, "no result in time" if result is None else _why([result]))
             done = {e.get("idShort"): e.get("value") for c in result.elements for e in c.get("value") or []}
@@ -543,7 +530,7 @@ class RecipeProduct(Agent):
     async def choose_again(self, why: str) -> None:
         """Its shuttle held up on the way to the station booked for its next step (the dock taken): the step
         quoted again at every station; one that finishes it sooner by more than ``switch_share`` of the time
-        left (12.5) is chosen instead: the leg's booking given back (the transport agent stops the leg, its
+        left (12.5) is chosen instead: the leg cancelled (the transport agent stops it, its
         shuttle stays where it is) and the plan made again, from the quotes. Once per step: switched, it
         waits at the new station (the user, 3 Dec: live, a unit switched back and forth three times in 9 s)."""
         slot = self.carrying
@@ -568,7 +555,7 @@ class RecipeProduct(Agent):
                                  f"more than {self.settings.switch_share:.0%} of the time left sooner (12.5)",
                         step=slot.task.id, why=why, was=slot.agent)
             self.switched.add(slot.task.id)
-            await self.planner.give_back(leg_of(slot.task.id))
+            await self.leg.cancel()
 
     async def _fresh_travel(self) -> None:
         """The table's travel times as its transport agent quotes them (asked for Transporting to any station: it
@@ -669,7 +656,7 @@ class BlockWatch(Cyclic):
             agent.station_free(blocked)
             return
         agent.leave_out_blocked(blocked)
-        if blocked in {resource for _, resource, _ in agent.planner.bookings}:
+        if blocked == agent.planner.booked_at:
             agent.replan(f"{blocked} is blocked (a shuttle out of service on its dock)")
 
 
@@ -695,31 +682,17 @@ class Work(OneShot):
                 await agent.finish()
 
 
-class Renewals(Periodic):
-    """The tentative bookings renewed; a lapse, or a unit above in a slot, makes the plan again. Its shuttle
-    held up: the next step's station chosen again (``choose_again``)."""
-    matches = NOTHING
-    critical = False
-
-    async def run(self) -> None:
-        agent: RecipeProduct = self.agent
-        if agent.planner.booked:
-            why = await agent.planner.renew(agent.priority)
-            if why:
-                agent.replan(why)
-        if agent.held_up:
-            await agent.choose_again("still held up")
-
-
 class HeldWatch(Cyclic):
     """Its shuttle held up on the way to its next station (the transport agent's ``LegHeldUp``): that
-    station chosen again at once (``choose_again``); moving on again (``held=False``), no longer."""
+    station chosen again at once (``choose_again``), and every ``held_seconds`` while it is; moving on again (``held=False``), no longer."""
     matches = NOTHING
     critical = False
 
     async def run(self) -> None:
         agent: RecipeProduct = self.agent
-        event = await agent._held.get()
+        event = await agent._held.get(agent.settings.held_seconds if agent.held_up else None)
+        if event is None and agent.held_up:
+            await agent.choose_again("still held up")
         if event is None or event.data.get("unit") != agent.unit or agent.carrying is None:
             return
         if event.data.get("held") is False:
@@ -740,9 +713,8 @@ class Watch(Cyclic):
         event = await agent._events.get()
         if event is None:
             return
-        booked = {resource for _, resource, _ in agent.planner.bookings}
         source = str(event.data.get("agent") or event.source)
         if event.kind == MODULE_STATE and event.data.get("state") != "Execute":
             return                                       # a fault comes as ModuleFault; back in Execute: below
-        if event.kind in (RECONFIGURED, RELOCATED, MODULE_STATE, RESTOCKED) or source in booked:
+        if event.kind in (RECONFIGURED, RELOCATED, MODULE_STATE, RESTOCKED) or source == agent.planner.booked_at:
             agent.replan(f"{event.kind} from {source}")

@@ -1,10 +1,9 @@
 """Bookings with priority (mas-framework.md 5.4 to 5.6): a unit plans around the bookings of the units
-above it, never over one that is due or started; the answers to renew and confirm name the overlaps."""
+above it, never over one that is due or started; the answer to a booking names the overlaps, also when it is booked again."""
 import json
 
 from aaspire_mas.message import I40Message
-from aaspire_mas.protocols.bookings import (BOOK, BOOKED, BOOKING, MAKE_FIRM, RENEW, STARTED, BookingList, answer,
-                                            booked_of)
+from aaspire_mas.protocols.bookings import (BOOK, BOOKED, BOOKING, CANCEL, STARTED, BookingList, answer, booked_of)
 from aaspire_mas.protocols.planning import priority
 
 
@@ -15,18 +14,18 @@ def key(slack: float, unit: str) -> str:
 def test_a_unit_plans_over_the_bookings_of_units_below_it_that_are_not_due():
     bookings, now = BookingList(), 100.0
     low, high = key(50.0, "low"), key(5.0, "high")
-    booked, _ = bookings.book("low", "low-agent", "label", 110.0, 4.0, now, tentative=True, priority=low)
+    booked, _ = bookings.book("low", "low-agent", "label", 110.0, 4.0, now, priority=low)
     assert booked.above(high) is False and bookings.bookings[booked.id].above(json.dumps([2])) is True
     assert bookings.earliest(4.0, 108.0, now, "high", high) == 108.0          # the lower one gives way
     assert bookings.earliest(4.0, 108.0, now, "high") == 114.0                # without a priority: around it
     assert bookings.earliest(4.0, 108.0, now, "lower", key(90.0, "lower")) == 114.0   # a unit below: around it
     bookings.mark("low", "label", STARTED)
     assert bookings.earliest(4.0, 108.0, now, "high", high) == 114.0          # started: never taken over
-    bookings.book("other", "other-agent", "fill", now, 4.0, now, tentative=False, priority=low)
+    bookings.book("other", "other-agent", "fill", now, 4.0, now, priority=low)
     assert bookings.earliest(2.0, now, now, "high", high) == 104.0            # due now: never taken over
 
 
-def test_renew_and_confirm_name_the_bookings_that_overlap_now():
+def test_a_step_booked_again_takes_the_place_of_its_booking_and_names_the_ones_that_overlap_now():
     bookings, now = BookingList(), 100.0
 
     def message(type_, **values):
@@ -34,34 +33,17 @@ def test_renew_and_confirm_name_the_bookings_that_overlap_now():
             {"modelType": "Property", "idShort": k, "valueType": "xs:string", "value": str(v)} for k, v in values.items()],
             protocol=BOOKING)
     first = booked_of(answer(bookings, message(BOOK, Unit="low", Step="label", Start=110.0, Duration=4.0,
-                                               Tentative=True, Priority=key(50.0, "low")), now))
-    assert first is not None and first[1] == []
+                                               Priority=key(50.0, "low")), now))
+    assert first is not None and first[0].state == "firm" and first[1] == []
     over = booked_of(answer(bookings, message(BOOK, Unit="high", Step="label", Start=108.0, Duration=4.0,
-                                              Tentative=True, Priority=key(5.0, "high")), now))
+                                              Priority=key(5.0, "high")), now))
     assert [c.unit for c in over[1]] == ["low"]
-    renewed = answer(bookings, message(RENEW, BookingId=first[0].id), now + 1)
-    assert renewed.type == BOOKED and [c.unit for c in booked_of(renewed)[1]] == ["high"]
-    assert booked_of(renewed)[1][0].above(key(50.0, "low"))
-    confirmed = booked_of(answer(bookings, message(MAKE_FIRM, BookingId=first[0].id), now + 2))
-    assert confirmed[0].state == "firm" and [c.unit for c in confirmed[1]] == ["high"]
-
-
-def test_a_tentative_booking_lives_as_long_as_its_unit_renews_it_at_any_time_scale():
-    """A unit that renews every 0.5 s (a line run ten times faster) says so when it books: its booking
-    lives two periods without a renewal, not the list's 10 s; one that does not say lives 10 s."""
-    from aaspire_mas.protocols.bookings import RENEWALS, TTL
-    bookings, now = BookingList(), 100.0
-
-    def message(type_, **values):
-        return I40Message(type_, "unit-agent", "station", "c", [
-            {"modelType": "Property", "idShort": k, "valueType": "xs:string", "value": str(v)} for k, v in values.items()],
-            protocol=BOOKING)
-    fast = booked_of(answer(bookings, message(BOOK, Unit="fast", Step="fill", Start=110.0, Duration=4.0, Renew=0.5), now))[0]
-    plain = booked_of(answer(bookings, message(BOOK, Unit="plain", Step="cap", Start=120.0, Duration=4.0), now))[0]
-    assert fast.expires == now + RENEWALS * 0.5 and plain.expires == now + TTL
-    renewed = booked_of(answer(bookings, message(RENEW, BookingId=fast.id), now + 0.9))[0]
-    assert renewed.expires == now + 0.9 + RENEWALS * 0.5
-    assert {b.unit for b in bookings.live(now + 2.5)} == {"plain"}          # not renewed: gone after two periods
+    again = booked_of(answer(bookings, message(BOOK, Unit="low", Step="label", Start=110.0, Duration=4.0,
+                                               Priority=key(50.0, "low")), now + 1))
+    assert [c.unit for c in again[1]] == ["high"] and again[1][0].above(key(50.0, "low"))
+    assert sorted(b.unit for b in bookings.live(now + 1)) == ["high", "low"]
+    gone = answer(bookings, message(CANCEL, BookingId=again[0].id), now + 2)
+    assert gone.type == BOOKED and [b.unit for b in bookings.live(now + 2)] == ["high"]
 
 
 def test_the_priority_key_ranks_least_slack_then_least_work_then_release():

@@ -17,7 +17,8 @@ BIDDING = "https://admin-shell.io/vdi/2193/2/0/biddingprotocol"
 CALL, PROPOSAL, REFUSE, NOT_UNDERSTOOD = "callForProposal", "proposal", "refuseProposal", "notUnderstood"
 ACCEPT, REJECT = "acceptProposal", "rejectProposal"
 DONE, FAILED = "informConfirm", "failure"
-TYPES = (CALL, PROPOSAL, REFUSE, NOT_UNDERSTOOD, ACCEPT, REJECT, DONE, FAILED)
+CANCEL = "cancel"                                          # the accepted no longer wanted (VDI/VDE 2193-1, Table 2)
+TYPES = (CALL, PROPOSAL, REFUSE, NOT_UNDERSTOOD, ACCEPT, REJECT, DONE, FAILED, CANCEL)
 REQUESTER, PROVIDER = "serviceRequester", "serviceProvider"           # the roles in a bidding
 
 # Every resource agent: a product asks them all, and each decides from its own model whether it can do
