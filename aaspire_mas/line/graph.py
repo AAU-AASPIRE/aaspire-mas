@@ -39,7 +39,6 @@ from .bop import _required
 STRUCTURES = "ProcessStructures"         # the Process AAS's submodel of its possible structures (plan D77)
 STRUCTURE = "https://smartproductionlab.aau.dk/ProcessStructure/3/0"     # one of them, a collection in it
 BEFORE = "ProcessStructure"             # the one graph as a submodel, before D77: not read
-PROCESS_ASSET_TYPE = "https://smartproductionlab.aau.dk/Process"
 HANDLING = ("Occupying", "Releasing", "Transporting", "MoveToPosition", "Receiving")
 ALL, ANY = "All", "Any"
 END_TO_END = "EndToEnd"                 # an edge that orders the ends of its processes, not whether the second runs

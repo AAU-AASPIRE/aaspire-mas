@@ -67,7 +67,6 @@ def stations_by_pose(spec: dict, placed: dict[str, tuple[float, float, float] | 
 
 # The layout from the AASs ------------------------------------------------------------------------------------
 
-AUTO = "auto"                     # the route layout made from where the modules stand
 ENDS = {"Loading": "Infeed", "Unloading": "Outfeed"}     # the stations where units come onto the table and leave it
 
 

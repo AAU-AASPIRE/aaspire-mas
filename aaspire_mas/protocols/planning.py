@@ -38,7 +38,7 @@ release order only. Which is best is measured (12.4).
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import json
 from typing import Awaitable, Callable, Iterable
 

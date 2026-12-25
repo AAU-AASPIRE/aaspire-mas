@@ -46,13 +46,11 @@ from modreg.match import Capability, evaluate, offered, read
 from modreg.plancheck import at, children, number, resolve, semantic_ids, shell_of
 
 MEANS = "https://smartproductionlab.aau.dk/semantics"
-MODULE_TYPE = "Resource/Module"          # the end of a module's assetType
 PRODUCT_TYPE = "/Product"                # the end of a product type's
 PROCESS_TYPE = "/Process"                # the end of a Process AAS's
 SYSTEM_TYPE = "Resource/System"          # a line's, or the table's (a class below it)
 SHUTTLE_TYPE = "Resource/Component/Shuttle"
 TRANSPORTING = f"{MEANS}/Transporting"
-RECEIVING, RELEASING = f"{MEANS}/Receiving", f"{MEANS}/Releasing"
 HELD_BY, HOLDING, OCCUPANCY = f"{MEANS}/HeldBy", f"{MEANS}/Holding", f"{MEANS}/Occupancy"
 CUSTODY = {HOLDING}                      # what a capability no skill realizes may change
 IDTA = "https://admin-shell.io/idta"

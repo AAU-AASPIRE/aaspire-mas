@@ -143,11 +143,6 @@ class Stock:
             found.update(slot=self.slot, nest_number=NESTS[self.nest][0], nest_name=NESTS[self.nest][2])
         return found
 
-    @classmethod
-    def from_state(cls, name: str, kept: dict) -> "Stock":
-        fields = ("capacity", "level", "low", "collect", "nest", "skills", "calling")
-        return cls(name, **{k: kept[k] for k in fields if k in kept})
-
 
 def load(path: str | Path) -> dict[str, dict[str, Stock]]:
     """The stocks of each module from a YAML or JSON file: ``{module: {stock: {capacity, low, ...}}}``."""

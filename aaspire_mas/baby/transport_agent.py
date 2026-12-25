@@ -62,7 +62,6 @@ from aaspire_mas.protocols.travel import ANY_STATION, TravelLearning, travel_ele
 from .resource import required_of
 
 TRANSPORTING = "Transporting"
-DOCKED = "Docked"                     # (no longer published: the leg's informConfirm says it)
 SHUTTLE_FAULT = "ShuttleFault"        # a unit's shuttle is out of service: its unit cannot go on
 STATION_BLOCKED = "StationBlocked"    # a shuttle out of service stands on a station's dock: no one can dock there;
                                       # blocked=False: free again (the shuttle back in service)

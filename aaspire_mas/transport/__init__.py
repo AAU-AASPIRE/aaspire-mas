@@ -30,7 +30,6 @@ from ..keyexpr import concrete
 
 PUT, DELETE = "put", "delete"
 CONTROL, MESSAGE, DATA, TRACE = "control", "message", "data", "trace"
-PRIORITIES = (CONTROL, MESSAGE, DATA, TRACE)
 
 
 @dataclass(frozen=True)
