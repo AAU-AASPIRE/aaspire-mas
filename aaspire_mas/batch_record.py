@@ -256,6 +256,28 @@ async def save(order_id: str, journal, folder: Path, order: dict | None = None, 
     return path, findings
 
 
+def served(folder: Path) -> list:
+    """The routes that show the records in ``folder`` to a browser: GET /records, a list with the newest first, and each file."""
+    from aiohttp import web
+
+    async def listed(_request):
+        pages = sorted(folder.glob("*.html"), key=lambda p: p.stat().st_mtime, reverse=True)
+        rows = "".join(f'<tr><td><a href="/records/{html.escape(p.name)}">{html.escape(p.stem)}</a>'
+                       f"<td>{datetime.fromtimestamp(p.stat().st_mtime):%Y-%m-%d %H:%M}"
+                       f'<td><a href="/records/{html.escape(p.stem)}.aasx">AASX</a>' for p in pages)
+        return web.Response(content_type="text/html", text="<!doctype html><html lang=en><meta charset=utf-8><title>Batch records</title><style>"
+                            "body{font:15px/1.6 system-ui,sans-serif;max-width:800px;margin:2rem auto;padding:0 1rem}td{padding-right:2rem}</style>"
+                            f"<h1>Batch records</h1>{f'<table>{rows}</table>' if rows else '<p>None yet: one is written as an order ends.</p>'}</html>")
+
+    async def one(request):
+        name = request.match_info["name"]
+        path = folder / name
+        if not re.fullmatch(r"[\w.-]+\.(html|aasx)", name) or not path.is_file():
+            raise web.HTTPNotFound()
+        return web.FileResponse(path)
+    return [web.get("/records", listed), web.get("/records/{name}", one)]
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="python -m aaspire_mas.batch_record", description=__doc__.splitlines()[0])
     parser.add_argument("order", help="the order's AAS ID")

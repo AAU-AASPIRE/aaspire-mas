@@ -179,8 +179,10 @@ class Manager:
 
     async def _serve(self, port: int):
         """Orders over HTTP: POST /orders {"product", "quantity"} starts the product agents; GET /orders
-        is every product agent's steps so far."""
+        is every product agent's steps so far. The batch records written so far (``records``): GET /records."""
         from aiohttp import web
+
+        from ..batch_record import served
 
         async def post(request):
             try:
@@ -205,7 +207,7 @@ class Manager:
                                                                  for d in a.history]} for a in self.orders])
 
         app = web.Application()
-        app.add_routes([web.post("/orders", post), web.get("/orders", get)])
+        app.add_routes([web.post("/orders", post), web.get("/orders", get), *(served(self.records) if self.records is not None else [])])
         runner = web.AppRunner(app)
         await runner.setup()
         await web.TCPSite(runner, "0.0.0.0", port).start()

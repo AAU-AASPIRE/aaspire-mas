@@ -151,3 +151,34 @@ def test_what_people_did_to_the_line_is_in_the_record_and_how_a_failed_step_went
     [kept] = [e for e in aasx.read(package).shells() if e["assetAdministrationShells"][0]["id"] == ORDER]
     [listed] = next(s for s in kept["submodels"] if s["idShort"] == "LineEvents")["submodelElements"]
     assert len(listed["value"]) == 5
+
+
+def test_the_records_are_shown_to_a_browser_and_nothing_else_of_the_disk(tmp_path):
+    aiohttp = pytest.importorskip("aiohttp")
+    from aiohttp import web
+    folder = tmp_path / "records"
+    folder.mkdir()
+    (tmp_path / "secret.html").write_text("no")
+    (folder / "notes.txt").write_text("no")
+
+    async def main():
+        app = web.Application()
+        app.add_routes(batch_record.served(folder))
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        url = f"http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}/records"
+
+        async def get(session, path=""):
+            async with session.get(aiohttp.client.URL(url + path, encoded=True)) as answer:
+                return answer.status, await answer.text()
+        async with aiohttp.ClientSession() as session:
+            none = await get(session)
+            (folder / "42.html").write_text("the record")
+            found = none, await get(session), await get(session, "/42.html"), await get(session, "/notes.txt"), await get(session, "/..%2Fsecret.html")
+        await runner.cleanup()
+        return found
+    none, listed, record, notes, outside = asyncio.run(main())
+    assert "None yet" in none[1] and 'href="/records/42.html"' in listed[1] and record == (200, "the record")
+    assert notes[0] == outside[0] == 404
