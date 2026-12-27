@@ -72,6 +72,11 @@ The line's state is published (kept) on ``line/state`` for the web UI (zenoh-ts)
                                      table's transport agent's order (``agent``, default transport), in any state
                                      with "to": "service": to where a person takes it off the table, once it is empty
 
+    POST /line/module                {"agent": "stopperingmodule", "action": "recover", "by": ..., "why": ...}
+                                     one module let into the line again after it was plugged in or had a fault ("recover": it
+                                     homes its axis), taken out of it for a person ("take out") or given back ("put back"), in
+                                     any state of the line. Not under bt: there the order's recovery does it
+
     python -m aaspire_mas.gateway --connect tcp/localhost:7447 --http 8096      # where the line was left
     python -m aaspire_mas.gateway --connect tcp/localhost:7447 --state Idle      # a fresh line, Idle
     python -m aaspire_mas.gateway --http 8096 --orchestrator bt --controller http://localhost:8090
@@ -87,7 +92,7 @@ import sys
 import time
 
 from .behaviour_tree import ABORTED, EXECUTE, HELD, IDLE, RESETTING, STARTING, STOPPED, STOPPING, Tree
-from .governance import PAUSE, QUARANTINE, RESUME, order
+from .governance import PAUSE, PUT_BACK, QUARANTINE, RESUME, TAKE_OUT, order
 from .protocols.modules import ABORT, PRODUCTION, RECOVER, SET_MODE, STOP_MODULE, UNIT_MODES
 from .protocols.stock import REFILL, SET_STOCK
 
@@ -348,6 +353,21 @@ class Gateway:
         return self._answer(what, by, why, bool(answer.get("accepted")), "" if answer.get("accepted")
                             else str(answer.get("why", "")), [answer])
 
+    async def module(self, agent: str, action: str, by: str, why: str) -> dict:
+        """One module, a person's order to its agent: brought to Execute again (``recover``; its axis homes), taken out of
+        the line, or given back to it."""
+        what = f"{action} {agent}"
+        if not by or not why:
+            return self._answer(what, by, why, False, "it says who gives it and why")
+        if action not in (RECOVER, TAKE_OUT, PUT_BACK):
+            return self._answer(what, by, why, False, f"one of {RECOVER}, {TAKE_OUT}, {PUT_BACK}")
+        if self.orchestrator == "bt":
+            return self._answer(what, by, why, False, "under the behaviour tree a module comes back with the order's recovery (Orders)")
+        answer = await order(self.transport, agent, action, by, why, self.module_seconds if action == RECOVER else self.seconds)
+        answer = {"agent": agent, "action": action, **answer}
+        return self._answer(what, by, why, bool(answer.get("accepted")), "" if answer.get("accepted")
+                            else str(answer.get("why", "")), [answer])
+
     async def shuttle(self, shuttle, by: str, why: str, agent: str = "transport", to_service: bool = False) -> dict:
         """A shuttle out of service back in service (``back in service``, to the table's transport agent): a person
         cleared it (the isolator, the vial on it), in any state of the line. ``to_service``: to the place where a person takes
@@ -537,6 +557,12 @@ class Gateway:
                                       str(data.get("why", "")), data.get("arguments") if isinstance(data.get("arguments"), dict) else {})
             return web.json_response(answer, status=200 if answer["accepted"] else 409)
 
+        async def module(request):
+            data = await body(request)
+            answer = await self.module(str(data.get("agent", "")), str(data.get("action", "")), str(data.get("by", "")),
+                                       str(data.get("why", "")))
+            return web.json_response(answer, status=200 if answer["accepted"] else 409)
+
         async def shuttle(request):
             data = await body(request)
             answer = await self.shuttle(data.get("shuttle"), str(data.get("by", "")), str(data.get("why", "")),
@@ -560,6 +586,7 @@ class Gateway:
                         web.post("/line/skill", skill), web.post("/line/shuttle", shuttle),
                         web.options("/line/command", command), web.options("/line/orchestrator", orchestrator),
                         web.options("/line/stock", stock), web.options("/line/shuttle", shuttle),
+                        web.post("/line/module", module), web.options("/line/module", module),
                         web.post("/line/confirm", confirm), web.options("/line/confirm", confirm)])
         runner = web.AppRunner(app)
         await runner.setup()

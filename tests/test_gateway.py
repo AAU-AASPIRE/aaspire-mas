@@ -392,3 +392,30 @@ def test_a_shuttle_is_ordered_to_service_through_the_gateway(monkeypatch):
     assert sent["accepted"] and sent["command"] == "to service shuttle 2"
     assert on_its_way["service"] is True and on_its_way["to_service"] == [2] and on_its_way["out"] == []
     assert there["to_service"] == [] and there["at_service"] == [2] and there["out"] == [2]
+
+
+def test_a_person_lets_one_module_back_into_the_line_and_takes_it_out():
+    from aaspire_mas.protocols.modules import ABORTED as MODULE_ABORTED
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            module, agent = await one_module()
+            gateway = Gateway(runtime.transport, state=EXECUTE)
+            state = lambda: gateway.machines()                                            # noqa: E731
+            out = await gateway.module("filler", "take out", "Kim", "its needle is changed")
+            taken = (await state())[0]
+            early = await gateway.module("filler", "recover", "Kim", "ready")
+            back = await gateway.module("filler", "put back", "Kim", "needle changed")
+            module.fault(MODULE_ABORTED, "a jam")
+            await until(runtime.clock, lambda: not agent.available or agent.module.state == MODULE_ABORTED, 5)
+            recovered = await gateway.module("filler", "recover", "Kim", "the jam removed")
+            after = (await state())[0]
+            refused = [await gateway.module("filler", "recover", "Kim", ""), await gateway.module("filler", "abort", "Kim", "to try")]
+            gateway.orchestrator = "bt"
+            refused.append(await gateway.module("filler", "recover", "Kim", "to try"))
+            return out, taken, early, back, recovered, after, refused, gateway.commands
+    out, taken, early, back, recovered, after, refused, commands = run(main(), SimClock())
+    assert out["accepted"] and taken["taken_out"] and not early["accepted"] and "taken out" in early["refused"]
+    assert back["accepted"] and recovered["accepted"] and (after["state"], after["taken_out"]) == ("Execute", False)
+    assert [r["accepted"] for r in refused] == [False] * 3 and "Orders" in refused[2]["refused"]
+    assert {c["by"] for c in commands} == {"Kim"} and commands[-1]["command"] in ("take out filler", "recover filler")
