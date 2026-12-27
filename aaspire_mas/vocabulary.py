@@ -159,6 +159,9 @@ CONCEPTS = {c.name: c for c in [
     Concept("Deviations", "What did not go as asked for the unit.", COLLECTION),
     Concept("Deviation", "A deviation: its kind, the step, what happened and the journal entry.", COLLECTION),
     Concept("DeviationKind", "step failed, nobody (no resource for a step), quarantine, late, ...", STRING),
+    Concept("LineEvents", "What happened to the line while a batch was made, beside its steps.", COLLECTION),
+    Concept("LineEvent", "A person's order to the line, or a change of a module or the table: when, by whom, what, why, "
+            "and the journal entry.", COLLECTION),
 ]}
 
 # (idShort, model type) → concept; an idShort alone where its model type does not matter

@@ -111,3 +111,43 @@ def test_an_order_without_units_has_no_record():
 
 def test_a_unit_still_on_the_line_is_said():
     assert "not released" in batch_record.with_images(unit(1, True, released=False), store().get)[2][0]
+
+
+def test_what_people_did_to_the_line_is_in_the_record_and_how_a_failed_step_went_on():
+    from modreg import aasx
+
+    def entry(agent, kind, time, **said):
+        return {"agent": agent, "run": "r", "seq": round(time * 100), "kind": kind, "time": time, **said}
+    entries = [entry(a, "control", 105.0 + i / 10, action="hold", by="op1", why="a glove fell", accepted=True) for i, a in enumerate("abcde")]
+    entries += [entry("stopperingmodule", "module", 102.0, event="disconnected", why="unreachable"),
+                entry("stopperingmodule", "module", 103.0, event="unit mode", mode="Production"),
+                entry("stopperingmodule", "control", 110.0, action="recover", by="op2", why="plugged in", accepted=True),
+                entry("stopperingmodule", "module", 111.0, event="state", before="Stopped", state="Execute"),
+                entry("stopperingmodule", "control", 112.0, action="jump", by="op2", why="to try", accepted=False, refused="not taken"),
+                entry("stopperingmodule", "control", 99.0, action="stop", by="op1", why="before the batch", accepted=True)]
+    uuid = "00000001-0000-4000-8000-000000000000"
+    base = {"kind": "unit", "agent": "vial-1", "run": "r", "unit": f"urn:uuid:{uuid}", "instance": f"{TYPE}#{uuid}", "batch_id": ORDER}
+    told = [{"event": "admitted", "time": 100.0},
+            {"event": "step", "node": "Stoppering", "outcome": "failed", "resource": "stopperingmodule", "start": 101.0, "end": 102.0},
+            {"event": "step", "node": "Stoppering", "outcome": "done", "resource": "stoppering2module", "start": 104.0, "end": 119.0},
+            {"event": "released", "time": 130.0, "outcome": "done"}]
+    environment = next(iter(units.rebuild({**base, **e, "seq": i} for i, e in enumerate(told, 1)).values()))
+    order = {"assetAdministrationShells": [{"modelType": "AssetAdministrationShell", "id": ORDER, "idShort": "Order42",
+                                            "assetInformation": {"assetKind": "Instance", "globalAssetId": f"{ORDER}/asset"}}],
+             "submodels": []}
+
+    async def main():
+        journal = MemoryJournal()
+        for e in entries:
+            await journal._insert(e)
+        await journal._keep_instance(units.document(environment))
+        return await batch_record.line_events(journal, 100.0, 130.0), await batch_record.make(ORDER, journal, order, get=store().get)
+    events, (package, page, findings) = asyncio.run(main())
+    assert findings == [] and order["submodels"] == []                                 # (the order given is not changed)
+    assert [(e["who"], e["what"], len(e["at"])) for e in events] == [
+        ("stopperingmodule", "disconnected", 1), ("op1", "hold", 5), ("op2", "recover", 1),
+        ("stopperingmodule", "Stopped to Execute", 1), ("op2", "jump", 1)]
+    assert "a glove fell" in page and "5 agents" in page and "(refused)" in page and "done again by stoppering2module" in page
+    [kept] = [e for e in aasx.read(package).shells() if e["assetAdministrationShells"][0]["id"] == ORDER]
+    [listed] = next(s for s in kept["submodels"] if s["idShort"] == "LineEvents")["submodelElements"]
+    assert len(listed["value"]) == 5
