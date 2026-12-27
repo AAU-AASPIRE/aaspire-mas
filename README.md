@@ -16,6 +16,10 @@ A unit whose inspection did not pass drops its remaining steps and looks for the
 its AAS says NOK. To see it: `--reject-every N` in simulation, or the inspection module's skills `FailNext` and `FailEvery`,
 run between two units through the gateway (`POST /line/skill`).
 
+With `--records <folder>` (and `--mongo`) an order that ends leaves its batch record there: one AASX file with the order's and
+its units' AASs and the inspection images in it, and the same as a page to read. Later or by hand:
+`python -m aaspire_mas.batch_record <order AAS ID> --mongo <url>`.
+
 ```powershell
 python -m pip install -e ".[test]"
 python -m aaspire_mas --aas http://localhost:8081 --mqtt localhost:1883     # an agent per module, started on the AAS server's events; Zenoh on :7447

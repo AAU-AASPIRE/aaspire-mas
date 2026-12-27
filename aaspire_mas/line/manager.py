@@ -104,7 +104,7 @@ class Manager:
                  supervisor: Supervisor | None = None, stocks: dict[str, dict[str, Stock]] | None = None,
                  table: str | None = None, shuttles: int = 3, driver=None, at: dict[str, str] | None = None,
                  threaded: bool = False, hands_off: float = 0.0, layout: dict | None = None,
-                 reject_every: int = 0, journal=None):
+                 reject_every: int = 0, journal=None, records=None):
         """``stocks``: what each module's skills use up or fill, by its AAS's idShort (``--stock``). ``table``: the
         planar table's route layout (planar-controller's): one transport agent carries the units on its shuttles
         (``driver``: the PMC, connected; else planar's simulated table with ``shuttles``), the modules at the
@@ -112,7 +112,8 @@ class Manager:
         in service takes no leg for ``hands_off`` seconds. ``table`` ``auto``: the layout made from the AASs (``layout``:
         one made already, which the shuttles were brought to). ``reject_every``: with the simulated executor, every
         nth unit does not pass its inspection. ``journal``: the journal's store (``JournalStore``), asked how much of an
-        order that was interrupted is made."""
+        order that was interrupted is made. ``records``: the folder each order's batch record is written to as it
+        ends, with its images (``batch_record``; it needs the journal)."""
         self.server, self.runtime, self.supervisor = AasServer(server), runtime, supervisor
         self.table, self.shuttle_count, self.driver, self.at, self.threaded = table, shuttles, driver, dict(at or {}), threaded
         self.hands_off = hands_off
@@ -126,6 +127,7 @@ class Manager:
         self.table_env: dict | None = None                # the table's AAS: how its shuttles move, its travel formula
         self.stocks = stocks or {}
         self.journal, self._journal_open = journal, False
+        self.records = records
         self.other: str | None = None                     # the orchestrator in charge, if it is not this one
         self.executor_for = executor_kind(executor, server, reject_every)
         self.simulated = executor == "simulated"          # then a reconfiguration is simulated too
@@ -640,6 +642,19 @@ class Manager:
         complete = before and all(getattr(u, "complete", False) for u in batch.units) and len(batch.units) == batch.quantity
         while not await self._order_status(information, COMPLETED if complete else FAILED):
             await asyncio.sleep(self.every)
+        if self.records is not None and self.journal is not None:
+            await self._write_record(batch.batch_id)
+
+    async def _write_record(self, order_id: str) -> None:
+        """The order's batch record; what goes wrong is said, the line goes on."""
+        from ..batch_record import WAIT, save
+        try:
+            await self._made(order_id)                            # the journal open
+            order = await asyncio.to_thread(self.server.environment, order_id)
+            path, findings = await save(order_id, self.journal, self.records, order, wait=WAIT)
+            print(f"agent manager: batch record {path}" + (f", to look into: {'; '.join(findings)}" if findings else ""), flush=True)
+        except Exception as e:                                     # noqa: BLE001 (no store, no disk, not a valid AAS)
+            print(f"agent manager: no batch record of {order_id}: {type(e).__name__}: {e}", flush=True)
 
     async def _order_status(self, information: dict, status: str) -> bool:
         """The order's status written to its AAS; False if the server did not answer (to try again)."""

@@ -6,6 +6,7 @@ offer loading and unloading."""
 import asyncio
 from dataclasses import replace
 import json
+import time
 from pathlib import Path
 import sys
 
@@ -494,6 +495,38 @@ def test_an_order_under_way_when_the_agents_stopped_is_released_again_by_a_perso
     assert batch.quantity == 5 - ended and [u.address.rpartition("-")[2] for u in batch.units] == [str(n) for n in range(begun + 1, begun + batch.quantity + 1)]
     assert sum(d["status"] == "OK" for d in journal.units.values()) == 5
     assert [v for _, v in server.written] == ["InProduction", "Interrupted", "Released", "InProduction", "Completed"]
+
+
+def test_an_order_that_ends_has_its_batch_record_written(line, tmp_path):
+    pytest.importorskip("aaspire_mas.baby.planar_port", reason="planar-controller is not beside aaspire-mas",
+                        exc_type=ImportError)
+    from aaspire_mas.journal import JournalTracer, MemoryJournal, Recorder
+    from aaspire_mas.supervisor import Child, Supervisor
+    order = order_aas(VIAL["assetAdministrationShells"][0]["id"], 2)
+    order["assetAdministrationShells"][0]["assetInformation"]["globalAssetId"] = "https://smartproductionlab.aau.dk/orders/o-1"
+    server, journal = order_line(line, order), MemoryJournal()
+
+    async def main():
+        async with Runtime(tracer=JournalTracer()) as runtime:
+            supervisor = Supervisor()
+            await supervisor.start()
+            await supervisor.supervise(Child("recorder", lambda previous: Recorder(journal)))
+            manager = order_manager(server, supervisor, journal=journal, records=tmp_path)
+            await manager.start()
+            try:
+                await manager.sync()
+                await asyncio.wait_for(manager.batches[0].done.wait(), 3600)
+                for _ in range(400):                                  # its files are written by a thread, in real time
+                    if list(tmp_path.glob("*.html")):
+                        break
+                    await asyncio.to_thread(time.sleep, 0.05)
+            finally:
+                await manager.stop()
+    run(main(), SimClock())
+    written, = tmp_path.glob("*.aasx")
+    page = written.with_suffix(".html").read_text(encoding="utf-8")
+    assert "2 units: 2 OK" in page and "To look into" not in page
+    assert server.written[-1] == ("Status", "Completed")
 
 
 def test_while_the_other_orchestrator_is_in_charge_the_agents_take_no_order(line):

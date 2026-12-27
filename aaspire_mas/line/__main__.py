@@ -39,6 +39,7 @@ import argparse
 import asyncio
 import json
 import os
+from pathlib import Path
 import socket
 import sys
 
@@ -164,7 +165,8 @@ async def _main(args, driver) -> int:
                           table=args.table, shuttles=args.shuttles, driver=driver,
                           at=dict(a.split("=", 1) for a in args.at), threaded=driver is not None,
                           hands_off=args.hands_off if driver is not None else 0.0, layout=args.layout,
-                          reject_every=args.reject_every, journal=MongoJournal(args.mongo) if args.mongo else None)
+                          reject_every=args.reject_every, journal=MongoJournal(args.mongo) if args.mongo else None,
+                          records=args.records)
         await manager.start()                                         # 4. resource agents, the order agent
         streaming = None
         if args.table_mqtt and manager.transport is not None:         # the table for the web UI's live view
@@ -221,6 +223,8 @@ def main(argv=None) -> int:
     parser.add_argument("--http", type=int, help="take orders over HTTP on this port as well (POST /orders, GET /orders)")
     parser.add_argument("--mongo", help="run the recorder here, the journal in this MongoDB (e.g. mongodb://localhost:27017)")
     parser.add_argument("--journal", action="store_true", help="publish the trace to a recorder in another process")
+    parser.add_argument("--records", type=Path, help="with --mongo: write each order's batch record to this folder as it ends, "
+                        "with its inspections' images (aaspire_mas.batch_record)")
     parser.add_argument("--trace", help="write every agent's trace to this file as well (JSON lines)")
     parser.add_argument("--policy", help="the line's policy, a JSON file (mode, qualified, validated, approved, ranges)")
     parser.add_argument("--no-line-watch", action="store_true", help="another process's supervisor watches the line")
