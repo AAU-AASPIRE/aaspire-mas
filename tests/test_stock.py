@@ -23,13 +23,13 @@ def test_a_supply_runs_out_and_a_collection_fills_slot_by_slot():
     assert stoppers.level == 7
 
     infeed = Stock("Containers", nest="vial-18")
-    assert infeed.capacity == NESTS["vial-18"][1] == 12
+    assert infeed.capacity == NESTS["vial-18"][1] == 25
     assert [infeed.slot for _ in range(3) if infeed.take() or True] == [2, 3, 4]    # slot 1 taken first
     outfeed = Stock("Finished", nest="syringe", collect=True, low=1)
-    assert (outfeed.capacity, outfeed.level, outfeed.slot, outfeed.call) == (21, 0, 1, "TakeAway")
-    for _ in range(20):
+    assert (outfeed.capacity, outfeed.level, outfeed.slot, outfeed.call) == (25, 0, 1, "TakeAway")
+    for _ in range(24):
         outfeed.take()
-    assert outfeed.calling and outfeed.slot == 21 and not outfeed.empty
+    assert outfeed.calling and outfeed.slot == 25 and not outfeed.empty
     outfeed.take()
     assert outfeed.empty
     outfeed.refill()                                    # emptied
@@ -49,7 +49,7 @@ def test_a_stock_turned_off_never_runs_out_and_a_change_starts_it_afresh():
     nest = Stock("Containers", nest="vial-18")
     nest.take()
     nest.change(nest="cartridge")                       # another product's nest: full again
-    assert (nest.capacity, nest.level, nest.slot) == (21, 21, 1)
+    assert (nest.capacity, nest.level, nest.slot) == (25, 25, 1)
     with pytest.raises(ValueError):
         Stock("x", nest="tray-99")
     with pytest.raises(ValueError):
@@ -62,7 +62,7 @@ def test_the_stocks_are_read_from_a_file(tmp_path):
                     "Unloading: {Finished: {nest: vial-10, collect: true, skills: [Unloading]}}\n", encoding="utf-8")
     found = load(path)
     assert found["Stoppering"]["Stoppers"].capacity == 7
-    assert (found["Unloading"]["Finished"].capacity, found["Unloading"]["Finished"].skills) == (21, ["Unloading"])
+    assert (found["Unloading"]["Finished"].capacity, found["Unloading"]["Finished"].skills) == (25, ["Unloading"])
 
 
 def test_a_module_out_of_stock_is_not_used_until_it_is_refilled():
@@ -114,4 +114,4 @@ def test_a_nest_gives_the_robot_its_slot_and_an_agent_restarted_goes_on_counting
             return slot, again.stock_state()["Containers"]
     slot, state = run(main(), SimClock())
     assert slot == {"Slot": 5.0}
-    assert (state["level"], state["slot"], state["nest_number"]) == (8, 5, 1)
+    assert (state["level"], state["slot"], state["nest_number"]) == (21, 5, 1)

@@ -93,7 +93,7 @@ def test_a_vial_without_the_inspections_results_is_never_released(modules):
 
 
 def test_the_stocks_are_counted_and_the_unloading_robot_given_its_nest_slot(modules):
-    """Stoppering with 5 stoppers, Unloading's nest of 12 vials (18 mm) half full: one vial takes one
+    """Stoppering with 5 stoppers, Unloading's nest of 25 vials with 6 in it: one vial takes one
     stopper and the nest's next free slot, which the skill's Start takes (Slot, Nest) as the robot's does."""
     from aaspire_mas.line.aas import at, skill_element, start_inputs
     from aaspire_mas.protocols.stock import Stock

@@ -26,7 +26,7 @@ collection filled from slot 1 on.
 A stock is configured per module (``--stock``, a YAML or JSON file, ``load``)::
 
     Stoppering: {Stoppers: {capacity: 7, low: 2}}
-    Loading:    {Containers: {nest: vial-18}}            # capacity from the nest: 12
+    Loading:    {Containers: {nest: vial-18}}            # capacity from the nest: 25
     Unloading:  {Finished: {nest: vial-18, collect: true}}
 """
 from __future__ import annotations
@@ -41,10 +41,10 @@ REPLENISH, TAKE_AWAY = "Replenish", "TakeAway"
 
 # The nests the robots pick from and place in: their number in the robot program (AAS_PRODUCT) and slots.
 NESTS: dict[str, tuple[int, int, str]] = {
-    "vial-18":   (1, 12, "12 vials, 18 mm"),
-    "vial-10":   (2, 21, "21 vials, 10 mm"),
-    "syringe":   (3, 21, "21 prefilled syringes"),
-    "cartridge": (4, 21, "21 cartridges"),
+    "vial-18":   (1, 25, "25 big vials, 19 mm"),
+    "vial-10":   (2, 25, "25 small vials, 12 mm"),
+    "syringe":   (3, 25, "25 prefilled syringes"),
+    "cartridge": (4, 25, "25 cartridges"),
 }
 
 
