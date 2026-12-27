@@ -13,7 +13,7 @@ carrying its quote (VDI/VDE 2193-1 Table 2: query-ref, inform; a quote binds not
 | EarliestStart | from the resource's booking list (seconds since the epoch) |
 | Duration | the step's expected duration on this resource (seconds) |
 | Setup | a reconfiguration's time first (seconds) |
-| Station | where a shuttle hands the unit over (x, y, rz) |
+| Dock | where a shuttle hands the unit over (x, y, rz) |
 | ValidUntil | a stale quote dies by itself |
 | Busy | the windows (Range: start, end) the resource plans this unit around: its bookings and its step running |
 
@@ -45,7 +45,7 @@ class Quote:
     earliest: float = 0.0
     duration: float = 0.0
     setup: float = 0.0
-    station: tuple[float, float, float] | None = None
+    dock: tuple[float, float, float] | None = None
     valid_until: float = 0.0
     reasons: list[str] = field(default_factory=list)
     busy: list[tuple[float, float]] | None = None    # None: not said (only ``earliest`` is known)
@@ -85,9 +85,9 @@ class Quote:
                 for i, (a, z) in enumerate(self.busy)]})
         if self.covers:
             values.append(_prop("Covers", ",".join(self.covers)))
-        if self.station is not None:
-            values.append({"modelType": "SubmodelElementCollection", "idShort": "Station",
-                           "value": [_prop(n, v, "xs:double") for n, v in zip(("X", "Y", "Rz"), self.station)]})
+        if self.dock is not None:
+            values.append({"modelType": "SubmodelElementCollection", "idShort": "Dock",
+                           "value": [_prop(n, v, "xs:double") for n, v in zip(("X", "Y", "Rz"), self.dock)]})
         return {"modelType": "SubmodelElementCollection", "idShort": "Quote", "value": values}
 
     @classmethod
@@ -108,12 +108,12 @@ class Quote:
                 return float(e.get("value"))
             except (TypeError, ValueError):
                 return e.get("value")
-        station = values.get("Station")
+        dock = values.get("Dock")
         busy = values.get("Busy")
         return cls(text("Kind"), text("Resource"), text("Agent"), text("Skill"),
                    {e["idShort"]: typed(e) for e in (values.get("Arguments") or {}).get("value") or []},
                    number("EarliestStart"), number("Duration"), number("Setup"),
-                   tuple(float(e["value"]) for e in station["value"]) if station else None, number("ValidUntil"),
+                   tuple(float(e["value"]) for e in dock["value"]) if dock else None, number("ValidUntil"),
                    [str(e.get("value")) for e in (values.get("Reasons") or {}).get("value") or []],
                    [(float(w["min"]), float(w["max"])) for w in busy.get("value") or []] if busy is not None else None,
                    [c for c in text("Covers").split(",") if c])

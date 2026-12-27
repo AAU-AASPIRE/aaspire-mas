@@ -1,14 +1,14 @@
 """The negotiated line on the planar table, in simulated time, over a set of scenarios (the lab's table and
 the simulator's; 6 and 9 units on 3 shuttles; shuttles as fast as planned and 1.5 times slower; a stoppering
-station failing): each run 5 times (the units' ids break priority ties), one line of means each. How the transport
+module failing): each run 5 times (the units' ids break priority ties), one line of means each. How the transport
 agent's refinements were judged (the design log, 1 Dec; with two fillers until 11 Dec, now one filler and two
-stoppering stations).
+stoppering modules).
 
     python -m aaspire_mas.baby.planned_bench [label]       # appends to planned-bench.jsonl
     BENCH_MOTION='{"speed": 1.0, "accel": 4.0}' python -m aaspire_mas.baby.planned_bench fast
 
 Measures: makespan; mean flow time; how long a filled vial waits open; metres travelled; seconds shuttles
-wait with stations still to go, and of it standing on a station's dock; faults recovered (obstacle stops).
+wait with docks still to go, and of it standing on a dock; faults recovered (obstacle stops).
 """
 import asyncio
 import json
@@ -32,8 +32,8 @@ SCENARIOS = [  # (table, units, shuttles, slow, fail_stop)
 
 def driver_for(table, shuttles, slow):
     spec = pl.routes(table)
-    inf = spec["stations"]["Infeed"]
-    places = [inf["dock"][:2]] + inf.get("queue", [])
+    inf = spec["docks"]["Infeed"]
+    places = [inf["point"][:2]] + inf.get("queue", [])
     poses = {k + 1: (p[0] / 1000, p[1] / 1000, 0.0) for k, p in enumerate(places[:shuttles])}
 
     class Slow(SimDriver):

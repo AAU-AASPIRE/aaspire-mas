@@ -153,15 +153,15 @@ def test_an_abort_while_a_module_is_brought_up_at_its_agents_start_wins():
             gateway = Gateway(runtime.transport, state=IDLE)
             await gateway.publish()
             module = SimulatedModule(state=STOPPED, seconds=5.0)
-            station = SkillResource("filler", [Skill("Fill", 4.0)], module=module)
-            starting = asyncio.ensure_future(station.start())
+            agent = SkillResource("filler", [Skill("Fill", 4.0)], module=module)
+            starting = asyncio.ensure_future(agent.start())
             await runtime.clock.sleep(1)                                 # its order does not reach the agent yet
             assert (await gateway.command("abort", "test", "a person in the cell"))["accepted"]
             await starting
             await runtime.clock.sleep(1)
-            seen = module.state, station.module_ok
+            seen = module.state, agent.module_ok
             assert (await gateway.command("reset", "test", "clear"))["accepted"]
-            return seen, station.module_ok
+            return seen, agent.module_ok
     seen, after = run(main(), SimClock())
     assert seen == (ABORTED, False) and after
 

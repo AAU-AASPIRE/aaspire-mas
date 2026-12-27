@@ -1,4 +1,4 @@
-"""A station's agent with a module it holds (``ModuleResource`` on ``HeldModule``), against a fake module
+"""A module's agent with a module it holds (``ModuleResource`` on ``HeldModule``), against a fake module
 server that answers as ModLib does (occupation by session, the PackML commands, a skill Dose with a Volume
 and a Weight), behind modlink's own ``Link`` and ``Module``: the agent occupies its module while it is
 ready, runs its steps on it, occupies it again after a reconnect (Taken if another session got it), lets
@@ -198,7 +198,7 @@ def test_a_failed_skill_fails_the_step():
             await line.resources["filler"].stop()
             return batch.units[0]
     unit = run(main())
-    assert unit.history[0].outcome == "failed"           # (the unit does not ask the same station again)
+    assert unit.history[0].outcome == "failed"           # (the unit does not ask the same module again)
     assert "ended Failed" in unit.history[0].detail
 
 

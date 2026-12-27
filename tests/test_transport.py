@@ -1,5 +1,5 @@
 """Transport on the example line: the planar table's shuttles bid for Transporting as the modules bid
-for their steps. The product agent has the vial carried to each module's station (its transfer point
+for their steps. The product agent has the vial carried to each module's dock (its transfer point
 on the table, from the AASs) before it accepts the module's proposal. Custody (vocabulary 0.7): a
 shuttle with room receives the vial, only the shuttle that has it transports it, and it releases it
 at the end; every call goes to every agent and the shuttles' constraints decide. Three vials at once
@@ -19,7 +19,7 @@ sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(ROOT / "aseptic-li
 
 import example_line                                                         # noqa: E402
 from aaspire_mas import Runtime, SimClock, run                               # noqa: E402
-from aaspire_mas.line.aas import (HOLDING, OCCUPANCY, Offer, is_module, offer, request, station,      # noqa: E402
+from aaspire_mas.line.aas import (HOLDING, OCCUPANCY, Offer, is_module, offer, request, dock_point,      # noqa: E402
                             transport_request)
 from aaspire_mas.line.execute import SimulatedExecutor                             # noqa: E402
 from aaspire_mas.line.product import RECEIVE, RELEASE, TRANSPORT, ProductAgent     # noqa: E402
@@ -31,17 +31,17 @@ def line():
     resources, products = example_line.build()
     modules = {k: v for k, v in resources.items() if is_module(v)}
     placed = [*modules.values(), example_line.table(), example_line.line(resources)]
-    return modules, example_line.shuttles(), {name: station(placed, name) for name in modules}, products
+    return modules, example_line.shuttles(), {name: dock_point(placed, name) for name in modules}, products
 
 
 async def produce(line, product: str, count: int):
-    modules, shuttles, stations, products = line
+    modules, shuttles, docks, products = line
     async with Runtime():
         executors = {name: SimulatedExecutor(0.1) for name in [*modules, *shuttles]}
         agents = []
         for name, env in [*modules.items(), *shuttles.items()]:
             agent = ResourceAgent(name.lower(), env, lambda env, n=name: executors[n])
-            agent.station = stations.get(name)
+            agent.dock = docks.get(name)
             agents.append(agent)
         for agent in agents:
             await agent.start()
@@ -84,14 +84,14 @@ def test_custody_lapses_when_the_product_agent_is_not_heard_from(line):
 
 
 def test_the_vial_is_carried_to_each_module_by_one_shuttle(line):
-    _, _, stations, _ = line
-    assert stations["FillingModule"] == (240.0, 660.0, 0.0) and stations["StopperingModule"] == (600.0, 660.0, 0.0)
+    _, _, docks, _ = line
+    assert docks["FillingModule"] == (240.0, 660.0, 0.0) and docks["StopperingModule"] == (600.0, 660.0, 0.0)
     made, executors, holding = run(produce(line, "Vial2mL", 1), SimClock())
     history = made[0].history
     assert made[0].done, [(d.step, d.outcome, d.detail) for d in history]
     expected = [RECEIVE]
     for step in ("Filling", "Stoppering", "Capping", "Inspection"):
-        if stations[f"{step}Module"] is not None:
+        if docks[f"{step}Module"] is not None:
             expected.append(TRANSPORT)
         expected.append(step)
     assert [d.step for d in history] == expected + [RELEASE]

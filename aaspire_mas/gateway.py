@@ -52,9 +52,14 @@ The line's state is published (kept) on ``line/state`` for the web UI (zenoh-ts)
     GET  /line                       the state, the mode, the orchestrator, the agents by kind, each machine's
                                      state and mode (a module's agent, the table), the last commands; under bt also bt-controller's
                                      state and batch, and the orders that are Checked or run
+    GET  /line/units                 under bt: where each unit is, what it waits for and since when, whose turn comes next at each
+                                     module, the last schedules (bt-controller's /units); 409 under mas, 503 with the reason
+                                     where bt-controller does not say
     POST /line/command               {"command": "hold", "by": "operator", "why": "..."}
                                      {"command": "start", "order": 78, ...}: under bt, the Checked order to release
                                      {"command": "mode", "mode": "Manual", "by": "operator", "why": "BCO"}
+    POST /line/confirm               {"call": "urn:uuid:...", "by": "...", "why": "..."}: under bt, a person has looked at the
+                                     resource of a call that got no answer
     POST /line/orchestrator          {"orchestrator": "bt", "by": "...", "why": "..."}
     POST /line/stock                 {"agent": "stoppering", "action": "refill", "arguments": {"count": 7}, "by": ..., "why": ...}
                                      a module's stock refilled or changed ("stock": capacity, low, nest, level), in
@@ -357,6 +362,18 @@ class Gateway:
         return self._answer(what, by, why, bool(answer.get("accepted")), "" if answer.get("accepted")
                             else str(answer.get("why", "")), [answer])
 
+    async def confirm(self, call: str, by: str, why: str) -> dict:
+        """Under ``bt``: a person has looked at the resource of a call that got no answer (bt-controller's Confirm): the release
+        of its unit waits for it no longer."""
+        what = f"confirm {call}"
+        if not by or not why:
+            return self._answer(what, by, why, False, "it says who gives it and why")
+        if self.orchestrator != "bt" or self.tree is None:
+            return self._answer(what, by, why, False, "the behaviour tree is not in charge of the line")
+        refused, release = await self.tree.confirm(call)
+        entry = self._answer(what, by, why, not refused, refused)
+        return {**entry, **({"release": release} if release else {})}
+
     async def _abort_orders(self, by: str, why: str, found: dict) -> list[dict]:
         """Units and batches paused, every machine aborted at once."""
         return (await self._orders((PRODUCT, BATCH), PAUSE, by, why, found)
@@ -484,6 +501,12 @@ class Gateway:
             return web.json_response({**self.view(), "agents": agents,
                                       "machines": [m for m in await self.machines() if m["agent"] in alive]})
 
+        async def units(request):
+            if self.orchestrator != "bt" or self.tree is None:
+                return web.json_response({"error": "the behaviour tree is not in charge of the line"}, status=409)
+            status, found = await self.tree.units()
+            return web.json_response(found, status=status)
+
         async def body(request) -> dict:
             try:
                 data = await request.json()
@@ -520,6 +543,11 @@ class Gateway:
                                         str(data.get("agent") or "transport"), str(data.get("to") or "") == "service")
             return web.json_response(answer, status=200 if answer["accepted"] else 409)
 
+        async def confirm(request):
+            data = await body(request)
+            answer = await self.confirm(str(data.get("call", "")), str(data.get("by", "")), str(data.get("why", "")))
+            return web.json_response(answer, status=200 if answer["accepted"] else 409)
+
         @web.middleware
         async def cors(request, handler):                # the web UI is served from another origin
             response = web.Response() if request.method == "OPTIONS" else await handler(request)
@@ -527,11 +555,12 @@ class Gateway:
                                      "Access-Control-Allow-Methods": "GET, POST, OPTIONS"})
             return response
         app = web.Application(middlewares=[cors])
-        app.add_routes([web.get("/line", line), web.post("/line/command", command),
+        app.add_routes([web.get("/line", line), web.get("/line/units", units), web.post("/line/command", command),
                         web.post("/line/orchestrator", orchestrator), web.post("/line/stock", stock),
                         web.post("/line/skill", skill), web.post("/line/shuttle", shuttle),
                         web.options("/line/command", command), web.options("/line/orchestrator", orchestrator),
-                        web.options("/line/stock", stock), web.options("/line/shuttle", shuttle)])
+                        web.options("/line/stock", stock), web.options("/line/shuttle", shuttle),
+                        web.post("/line/confirm", confirm), web.options("/line/confirm", confirm)])
         runner = web.AppRunner(app)
         await runner.setup()
         await web.TCPSite(runner, host, port).start()

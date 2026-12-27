@@ -1,7 +1,7 @@
-"""How long a unit takes to get from one station to another on the planar table (mas-framework.md 5.8):
+"""How long a unit takes to get from one dock to another on the planar table (mas-framework.md 5.8):
 the product agent's estimate, until the table's agent gives its own.
 
-A pose is (x, y, rz): mm and degrees in the table's frame, as a station's transfer point is.
+A pose is (x, y, rz): mm and degrees in the table's frame, as a dock's transfer point is.
 
 - **Distance**: Euclidean (free mode: the controller moves a shuttle straight), Manhattan (along rows and
   columns), or along the line's lanes (line mode: the shortest way on the lane graph of the controller's
@@ -138,9 +138,9 @@ class TravelModel:
 
 @dataclass
 class TableTravel:
-    """The table's own travel times between stations, as its transport agent publishes them (from its
+    """The table's own travel times between docks, as its transport agent publishes them (from its
     route graph: the way along the lanes, the turns): ``times`` by (from, to) pose, rounded to the mm and
-    degree. A way it did not publish (a unit not at a station) is ``fallback``'s estimate. So a unit costs its
+    degree. A way it did not publish (a unit not at a dock) is ``fallback``'s estimate. So a unit costs its
     plans with the table's times, without asking the table for each."""
     times: dict = field(default_factory=dict)         # ((x, y, rz), (x, y, rz)): seconds
     distances: dict = field(default_factory=dict)     # ((x, y, rz), (x, y, rz)): mm along the way
@@ -177,11 +177,11 @@ class TableTravel:
         return 0.0 if k[0] == k[1] else self.distances.get(k, self.fallback.distance(a, b))
 
 
-ANY_STATION = "*"                 # a Transporting quote asked ``To`` any station: every leg's time (``travel_element``)
+ANY_DOCK = "*"                 # a Transporting quote asked ``To`` any dock: every leg's time (``travel_element``)
 
 
 def travel_element(legs: list[dict]) -> dict:
-    """The table's legs as a quote's interaction element (``Travel``): from station to station, each dock's pose
+    """The table's legs as a quote's interaction element (``Travel``): from dock to dock, each dock's pose
     (mm, degrees), the expected seconds and the mm along the way."""
     def number(name, value):
         return {"modelType": "Property", "idShort": name, "valueType": "xs:double", "value": str(float(value))}
@@ -190,7 +190,7 @@ def travel_element(legs: list[dict]) -> dict:
         return {"modelType": "Property", "idShort": name, "valueType": "xs:string", "value": str(value)}
     return {"modelType": "SubmodelElementList", "idShort": "Travel", "typeValueListElement": "SubmodelElementCollection",
             "value": [{"modelType": "SubmodelElementCollection", "value": [
-                text("FromStation", leg.get("fromStation", "")), text("ToStation", leg.get("toStation", "")),
+                text("FromDock", leg.get("fromDock", "")), text("ToDock", leg.get("toDock", "")),
                 *(number(f"From{n}", v) for n, v in zip(("X", "Y", "Rz"), leg["from"])),
                 *(number(f"To{n}", v) for n, v in zip(("X", "Y", "Rz"), leg["to"])),
                 number("TravelSeconds", leg["seconds"]), number("TravelDistance", leg.get("mm", 0.0))]} for leg in legs]}
@@ -207,43 +207,43 @@ def legs_of(elements: list[dict]) -> list[dict] | None:
         try:
             legs.append({"from": [float(v[f"From{n}"]) for n in ("X", "Y", "Rz")],
                          "to": [float(v[f"To{n}"]) for n in ("X", "Y", "Rz")], "seconds": float(v["TravelSeconds"]),
-                         "mm": float(v.get("TravelDistance") or 0.0), "fromStation": v.get("FromStation", ""),
-                         "toStation": v.get("ToStation", "")})
+                         "mm": float(v.get("TravelDistance") or 0.0), "fromDock": v.get("FromDock", ""),
+                         "toDock": v.get("ToDock", "")})
         except (KeyError, TypeError, ValueError):
             continue
     return legs
 
 
-class Stationed:
-    """A resource agent at a station on the table (``station``: its transfer point, a pose; None: not on
+class Docked:
+    """A resource agent at a dock on the table (``dock``: its transfer point, a pose; None: not on
     the table). ``relocate`` moves it: its interface and state say where it is now, and ``Relocated`` tells
     the units (those that booked it plan again). The first placement is no move: no event."""
 
-    station: Pose | None = None
+    dock: Pose | None = None
 
-    def station_element(self) -> list[dict]:
-        """The station as a proposal's interaction element (none when it is not on the table)."""
-        if self.station is None:
+    def dock_element(self) -> list[dict]:
+        """The dock as a proposal's interaction element (none when it is not on the table)."""
+        if self.dock is None:
             return []
-        return [{"modelType": "SubmodelElementCollection", "idShort": "Station", "value": [
+        return [{"modelType": "SubmodelElementCollection", "idShort": "Dock", "value": [
             {"modelType": "Property", "idShort": n, "valueType": "xs:double", "value": str(v)}
-            for n, v in zip(("X", "Y", "Rz"), self.station)]}]
+            for n, v in zip(("X", "Y", "Rz"), self.dock)]}]
 
-    async def relocate(self, station: Pose | None) -> bool:
+    async def relocate(self, dock: Pose | None) -> bool:
         """Whether it moved."""
         from .events import RELOCATED
-        station = tuple(float(v) for v in station) if station is not None else None
-        if station == self.station:
+        dock = tuple(float(v) for v in dock) if dock is not None else None
+        if dock == self.dock:
             return False
-        before, self.station = self.station, station
-        self.trace("lifecycle", event="relocated", station=list(station) if station else None,
+        before, self.dock = self.dock, dock
+        self.trace("lifecycle", event="relocated", dock=list(dock) if dock else None,
                    before=list(before) if before else None)
         if not self.running:
             return True
         await self._announce(self.lifecycle)
         await self.publish_state()
         if before is not None:
-            await self.events.publish(RELOCATED, station=json.dumps(list(station) if station else None),
+            await self.events.publish(RELOCATED, dock=json.dumps(list(dock) if dock else None),
                                       before=json.dumps(list(before)))
         return True
 
@@ -252,10 +252,10 @@ class Stationed:
 class TravelLearning:
     """The transport agent's travel times learned from its own moves (8 Dec): the route graph gives each
     way's time (its length, its turns); what a move really takes is that time a factor longer, learned for
-    each pair of stations from the moves between them. A move is counted as time taken / route time, the
+    each pair of docks from the moves between them. A move is counted as time taken / route time, the
     last ``window`` of them kept; the factor is their median, held between ``low`` and ``high``, and
     ``start`` until a pair has a move. A move that took more than ``wait`` times its route time waited (for a
-    dock, in a queue) and is not counted: that wait is the station's busy window's, not travel.
+    dock, in a queue) and is not counted: that wait is the module's busy window's, not travel.
 
     ``samples`` can be saved and loaded (``save``, ``load``): a run on the same layout starts from the last
     one's moves."""
@@ -264,7 +264,7 @@ class TravelLearning:
     high: float = 1.6
     wait: float = 2.0
     window: int = 10
-    samples: dict = field(default_factory=dict)       # (from station, to station): [took / route, ...]
+    samples: dict = field(default_factory=dict)       # (from dock, to dock): [took / route, ...]
 
     def factor(self, a: str, b: str) -> float:
         found = self.samples.get((a, b))

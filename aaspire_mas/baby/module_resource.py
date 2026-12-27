@@ -1,4 +1,4 @@
-"""A station whose skills run on a module: one resource agent per module (the user's answer of 8 Dec 2026 to
+"""A resource agent whose skills run on a module: one resource agent per module (the user's answer of 8 Dec 2026 to
 decision J1), offering its skills on the planned line as ``SkillResource`` does (quotes, bookings, the
 contract net, the same orders), and controlling its module itself:
 
@@ -15,7 +15,7 @@ contract net, the same orders), and controlling its module itself:
   capability with ``Skill.values``, under the skill's name; then recorded in the AAS. A planned skill has
   its values in it and is run without them.
 
-A step's duration and a skill's setup stay what the station is given (its quotes); what the module took
+A step's duration and a skill's setup stay what the agent is given (its quotes); what the module took
 is in the step's results (``Seconds``).
 """
 from __future__ import annotations
@@ -31,12 +31,12 @@ PAUSE, RESUME = "pause", "resume"
 
 
 class ModuleResource(SkillResource):
-    def __init__(self, address: str, skills: list[Skill], station: tuple[float, float, float] | None = None,
+    def __init__(self, address: str, skills: list[Skill], dock: tuple[float, float, float] | None = None,
                  module=None, changeover: float = 0.0, runtime=None):
         """``module``: a ``HeldModule`` (or what behaves as one: tests)."""
         if module is None:
             raise ValueError(f"{address}: a ModuleResource needs its module")
-        super().__init__(address, skills, station, module, changeover, runtime)
+        super().__init__(address, skills, dock, module, changeover, runtime)
         self.runs_as: dict[str, tuple[str, bool]] = {}         # skill -> (the module's skill, with its values)
         self.built_log: list[str] = []                           # what building skills did
         self._let_go_after = False

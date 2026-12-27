@@ -209,13 +209,13 @@ def test_a_machine_that_does_not_stop_aborts_the_line_and_the_mode_is_changed_fr
 # Commands that meet (the review of 17 Dec): an abort always wins; a machine is not stopped, cleared or
 # brought up behind it; an agent started meanwhile follows the line.
 
-async def one_station(seconds: float = 2.0, state=None):
+async def one_module(seconds: float = 2.0, state=None):
     from aaspire_mas.baby import Skill, SkillResource
     from aaspire_mas.protocols.modules import EXECUTE as MODULE_EXECUTE, SimulatedModule
     module = SimulatedModule(state=MODULE_EXECUTE if state is None else state, seconds=seconds)
-    station = SkillResource("filler", [Skill("Fill", 4.0)], module=module)
-    await station.start()
-    return module, station
+    agent = SkillResource("filler", [Skill("Fill", 4.0)], module=module)
+    await agent.start()
+    return module, agent
 
 
 async def until(clock, test, seconds: int = 120):
@@ -232,7 +232,7 @@ def test_an_abort_during_a_reset_or_a_stop_wins():
     async def main():
         async with Runtime(tracer=MemoryTracer()) as runtime:
             clock = runtime.clock
-            module, station = await one_station()
+            module, agent = await one_module()
             gateway = Gateway(runtime.transport, state=IDLE)
             # During a reset (its recover under way): Aborted, the module not brought up behind it.
             assert (await gateway.command("stop", "t", "x"))["accepted"]
@@ -244,7 +244,7 @@ def test_an_abort_during_a_reset_or_a_stop_wins():
             answer = await reset
             assert not answer["accepted"] and "aborted" in answer["refused"]
             await clock.sleep(10)
-            assert gateway.state == ABORTED and module.state == MODULE_ABORTED and not station.module_ok
+            assert gateway.state == ABORTED and module.state == MODULE_ABORTED and not agent.module_ok
             # During the stop (the module's Stopping under way): Aborted, never Stopped after it.
             assert (await gateway.command("reset", "t", "clear"))["accepted"] and gateway.state == IDLE
             assert (await gateway.command("stop", "t", "x"))["accepted"]
@@ -265,7 +265,7 @@ def test_a_command_waits_for_the_one_under_way_and_a_fault_is_not_cleared_by_the
     async def main():
         async with Runtime(tracer=MemoryTracer()) as runtime:
             clock = runtime.clock
-            module, station = await one_station()
+            module, agent = await one_module()
             gateway = Gateway(runtime.transport, state=IDLE)
             assert (await gateway.command("stop", "t", "x"))["accepted"]
             assert await until(clock, lambda: gateway.state == STOPPED)
@@ -273,7 +273,7 @@ def test_a_command_waits_for_the_one_under_way_and_a_fault_is_not_cleared_by_the
             await clock.sleep(0.5)
             reset = await gateway.command("reset", "t", "too early")      # waits for the mode, then refused
             assert (await mode)["accepted"] and not reset["accepted"] and "only in Production" in reset["refused"]
-            assert gateway.state == STOPPED and station.unit_mode == "Manual"
+            assert gateway.state == STOPPED and agent.unit_mode == "Manual"
             assert (await gateway.command("mode", "t", "done", mode="Production"))["accepted"]
             assert (await gateway.command("reset", "t", "done"))["accepted"] and gateway.state == IDLE
             # A module that faulted before the line stops: the stop does not clear it, the line aborts.
@@ -293,7 +293,7 @@ def test_a_module_taken_out_is_left_to_its_operator_by_the_stop():
     async def main():
         async with Runtime(tracer=MemoryTracer()) as runtime:
             clock = runtime.clock
-            module, station = await one_station()
+            module, agent = await one_module()
             assert (await order(runtime.transport, "filler", "take out", "t", "the operator's", 3.0))["accepted"]
             gateway = Gateway(runtime.transport, state=IDLE)
             assert (await gateway.command("stop", "t", "x"))["accepted"]
@@ -313,8 +313,8 @@ def test_an_agent_and_the_gateway_started_again_follow_the_line_as_it_was_left()
             assert (await gateway.command("stop", "t", "x"))["accepted"]
             assert await until(clock, lambda: gateway.state == STOPPED)
             assert (await gateway.command("mode", "t", "refilling", mode="Maintenance"))["accepted"]
-            module, station = await one_station(seconds=0.2)               # started now: Maintenance
-            assert station.unit_mode == "Maintenance" and module.mode == 2 and module.state == MODULE_STOPPED
+            module, agent = await one_module(seconds=0.2)               # started now: Maintenance
+            assert agent.unit_mode == "Maintenance" and module.mode == 2 and module.state == MODULE_STOPPED
             again = Gateway(runtime.transport)                              # Execute by default ...
             await again.resume()                                            # ... but the line was left Stopped
             assert (again.state, again.mode) == (STOPPED, "Maintenance")
@@ -326,9 +326,9 @@ def test_a_stock_is_refilled_through_the_gateway_in_any_state_of_the_line():
 
     async def main():
         async with Runtime(tracer=MemoryTracer()) as runtime:
-            module, station = await one_station()
-            station.stocks = {"Stoppers": Stock("Stoppers", capacity=7, low=2, level=1, calling=True)}
-            await station.publish_state()
+            module, agent = await one_module()
+            agent.stocks = {"Stoppers": Stock("Stoppers", capacity=7, low=2, level=1, calling=True)}
+            await agent.publish_state()
             gateway = Gateway(runtime.transport, state=STOPPED)
             before = (await gateway.machines())[0]["stock"]["Stoppers"]
             refilled = await gateway.stock("filler", "refill", "operator", "a fresh bag of stoppers", {"count": 7})
@@ -350,8 +350,8 @@ def test_a_stock_is_refilled_through_the_gateway_in_any_state_of_the_line():
 
 
 def test_a_shuttle_is_taken_back_in_service_through_the_gateway_once_cleared():
-    """A shuttle out of service on the Stoppering's dock (it blocks the station): a person clears it and says so
-    through the gateway; the transport agent takes it back and the station is free again."""
+    """A shuttle out of service on the Stoppering's dock (it blocks the dock): a person clears it and says so
+    through the gateway; the transport agent takes it back and the dock is free again."""
     from aaspire_mas.baby.planned_line import start_planned
 
     async def main():

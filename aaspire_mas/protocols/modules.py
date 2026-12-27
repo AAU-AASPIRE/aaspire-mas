@@ -10,11 +10,11 @@ or does not reach Execute in ``start_seconds``, the agent publishes ``ModuleFaul
 in) and is not ready (``NotReady``): its supervisor tries again, backing off.
 
 **While it runs** (``ModuleWatch``): every change of the module's state is published (``ModuleState``:
-the state, the one before). Out of Execute the station is not usable: its agent quotes Unavailable and
+the state, the one before). Out of Execute the module is not usable: its agent quotes Unavailable and
 proposes nothing. A **fault** is ``ModuleFault``: Aborting or Aborted, Stopping or Stopped without an
 order of the agent's, the module out of reach (its OPC UA server gone: the state ``Unreachable``), or a
 held module occupied by another session (``Taken``).
-Units that booked the station plan again. The agent does **not** clear an abort by itself: a person
+Units that booked the module plan again. The agent does **not** clear an abort by itself: a person
 orders ``recover`` (``control/<name>``, journaled with who and why), and the agent brings the module to
 Execute again. A module brought back to Execute by someone else (the HMI) is usable again at once.
 

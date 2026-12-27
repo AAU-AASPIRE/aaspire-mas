@@ -5,6 +5,8 @@ without ``--aas`` it reads no AAS and reaches no module, so it can run beside th
     GET  /simulate          {"service": "aaspire-mas", "workers": 8, "live": true, "field": false, "commands": false}
     POST /simulate/runs     {"line": {...}, "seeds": [1, 2, 3], "log": [1]}: a JSON line per run as it ends (what a line
                             and a run are: ``baby.simulate``); ``log``: the seeds whose runs come with all that happened.
+                            "follow": true asks for those as they are computed too; the lab's scheduler's service
+                            (aaspire-tools, modsim) does so, this one's take too little time for it.
                             A caller who hangs up ends its runs.
     GET  /simulate/live     a WebSocket: a run at the wall clock's pace, told as it goes and taking orders (a module
                             unplugged, plugged in elsewhere, ...). First {"line": {...}, "seed": 1}, then the orders; back
@@ -59,7 +61,7 @@ class Runs:
         self.asked = 0                                # runs asked for that have not ended
         self.live = 0                                 # live runs under way
         self.field = field
-        self.taken: set[str] = set()                  # the real modules that are stations of a live run
+        self.taken: set[str] = set()                  # the real modules that are part of a live run
 
     async def one(self, line: dict, seed: int, log: bool) -> dict:
         async with self.free:
@@ -79,8 +81,8 @@ class Runs:
             return simulate.failed(seed, (err.decode(errors="replace").strip().splitlines() or ["the run broke off"])[-1][:300])
         return json.loads(out)
 
-    async def all(self, line: dict, seeds: list[int], log: list[int]) -> AsyncIterator[dict]:
-        """The line's runs, each as it ends."""
+    async def all(self, line: dict, seeds: list[int], log: list[int], follow: bool = False) -> AsyncIterator[dict]:
+        """The line's runs, each as it ends; ``follow``: those with a log may be told before, as far as they are."""
         self.asked += len(seeds)
         tasks = [asyncio.ensure_future(self.one(line, seed, seed in log)) for seed in seeds]
         try:
@@ -124,9 +126,9 @@ def _not_linked(runs: Runs, line: dict, linked: dict, real: set) -> str:
     if len(linked) < len(asked):
         return "every module with a real one names its AAS, each another"
     if real and not runs.field.commands:
-        return "this service only follows the real modules: none of them can be a station of a run (--commands)"
+        return "this service only follows the real modules: none of them can be part of a run (--commands)"
     if real & runs.taken:
-        return f"{linked[min(real & runs.taken)]} is a station of another run already"
+        return f"{linked[min(real & runs.taken)]} is part of another run already"
     return ""
 
 
@@ -137,14 +139,14 @@ def application(runs: Runs) -> web.Application:
 
     async def run(request):
         try:
-            line, seeds, log = asked_for(await request.json())
+            line, seeds, log = asked_for(data := await request.json())
         except ValueError as e:                       # (JSON's own errors are ValueErrors too)
             return web.json_response({"error": str(e)}, status=400)
         if runs.asked + len(seeds) > WAITING:
             return web.json_response({"error": "too many runs are waiting already"}, status=503)
         response = web.StreamResponse(headers={"Content-Type": "application/x-ndjson", **ANY_ORIGIN})
         await response.prepare(request)
-        found = runs.all(line, seeds, log)
+        found = runs.all(line, seeds, log, data.get("follow") is True)
         try:
             async for ended in found:
                 await response.write(json.dumps(ended, separators=(",", ":")).encode() + b"\n")
@@ -206,7 +208,7 @@ def application(runs: Runs) -> web.Application:
                             await tell({"do": "field", "id": linked[one["aas"]], "real": one})
 
             async def do(ask: dict) -> None:
-                """A real station's step, or its way to Execute, on the real module."""
+                """A real module's step, or its way to Execute, on the real module."""
                 aas = next(aas for aas in real if linked[aas] == ask["id"])
                 try:
                     done = await (runs.field.bring_up(aas) if ask["what"] == "bring up" else runs.field.run(aas))
@@ -315,7 +317,7 @@ def main(argv=None) -> int:
     parser.add_argument("--workers", type=int, help="runs at a time (default: the cores less two, 8 at most)")
     parser.add_argument("--aas", help="follow the real modules that this AAS server describes (reading only)")
     parser.add_argument("--commands", action="store_true",
-                        help="with --aas: a real module may be a station of a live run (it moves; somebody stands at it)")
+                        help="with --aas: a real module may be part of a live run (it moves; somebody stands at it)")
     args = parser.parse_args(argv)
     if args.commands and not args.aas:
         parser.error("--commands needs --aas")

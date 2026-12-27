@@ -25,7 +25,7 @@ def test_the_process_graphs_work_is_planned_ahead_with_the_handling_between_take
     assert [t.id for t in graph.within(3)] == ["Loading", "Filling", "Stoppering", "Capping"]
     assert [t.id for t in graph.ready(["Loading", "Filling"])] == ["Stoppering"]
     assert graph.before("Capping") == ["Loading", "Filling", "Stoppering"]
-    assert graph.advance()[0]["chosen"] == ["Occupying_LoadingStation", "Occupying_planarTableShuttle1", "MoveToPosition"]
+    assert graph.advance()[0]["chosen"] == ["Occupying_LoadingModule", "Occupying_planarTableShuttle1", "MoveToPosition"]
     assert graph.complete("Loading") == [] and [t.id for t in graph.ready()] == ["Filling"]
 
 

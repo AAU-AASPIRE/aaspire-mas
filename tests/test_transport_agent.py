@@ -1,4 +1,4 @@
-"""The transport agent (aaspire_mas.baby.transport_agent): the units negotiate their stations, the planar
+"""The transport agent (aaspire_mas.baby.transport_agent): the units negotiate their modules, the planar
 table (planar-controller's planned mode, in this process on its simulated driver) carries them, in
 simulated time. Skipped where planar-controller is not beside this repository."""
 import pytest
@@ -31,12 +31,12 @@ def line_run(units=3, shuttles=3, rule="state", fail_stop=0, table="lab", ends=T
     return run(main(), SimClock())
 
 
-def test_the_units_negotiate_their_stations_and_the_table_carries_them_without_a_collision():
+def test_the_units_negotiate_their_modules_and_the_table_carries_them_without_a_collision():
     planned, batch, t0, tracer, _ = line_run()
     assert all(u.complete for u in batch.units)
     assert planned.port.driver.collisions == []
     for u in batch.units:
-        # each step called for only once its shuttle had carried it to the station booked: the leg called
+        # each step called for only once its shuttle had carried it to the dock booked: the leg called
         # for at the transport agent (binding) like a step, its result the shuttle docked
         carried = [e["to"] for e in tracer.where(agent=u.address, kind="transport") if e.get("event") == "carried"]
         accepted = [e for e in tracer.where(agent=u.address, kind="step") if e.get("event") == "accepted"]
@@ -46,14 +46,14 @@ def test_the_units_negotiate_their_stations_and_the_table_carries_them_without_a
         assert [d.step for d in u.history] == ["load", "fill", "stopper", "cap", "inspect", "unload"]
         # they cost their plans with the table's own travel times (quoted by the transport agent when asked)
         assert isinstance(u.planner.travel, TableTravel) and u.planner.travel.times
-        # they found the transport agent as they find a station: asked every resource agent for Transporting
+        # they found the transport agent as they find a module: asked every resource agent for Transporting
         carrier = [e for e in tracer.where(agent=u.address, kind="decision") if e.get("what") == "carrier"]
         assert carrier and carrier[0]["chosen"] == "transport" and u.carrier == "transport"
     found = measures(batch, t0, planned.transport.loaded_at)
     assert all(x["open"] > 0 and x["waiting filled open"] >= 0 for x in found["units"])
-    # the two stoppering stations (the slowest step): both used
+    # the two stoppering modules (the slowest step): both used
     assert {x["stopper"] for x in found["units"]} == {"stopper-1", "stopper-2"}
-    # the transport agent learned its travel times from the legs between two stations, and quotes with them
+    # the transport agent learned its travel times from the legs between two docks, and quotes with them
     travel = [e for e in tracer.entries if e.get("kind") == "table" and e.get("event") == "travel"]
     assert any(e["counted"] for e in travel) and planned.port.factors
     assert all(1.0 <= f <= 1.6 for f in planned.port.factors.values())
@@ -105,13 +105,13 @@ def test_a_module_aborting_in_the_middle_of_a_step_fails_it_and_production_goes_
     assert report["used again after"] is not None and report["used again after"] >= 20.0     # only once recovered
 
 
-def test_a_module_aborted_and_never_recovered_leaves_the_batch_to_the_other_station():
+def test_a_module_aborted_and_never_recovered_leaves_the_batch_to_the_other_module():
     found = run(batch_run("lab", 6, 3, "state", "earliest-finish", fault=Fault("stopper-1", 30.0)), SimClock())
     assert found["complete"] == 6 and found["fault"]["used again after"] is None
     assert {u["stopper"] for u in found["units"] if u["end"] > 40.0} == {"stopper-2"}
 
 
-def test_a_step_failing_at_a_stoppering_station_sends_the_unit_to_the_other_on_the_same_shuttle():
+def test_a_step_failing_at_a_stoppering_module_sends_the_unit_to_the_other_on_the_same_shuttle():
     planned, batch, t0, tracer, failed = line_run(units=2, shuttles=2, fail_stop=1)
     assert failed and all(u.complete for u in batch.units)
     unit = next(u for u in batch.units if any(d.outcome == "failed" for d in u.history))
@@ -137,7 +137,7 @@ def test_a_shuttle_out_of_service_puts_its_unit_in_quarantine_and_the_rest_go_on
             port = planned.port
             batch = await order(planned.line, 5, wip=3, steps=planned.steps, settings=planned.settings)
             await runtime.clock.sleep(12.0)
-            # one shuttle hits something, on a stoppering station's dock: there is another. (Elsewhere on the lab's
+            # one shuttle hits something, on a stoppering module's dock: there is another. (Elsewhere on the lab's
             # table a shuttle switched off can cut the only way, by the Infeed say: the line stops, rightly.)
             while True:
                 victim = next((u for u in batch.units if u.shuttle is not None and not u.complete
@@ -157,7 +157,7 @@ def test_a_shuttle_out_of_service_puts_its_unit_in_quarantine_and_the_rest_go_on
     assert victim.shuttle in planned.port.out and planned.port.driver.collisions == []
 
 
-def test_a_shuttle_back_in_service_carries_again_and_the_station_it_blocked_is_planned_with_again():
+def test_a_shuttle_back_in_service_carries_again_and_the_dock_it_blocked_is_planned_with_again():
     import asyncio
     from aaspire_mas.baby.transport_agent import BACK_IN_SERVICE
 
@@ -174,7 +174,7 @@ def test_a_shuttle_back_in_service_carries_again_and_the_station_it_blocked_is_p
                 if victim is not None:
                     break
                 await runtime.clock.sleep(0.1)
-            station = port.docked[victim.shuttle][1][1]
+            dock = port.docked[victim.shuttle][1][1]
             assert await transport.control(BACK_IN_SERVICE, {"shuttle": victim.shuttle}) == \
                 f"shuttle {victim.shuttle} is not out of service"
             port.driver.accident(victim.shuttle)
@@ -194,11 +194,11 @@ def test_a_shuttle_back_in_service_carries_again_and_the_station_it_blocked_is_p
             resting = victim.shuttle in transport._resting() and not port.legs[victim.shuttle]
             left_out = [dict(u.blocked) for u in left_out]
             await asyncio.wait_for(batch.done.wait(), 1800.0)
-            return planned, batch, victim, station, blocked, left_out, refused, back_at, lifted, resting
-    planned, batch, victim, station, blocked, left_out, refused, back_at, lifted, resting = run(main(), SimClock())
+            return planned, batch, victim, dock, blocked, left_out, refused, back_at, lifted, resting
+    planned, batch, victim, dock, blocked, left_out, refused, back_at, lifted, resting = run(main(), SimClock())
     assert lifted == f"shuttle {victim.shuttle} is not detected on the table (put it back on first)"
     assert resting                                                        # hands off: no leg for 5 s
-    assert refused is None and blocked == {station}
+    assert refused is None and blocked == {dock}
     assert victim.shuttle not in planned.port.out and not planned.transport.out and not planned.transport.blocked
     assert left_out and not any(left_out)                                 # taken back when it was free
     others = [u for u in batch.units if u is not victim]
@@ -209,8 +209,8 @@ def test_a_shuttle_back_in_service_carries_again_and_the_station_it_blocked_is_p
 
 
 def test_a_unit_carried_to_a_waiting_place_plans_on_from_where_its_shuttle_waits():
-    """The capper out of caps: a unit with nothing to do meanwhile has its shuttle carried off its station
-    to a waiting place, and costs its next plan from there (it was costed from the station it had left)."""
+    """The capper out of caps: a unit with nothing to do meanwhile has its shuttle carried off its dock
+    to a waiting place, and costs its next plan from there (it was costed from the dock it had left)."""
     import asyncio
     from aaspire_mas.protocols.stock import REFILL, SET_STOCK
 
@@ -224,11 +224,11 @@ def test_a_unit_carried_to_a_waiting_place_plans_on_from_where_its_shuttle_waits
                 await runtime.clock.sleep(60.0)
                 assert await capper.control(REFILL, {"stock": "Caps"}) is None
             await asyncio.wait_for(batch.done.wait(), 1200.0)
-            stations = {tuple(map(float, r.station)) for r in planned.line.resources.values() if r.station}
-            return runtime.tracer, stations, batch
-    tracer, stations, batch = run(main(), SimClock())
+            docks = {tuple(map(float, r.dock)) for r in planned.line.resources.values() if r.dock}
+            return runtime.tracer, docks, batch
+    tracer, docks, batch = run(main(), SimClock())
     waited = [e for e in tracer.where(kind="transport", event="carried") if e.get("to") == "wait"]
-    assert waited and all(e["at"] is not None and tuple(e["at"]) not in stations for e in waited)
+    assert waited and all(e["at"] is not None and tuple(e["at"]) not in docks for e in waited)
     assert all(u.complete for u in batch.units)          # (the rounds waiting for caps are no re-plans)
 
 
@@ -274,9 +274,9 @@ def test_the_windowed_planner_finds_the_paths_on_the_full_table():
     assert planned.port.coord.plans > 3                  # routed again as it went
 
 
-def test_a_shuttle_with_no_place_free_in_its_station_s_queue_is_held_up():
+def test_a_shuttle_with_no_place_free_in_its_dock_s_queue_is_held_up():
     """Three shuttles to Capping (a dock and one queue place): the third is not even sent (no place free to
-    go to), and is held up after ``HELD_S``, so its unit can choose another station; the one in the queue
+    go to), and is held up after ``HELD_S``, so its unit can choose another module; the one in the queue
     waits its turn there."""
     from aaspire_mas.baby.planar_port import HELD_S, CoordinatedTablePort
     from aaspire_mas.baby.planned_line import layout, routes
@@ -319,7 +319,7 @@ def test_of_the_shuttles_in_a_queue_only_the_front_one_is_sent_to_the_dock():
 
 def test_the_travel_from_where_a_shuttle_is_counts_the_way_the_table_goes():
     """Held up by Stoppering2 (corner-clear-turned, where Filling2 was until 11 Dec): Stoppering2 is the
-    nearer, though from the Infeed (the unit's last station, what it would count) Filling is."""
+    nearer, though from the Infeed (the unit's last dock, what it would count) Filling is."""
     import math
     from aaspire_mas.baby.planar_port import CoordinatedTablePort
     from aaspire_mas.baby.planned_line import layout, routes
@@ -327,9 +327,9 @@ def test_the_travel_from_where_a_shuttle_is_counts_the_way_the_table_goes():
     t = "sim-full-corner-clear-turned"
     port = CoordinatedTablePort(layout(t), routes(t), SimDriver(layout(t), {1: (0.18, 0.54, math.pi / 2)}))
     here = port.travel_from(1)
-    infeed = {leg["toStation"]: leg["seconds"] for leg in port.travel() if leg["fromStation"] == "Infeed"}
+    infeed = {leg["toDock"]: leg["seconds"] for leg in port.travel() if leg["fromDock"] == "Infeed"}
     assert here["Stoppering2"] < here["Filling"] and infeed["Filling"] < infeed["Stoppering2"]
-    assert set(here) == set(port.graph.stations)
+    assert set(here) == set(port.graph.docks)
 
 
 def test_calls_at_the_same_time_on_the_wall_clock_get_different_shuttles():
@@ -465,7 +465,7 @@ def test_the_unit_booked_soonest_gets_the_shuttle_nearest_the_infeed_swapped_whi
     assert units == {"u-soon": 1, "u-mid": 2, "u-late": 3} and len(swaps) == 2
 
 
-def test_before_a_live_run_the_shuttles_are_turned_to_the_first_station_and_brought_to_the_infeed():
+def test_before_a_live_run_the_shuttles_are_turned_to_the_first_dock_and_brought_to_the_infeed():
     """With the PMC's auto routing: those not turned as Filling wants (90) brought each to a flyway centre
     of its own, turned there, then all to the Infeed's dock and queue; already turned: only the last."""
     import math
@@ -566,7 +566,7 @@ def test_with_no_count_every_shuttle_on_the_table_is_taken_and_one_too_many_is_r
 
 
 def test_a_leg_its_unit_cancels_is_stopped_where_its_shuttle_is():
-    """The user, 3 Dec: a unit whose shuttle waits for the station it booked (Filling2 then, taken) while another
+    """The user, 3 Dec: a unit whose shuttle waits for the module it booked (Filling2 then, taken) while another
     that can do the step is free chooses again. It cancels its leg: the transport agent stops
     the leg (the shuttle stays where it is) and the leg fails, saying why, so the unit plans again."""
     import asyncio
@@ -600,7 +600,7 @@ def test_a_leg_its_unit_cancels_is_stopped_where_its_shuttle_is():
 
 def test_a_shuttle_s_go_counts_only_while_it_is_docked():
     """A unit that chose again (its leg given back) is not docked when it asks for its next leg; the go that
-    comes with that leg must not stay, or the shuttle would leave its next station at once, the step not done."""
+    comes with that leg must not stay, or the shuttle would leave its next dock at once, the step not done."""
     from types import SimpleNamespace
     from aaspire_mas.baby.planar_port import CoordinatedTablePort
 
@@ -621,13 +621,13 @@ def test_a_shuttle_held_up_for_the_outfeed_is_not_said_there_is_no_other():
     said = []
 
     async def publish(kind, **data):
-        said.append(data["station"])
+        said.append(data["dock"])
 
     async def table(f, *a):
         return f(*a)
 
-    stations = {1: "Outfeed", 2: "Stoppering2"}
-    agent = NS(port=NS(held_up=stations.get), legs={"u1": None, "u2": None}, units={"u1": 1, "u2": 2},
+    docks = {1: "Outfeed", 2: "Stoppering2"}
+    agent = NS(port=NS(held_up=docks.get), legs={"u1": None, "u2": None}, units={"u1": 1, "u2": 2},
                held=set(), was_held=set(), _table=table, trace=lambda *a, **k: None, events=NS(publish=publish), agents={})
     asyncio.run(TransportAgent._held_up(agent))
     assert said == ["Stoppering2"]
@@ -648,16 +648,16 @@ def test_a_held_up_shuttle_moving_on_is_said_once():
     async def table(f, *a):
         return f(*a)
 
-    stations = {1: "Stoppering2"}
-    agent = NS(port=NS(held_up=stations.get, travel_from=lambda x: {}), legs={"u1": None}, units={"u1": 1},
+    docks = {1: "Stoppering2"}
+    agent = NS(port=NS(held_up=docks.get, travel_from=lambda x: {}), legs={"u1": None}, units={"u1": 1},
                held=set(), was_held=set(), _table=table, trace=lambda *a, **k: None, events=NS(publish=publish), agents={})
     asyncio.run(TransportAgent._held_up(agent))
     asyncio.run(TransportAgent._held_up(agent))
-    stations.clear()                                            # it moves on
+    docks.clear()                                            # it moves on
     asyncio.run(TransportAgent._held_up(agent))
     asyncio.run(TransportAgent._held_up(agent))
     assert said == [("u1", True), ("u1", False)]
-    stations[1] = "Stoppering2"                                 # held up again, its leg then ended
+    docks[1] = "Stoppering2"                                 # held up again, its leg then ended
     asyncio.run(TransportAgent._held_up(agent))
     agent.legs.clear()
     asyncio.run(TransportAgent._held_up(agent))
@@ -665,7 +665,7 @@ def test_a_held_up_shuttle_moving_on_is_said_once():
 
 
 def test_each_agent_speaks_as_its_aas_the_vials_as_their_products_with_the_unit():
-    """VDI/VDE 2193-1: the frame's sender and receiver are AAS IDs. A station's agent its module's, the
+    """VDI/VDE 2193-1: the frame's sender and receiver are AAS IDs. A module's agent its module's, the
     transport agent the planar table's, a vial its product's with the unit after '#' (no AAS per vial)."""
     from aaspire_mas.baby.planned_line import PRODUCT_AAS, TABLE_AAS, aas_id
     planned, batch, _, tracer, _ = line_run(units=2)
@@ -737,12 +737,12 @@ def test_the_table_is_streamed_for_the_live_view_as_the_planar_controller_stream
 
 
 def serviced(monkeypatch, at=(690, 420)):
-    """The lab's stations with the layout made for them and a place for service (None: the line has no point for one)."""
+    """The lab's docks with the layout made for them and a place for service (None: the line has no point for one)."""
     from aaspire_mas.baby import planned_line
     from planar.autolayout import lay_out
-    stations = {"Infeed": (120, 120, None), "Outfeed": (600, 120, None), "Stoppering": (60, 360, 90), "Filling": (360, 900, 0),
+    docks = {"Infeed": (120, 120, None), "Outfeed": (600, 120, None), "Stoppering": (60, 360, 90), "Filling": (360, 900, 0),
                 "Stoppering2": (660, 600, -90), "Capping": (120, 900, 0)}
-    spec = lay_out(planned_line.layout("lab"), stations, 3, service=at).spec
+    spec = lay_out(planned_line.layout("lab"), docks, 3, service=at).spec
     monkeypatch.setattr(planned_line, "routes", lambda table: spec)
     return spec
 
@@ -826,7 +826,7 @@ def test_a_line_without_a_place_for_service_says_so_and_a_restarted_agent_knows_
             planned = await start_planned("lab", 3)
             transport = planned.transport
             transport.out.add(2)
-            again = TransportAgent("transport", planned.port, transport.stations, previous=transport, runtime=runtime)
+            again = TransportAgent("transport", planned.port, transport.docks, previous=transport, runtime=runtime)
             return await transport.control(TO_SERVICE, {"shuttle": 1}), again.out
     refused, out = run(main(), SimClock())
     assert "no place for service" in refused and out == {2}

@@ -1,5 +1,5 @@
 """The real modules beside a simulated line (aaspire_mas.field, and the service's routes for it), against a stand-in for a
-module's OPC UA server (test_module_resource): followed without a call to it, a station that does as the real one does, and
+module's OPC UA server (test_module_resource): followed without a call to it, a module that does as the real one does, and
 one whose steps the real one runs, once a person has reset it."""
 import asyncio
 import json
@@ -89,7 +89,7 @@ def test_a_module_is_followed_without_a_call_and_its_steps_are_timed():
     asyncio.run(main())
 
 
-def test_a_robot_is_timed_as_the_stations_are_but_is_none():
+def test_a_robot_is_timed_as_the_modules_are_but_is_none():
     async def main():
         controller = Watched(state=EXECUTE)
         real = resource(skill_link("Dose"))
@@ -158,7 +158,7 @@ def test_the_page_sees_the_real_modules():
     asyncio.run(main())
 
 
-def test_a_station_does_as_the_module_it_follows():
+def test_a_module_does_as_the_module_it_follows():
     controller = Watched(state=STOPPED)
 
     async def main():
@@ -183,7 +183,7 @@ def test_a_station_does_as_the_module_it_follows():
     assert any(real["state"] == EXECUTE for row in rows for real in row.get("real", []))
 
 
-def test_a_real_station_runs_the_steps_once_a_person_has_reset_it():
+def test_a_real_module_runs_the_steps_once_a_person_has_reset_it():
     controller = Watched(seconds=1.5, state=EXECUTE)                              # in Execute already: not this run's doing
 
     async def main():
@@ -200,5 +200,5 @@ def test_a_real_station_runs_the_steps_once_a_person_has_reset_it():
     assert result["ok"], rows[-1]
     assert controller.runs == [("Dose", (1.0,))]
     assert controller.calls[0] == "Occupation/Occupy" and controller.owner is None      # let go at the end
-    [step] = next(s["steps"] for s in result["log"]["stations"] if s["id"] == "Filling")
+    [step] = next(s["steps"] for s in result["log"]["moduleSteps"] if s["id"] == "Filling")
     assert 1.3 < step["t1"] - step["t0"] < 2.2                                    # as long as the real one took

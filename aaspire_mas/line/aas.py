@@ -16,8 +16,8 @@ whoever built it, with the helpers of the plan check (``modreg.plancheck``) and 
   skill's arguments: each input of its Start command given the required value of the same meaning.
   Of several, one of the same meaning before a narrower one, and a built skill before one a
   reconfiguration creates. A module's offer also says where a shuttle hands it the product (its
-  station).
-- A module's **station** is its one point, where it works on the product (the coordinate meaning
+  dock).
+- A module's **dock** is its one point, where it works on the product (the coordinate meaning
   ProcessingPoint, or PlacePoint or PickPoint for a robot's; TransferPoint in AASs from before 15 Dec
   2026), in the planar table's frame, through the coordinates the AASs of the module, the line and the
   table give. A point turns with its module; how a shuttle is turned there is the planner's (Rz 0).
@@ -110,7 +110,7 @@ def is_type(shell: dict) -> bool:
 
 
 def is_module_type(asset_type: str) -> bool:
-    """Resource/Module, or a class below it (a station type, e.g. Resource/Module/FillingModule)."""
+    """Resource/Module, or a class below it (a module type, e.g. Resource/Module/FillingModule)."""
     return re.search(r"/Resource/Module(/|$)", asset_type) is not None
 
 
@@ -181,7 +181,7 @@ class Offer:
     skill: str                           # the skill that realizes it
     built: bool                          # it runs now; else a reconfiguration creates it first
     arguments: dict[str, float] = field(default_factory=dict)    # the skill's inputs by name
-    station: tuple[float, float, float] | None = None            # where the product is handed over (x, y, rz)
+    dock: tuple[float, float, float] | None = None            # where the product is handed over (x, y, rz)
     effects: dict[str, object] = field(default_factory=dict)     # what its Posts set, by meaning (not sent)
 
     def element(self) -> dict:
@@ -192,18 +192,18 @@ class Offer:
         found = [prop("Resource", self.resource), prop("Capability", self.capability), prop("Skill", self.skill),
                  prop("Reconfiguration", str(not self.built).lower(), "xs:boolean"),
                  {"modelType": "SubmodelElementCollection", "idShort": "Arguments", "value": args}]
-        if self.station is not None:
-            found.append({"modelType": "SubmodelElementCollection", "idShort": "Station", "value": [
-                prop(name, value, "xs:double") for name, value in zip(("X", "Y", "Rz"), self.station)]})
+        if self.dock is not None:
+            found.append({"modelType": "SubmodelElementCollection", "idShort": "Dock", "value": [
+                prop(name, value, "xs:double") for name, value in zip(("X", "Y", "Rz"), self.dock)]})
         return {"modelType": "SubmodelElementCollection", "idShort": "Offer", "value": found}
 
     @classmethod
     def from_element(cls, element: dict) -> "Offer":
         value = lambda name: (at(element, name) or {}).get("value")       # noqa: E731
-        station = {p["idShort"]: float(p["value"]) for p in children(at(element, "Station"))}
+        dock = {p["idShort"]: float(p["value"]) for p in children(at(element, "Dock"))}
         return cls(value("Resource"), value("Capability"), value("Skill"), value("Reconfiguration") != "true",
                    {a["idShort"]: float(a["value"]) for a in children(at(element, "Arguments"))},
-                   (station["X"], station["Y"], station["Rz"]) if station else None)
+                   (dock["X"], dock["Y"], dock["Rz"]) if dock else None)
 
 
 def skill_element(module: dict, name: str) -> dict | None:
@@ -405,7 +405,7 @@ def _arguments(skill: dict, requirement: Capability) -> dict[str, float]:
 # Where a product goes on the table -----------------------------------------------------------------
 
 # The meanings of a module's point a shuttle stands under, in the order looked for.
-STATION_POINTS = ("ProcessingPoint", "PlacePoint", "PickPoint", "TransferPoint")
+DOCK_POINTS = ("ProcessingPoint", "PlacePoint", "PickPoint", "TransferPoint")
 
 
 def holder(envs: list[dict]):
@@ -422,10 +422,10 @@ def holder(envs: list[dict]):
 
 
 def _point(env: dict) -> str | None:
-    """The name of a module's point (STATION_POINTS, the first it has)."""
+    """The name of a module's point (DOCK_POINTS, the first it has)."""
     from modreg.frames import coordinates
     found = coordinates(env)
-    return next((name for kind in STATION_POINTS for name, c in found.items() if f"{MEANS}/{kind}" in meanings(c)), None)
+    return next((name for kind in DOCK_POINTS for name, c in found.items() if f"{MEANS}/{kind}" in meanings(c)), None)
 
 
 def for_the_product(envs: list[dict], module: str) -> bool:
@@ -438,10 +438,10 @@ def for_the_product(envs: list[dict], module: str) -> bool:
         and f"{MEANS}/TransferPoint" not in meanings(coordinates(env)[point])
 
 
-def station(envs: list[dict], module: str) -> tuple[float, float, float] | None:
+def dock_point(envs: list[dict], module: str) -> tuple[float, float, float] | None:
     """Where a shuttle stands to hand the product to ``module`` (its AAS's idShort), (x, y, rz) of its centre in the
     planar table's frame, in mm and degrees; None if the AASs do not place it on the table. Under the module's point
-    (STATION_POINTS, the first it has); or, where that is the product's (``for_the_product``), so that what the shuttle
+    (DOCK_POINTS, the first it has); or, where that is the product's (``for_the_product``), so that what the shuttle
     holds is there, turned as the point is."""
     from modreg.frames import coordinates, relative
     env = next((e for e in envs if shell_of(e)["idShort"] == module), None)

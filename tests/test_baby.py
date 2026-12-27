@@ -1,4 +1,4 @@
-"""The framework on the baby line (stations with named skills, recipes, no AAS and no matching), in
+"""The framework on the baby line (modules with named skills, recipes, no AAS and no matching), in
 this process and in simulated time, and over Zenoh: the start-up in order, units through the line
 over quotes, bookings and the binding call, a described skill created only when a proposal that
 needs it is accepted, a failed step planned again elsewhere, priority (a unit gives way to one above
@@ -29,26 +29,26 @@ def runs_overlap(runs) -> bool:
 def test_the_line_starts_in_order_and_each_agent_describes_its_interface():
     async def main():
         async with Runtime(tracer=MemoryTracer()) as runtime:
-            await baby.start(resources=baby.stations(), journal=MemoryJournal())
+            await baby.start(resources=baby.module_skills(), journal=MemoryJournal())
             interfaces = {json.loads(s.payload)["name"]: json.loads(s.payload)
                           for s in await runtime.transport.latest("agent/*/interface")}
             started = [e["agent"] for e in runtime.tracer.entries if e["kind"] == "lifecycle" and e.get("event") == "started"]
             return interfaces, started
     interfaces, started = run(main(), SimClock())
-    assert started[:2] == ["supervisor", "recorder"] and set(started[2:]) == set(baby.STATIONS)
+    assert started[:2] == ["supervisor", "recorder"] and set(started[2:]) == set(baby.MODULES)
     inspector = interfaces["inspector"]
     assert inspector["state"] == "ready" and inspector["kind"] == "resource"
     assert {"cap/Inspect/inspector", "cap/Weigh/inspector", "control/inspector", "resource/inspector/bookings"} <= set(inspector["serves"])
     assert {s["name"]: s["built"] for s in inspector["skills"]} == {"Inspect": True, "Weigh": False}
     assert "take out" in inspector["controls"] and inspector["paused"] is False
-    assert set(interfaces["supervisor"]["children"]) == {"recorder", *baby.STATIONS}
+    assert set(interfaces["supervisor"]["children"]) == {"recorder", *baby.MODULES}
 
 
 def test_units_go_through_the_line_over_quotes_bookings_and_the_binding_call():
     async def main():
         journal = MemoryJournal()
         async with Runtime(tracer=JournalTracer(also=MemoryTracer())) as runtime:
-            line = await baby.start(resources=baby.stations(), journal=journal)
+            line = await baby.start(resources=baby.module_skills(), journal=journal)
             batch = await baby.order(line, 6, wip=3)
             await batch.done.wait()
             made = [e for e in runtime.tracer.also.entries if e["agent"] != "recorder"]   # the recorder journals not itself
@@ -62,7 +62,7 @@ def test_units_go_through_the_line_over_quotes_bookings_and_the_binding_call():
     for unit in batch.units:                                   # each unit's steps in the recipe's order
         at = {d.step: d for d in unit.history if d.outcome == "done"}
         assert at["cap"].start >= at["fill"].end and at["label"].start >= max(at["inspect"].end, at["weigh"].end)
-    for resource in line.resources.values():                   # a station runs one step at a time
+    for resource in line.resources.values():                   # a module runs one step at a time
         assert not runs_overlap(resource.runs)
     assert line.resources["filler-2"].runs and line.resources["capper-2"].runs      # the second ones used
     journaled = {(e["agent"], e["run"], e["seq"]) for e in entries}
@@ -74,11 +74,11 @@ def test_units_go_through_the_line_over_quotes_bookings_and_the_binding_call():
     assert booked and any(e.get("what") == "next step" for e in entries if e.get("unit") == unit)
 
 
-def test_a_unit_whose_stations_do_not_answer_in_time_asks_again_instead_of_failing():
+def test_a_unit_whose_modules_do_not_answer_in_time_asks_again_instead_of_failing():
     """No answer is not a no: a moment's silence of the line used to make a reject of every unit that planned in it."""
     async def main():
         async with Runtime(silent_until(5.0), tracer=MemoryTracer()) as runtime:
-            line = await baby.start(resources=baby.stations())
+            line = await baby.start(resources=baby.module_skills())
             batch = await baby.order(line, 3)
             await asyncio.wait_for(batch.done.wait(), 600)
             return batch, [e for e in runtime.tracer.entries if e.get("event") == "silence"]
@@ -90,7 +90,7 @@ def test_a_unit_whose_stations_do_not_answer_in_time_asks_again_instead_of_faili
 def test_a_step_nobody_can_do_still_ends_the_unit_at_once():
     async def main():
         async with Runtime(tracer=MemoryTracer()) as runtime:
-            line = await baby.start(resources=baby.stations())
+            line = await baby.start(resources=baby.module_skills())
             batch = await baby.order(line, 1, steps=[Step("polish", "Polish", 1.0)])
             await asyncio.wait_for(batch.done.wait(), 30)
             return batch
@@ -103,7 +103,7 @@ def test_a_described_skill_is_created_only_when_a_proposal_that_needs_it_is_acce
     scale; six queue there, and the reconfiguration is worth it (whichever units rank above)."""
     async def main(units):
         async with Runtime(tracer=MemoryTracer()) as runtime:
-            line = await baby.start(resources={**baby.stations(), "scale": [Skill("Weigh", 6.0)]})
+            line = await baby.start(resources={**baby.module_skills(), "scale": [Skill("Weigh", 6.0)]})
             seen = await line.supervisor.events.subscribe(RECONFIGURED)
             batch = await baby.order(line, units, wip=3)
             await batch.done.wait()
@@ -125,10 +125,10 @@ def test_a_described_skill_is_created_only_when_a_proposal_that_needs_it_is_acce
     assert any(d.reconfigured for u in batch.units for d in u.history)
 
 
-def test_a_failed_step_is_announced_and_planned_again_without_that_station():
+def test_a_failed_step_is_announced_and_planned_again_without_that_module():
     async def main():
         async with Runtime(tracer=MemoryTracer()):
-            line = await baby.start(resources=baby.stations(faults={"capper-1": 1}))
+            line = await baby.start(resources=baby.module_skills(faults={"capper-1": 1}))
             seen = await line.supervisor.events.subscribe(STEP_FAILED)
             batch = await baby.order(line, 1)
             await batch.done.wait()
@@ -180,10 +180,10 @@ def test_a_unit_that_always_has_to_give_way_gives_up_after_its_replans():
         ("fill", "nobody", "filler", "planned again 4 times (last: above (above) booked filler over fill)")]
 
 
-def test_orders_are_journaled_and_a_station_taken_out_is_not_used():
+def test_orders_are_journaled_and_a_module_taken_out_is_not_used():
     async def main():
         async with Runtime(tracer=MemoryTracer()) as runtime:
-            line = await baby.start(resources=baby.stations())
+            line = await baby.start(resources=baby.module_skills())
             transport = runtime.transport
             answers = [await order(transport, "filler-1", TAKE_OUT, "operator", "cleaning"),
                        await order(transport, "filler-1", TAKE_OUT, "operator", ""),
@@ -207,7 +207,7 @@ def test_orders_are_journaled_and_a_station_taken_out_is_not_used():
 def test_a_paused_unit_starts_no_step_and_a_quarantined_one_gives_its_bookings_back():
     async def main():
         async with Runtime(tracer=MemoryTracer()) as runtime:
-            line = await baby.start(resources=baby.stations())
+            line = await baby.start(resources=baby.module_skills())
             batch = await baby.order(line, 2, wip=2)
             await asyncio.sleep(0.5)
             transport, clock = runtime.transport, runtime.clock
@@ -237,7 +237,7 @@ def test_a_unit_restarted_in_the_middle_of_a_step_goes_to_quarantine():
 
     async def main():
         async with Runtime(tracer=MemoryTracer()) as runtime:
-            line = await baby.start(resources=baby.stations())
+            line = await baby.start(resources=baby.module_skills())
 
             def make(previous):
                 agent = Crashing("vial-1", baby.VIAL, previous=previous)
@@ -265,36 +265,36 @@ def free_port():
         return s.getsockname()[1]
 
 
-def test_the_line_over_zenoh_stations_in_one_runtime_units_in_another():
-    """As two processes would: the stations and the line's supervisor on one Zenoh session, the batch and
-    its units on another, the units finding the stations by capability key, in wall time."""
+def test_the_line_over_zenoh_modules_in_one_runtime_units_in_another():
+    """As two processes would: the modules and the line's supervisor on one Zenoh session, the batch and
+    its units on another, the units finding the modules by capability key, in wall time."""
     pytest.importorskip("zenoh")
     from aaspire_mas.transport.zenoh import ZenohTransport
 
     async def main():
         endpoint = f"tcp/127.0.0.1:{free_port()}"
         scale = 0.05
-        async with Runtime(ZenohTransport("baby-test", listen=[endpoint]), tracer=MemoryTracer()) as stations:
-            line = await baby.start("supervisor-stations", baby.stations(scale), module_seconds=0.01)
+        async with Runtime(ZenohTransport("baby-test", listen=[endpoint]), tracer=MemoryTracer()) as modules:
+            line = await baby.start("supervisor-modules", baby.module_skills(scale), module_seconds=0.01)
             async with Runtime(ZenohTransport("baby-test", connect=[endpoint]), tracer=MemoryTracer()) as units:
                 await asyncio.sleep(0.5)
                 orders = await baby.start("supervisor-units", watch_line=False)
                 settings = Settings(answer_seconds=0.5, again_seconds=0.05, late_seconds=0.2)
                 batch = await baby.order(orders, 3, wip=3, steps=baby.recipe(scale), settings=settings)
                 await asyncio.wait_for(batch.done.wait(), 60)
-                return batch, line, stations.tracer, units.tracer
-    batch, line, station_trace, unit_trace = asyncio.run(main())
+                return batch, line, modules.tracer, units.tracer
+    batch, line, module_trace, unit_trace = asyncio.run(main())
     assert all(u.complete for u in batch.units)
     assert sum(len(r.runs) for r in line.resources.values()) == 15
     for resource in line.resources.values():
         assert not runs_overlap(resource.runs)
     unit = batch.units[0].unit                                  # one unit's trace across both processes
-    assert station_trace.where(unit=unit, kind="received") and unit_trace.where(unit=unit, kind="decision")
+    assert module_trace.where(unit=unit, kind="received") and unit_trace.where(unit=unit, kind="decision")
 
 
-def test_a_held_up_unit_switches_station_once_per_step_never_back():
+def test_a_held_up_unit_switches_module_once_per_step_never_back():
     """The user, 3 Dec: live, a unit switched filler three times in 9 s (two fillers then; now the
-    stoppering stations are two). Held up, it takes another station
+    stoppering modules are two). Held up, it takes another module
     that finishes the step 5 % of the time left sooner, once; held up there too, it waits, even when the
     quotes now favour the one it left."""
     from types import SimpleNamespace as NS

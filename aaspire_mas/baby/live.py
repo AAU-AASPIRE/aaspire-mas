@@ -15,7 +15,7 @@ order:
     {"do": "add", "module": {"id": "Capping 2", "kind": "capping", "dock": ..., "seconds": 9.4, "spread": 0.45}}
 
 It says a JSON line at a time what is new up to ``t`` (s since the batch began), some five a second: ``units`` (the vials
-that changed, whole), ``stations`` (the modules whose steps changed, with all their steps), ``moves`` ([shuttle, which one of
+that changed, whole), ``moduleSteps`` (the modules whose steps changed, with all their steps), ``moves`` ([shuttle, which one of
 its moves, the move]: the last one is given again when it is stopped), ``messages``, ``modules`` (each change of a module:
 ``t``, ``id``, ``state``, ``dock``), ``docks`` (the layout's, once it is another), ``counts``, ``said`` (to the person). What is
 under way is told with the end it will have if nothing comes between (``open``). The first line is {"began": ...}, the last
@@ -71,7 +71,7 @@ class Live:
         self.starts, self.homes = starts, homes
         self.given = field or {}                      # by id: what is known of a module's real one at the start
         self.field: dict[str, dict] = {}              # by agent: the same, as it is now
-        self.brought: set[str] = set()                # real stations that this run brought to Execute
+        self.brought: set[str] = set()                # real modules that this run brought to Execute
         self.news: list[dict] = []                    # what the field told, to be passed on
         self.asks: dict[int, asyncio.Future] = {}     # asked of a real module, not answered yet
         self.asked = 0
@@ -86,7 +86,7 @@ class Live:
         self.said: list[dict] = []
         self.hung = False                             # said that nothing gets on
         self.tasks: set[asyncio.Task] = set()
-        self._told = {"units": {}, "stations": {}, "moves": {}, "messages": 0, "modules": 0, "docks": None, "counts": None,
+        self._told = {"units": {}, "moduleSteps": {}, "moves": {}, "messages": 0, "modules": 0, "docks": None, "counts": None,
                       "lost": 0}
 
     async def prepare(self, stage) -> None:
@@ -104,7 +104,7 @@ class Live:
             if not real["connected"]:
                 self._down(name)
                 await agent.connection(False, "its real module is out of reach")
-                self._stations(name, None)
+                self._stands_at(name, None)
                 await agent.relocate(None)
             elif (state := self._real_state(name)) != EXECUTE:
                 self._down(name)
@@ -254,7 +254,7 @@ class Live:
         self._down(name)
         self.refused.pop(name, None)
         await agent.connection(False, why)
-        self._stations(name, None)
+        self._stands_at(name, None)
         await agent.relocate(None)
         self._note(name)
 
@@ -347,7 +347,7 @@ class Live:
         dock = self._dock(name, m, m["dock"])
 
         def make(previous):
-            agent = SkillResource(name, [Skill(SKILLS[m["kind"]], m["seconds"])], None if previous is None else previous.station,
+            agent = SkillResource(name, [Skill(SKILLS[m["kind"]], m["seconds"])], None if previous is None else previous.dock,
                                   None if previous is None else previous.module, changeover=planned_line.CHANGEOVER_S)
             agent.connected = False if previous is None else previous.connected
             agent.waits_for_reset = True if previous is None else previous.waits_for_reset
@@ -374,7 +374,7 @@ class Live:
                 skill.duration = m["seconds"]
 
     def _real_state(self, name: str) -> int:
-        """The state that its agent sees: a real station's is Stopped until this run has brought it to Execute."""
+        """The state that its agent sees: a real module's is Stopped until this run has brought it to Execute."""
         if self.stage.module_of[name]["source"] == REAL and name not in self.brought:
             return STOPPED
         return self.field[name].get("state", UNREACHABLE)
@@ -426,7 +426,7 @@ class Live:
             answer.set_result(order)
 
     async def _bring_up(self, name: str, session: str, timeout: float) -> int:
-        """A real station's ``bring_up``: the real module, occupied and in Execute."""
+        """A real module's ``bring_up``: the real module, occupied and in Execute."""
         await self.ask("bring up", name)
         self.brought.add(name)
         self._agent(name).module._set(EXECUTE, "as its real module")
@@ -434,30 +434,30 @@ class Live:
 
     # The table's layout -------------------------------------------------------------------------------
 
-    def _stations(self, name: str, station: str | None) -> None:
+    def _stands_at(self, name: str, dock: str | None) -> None:
         """The transport agent told where a module stands now (``line.manager.Manager._place_on_table``)."""
         transport = self.stage.planned.transport
-        found = {a: s for a, s in transport.stations.items() if a != name}
-        if station is not None:
-            found[name] = station
-        transport.stations, transport.agents = found, {s: a for a, s in found.items()}
+        found = {a: s for a, s in transport.docks.items() if a != name}
+        if dock is not None:
+            found[name] = dock
+        transport.docks, transport.agents = found, {s: a for a, s in found.items()}
 
     def _served(self, name: str) -> tuple | None:
         """The dock of the table's layout where the module stands, if it has it."""
-        spec = self.stage.planned.port.graph.spec["stations"].get(self.stage.module_of[name]["id"])
-        dock = spec and spec["dock"]
+        spec = self.stage.planned.port.graph.spec["docks"].get(self.stage.module_of[name]["id"])
+        dock = spec and spec["point"]
         return tuple(float(v or 0.0) for v in dock) if dock and math.dist(dock[:2], self.standing[name][:2]) < 1 else None
 
     async def _joins(self, name: str) -> None:
-        """A module is there: at its station at once where the table has its dock still, else once it has a new layout."""
+        """A module is there: at its dock at once where the table still has it, else once it has a new layout."""
         if self._served(name) is not None:
             await self._placed()
             return
         from planar.autolayout import lay_out
         from planar.lines import LineError
         stage = self.stage
-        has = stage.planned.port.graph.spec["stations"]
-        ends = {s: tuple(d["dock"]) for s, d in has.items() if s in ("Infeed", "Outfeed", "Reject")}
+        has = stage.planned.port.graph.spec["docks"]
+        ends = {s: tuple(d["point"]) for s, d in has.items() if s in ("Infeed", "Outfeed", "Reject")}
         here = sorted((a for a in stage.module_of if self._here(a)), key=lambda a: (a == name, stage.module_of[a]["id"] not in has))
         docks = {**ends, **{stage.module_of[a]["id"]: self.standing[a] for a in here if a not in self.refused or a == name}}
         try:
@@ -479,16 +479,16 @@ class Live:
             self._spawn(self._placed())
         else:
             self.say("The shuttles could not stand still for the new layout: tried again")
-            waits = [a for a in self.stage.module_of if self._here(a) and self._agent(a).station is None and a not in self.refused]
+            waits = [a for a in self.stage.module_of if self._here(a) and self._agent(a).dock is None and a not in self.refused]
             if waits:
                 self._spawn(self._joins(waits[-1]))
 
     async def _placed(self) -> None:
-        """Every module that is there and has no station yet: at its own, if the layout has it."""
+        """Every module that is there and has no dock yet: at its own, if the layout has it."""
         for name in list(self.stage.module_of):
             agent = self._agent(name)
-            if self._here(name) and agent.station is None and (dock := self._served(name)) is not None:
-                self._stations(name, self.stage.module_of[name]["id"])
+            if self._here(name) and agent.dock is None and (dock := self._served(name)) is not None:
+                self._stands_at(name, self.stage.module_of[name]["id"])
                 await agent.relocate(dock)
                 self._note(name)
 
@@ -535,10 +535,10 @@ class Live:
         if name in self.refused:
             return NO_DOCK
         if name in self.field and agent.module.state == EXECUTE:       # (its agent hears of it in a moment)
-            return ON if agent.station is not None else JOINING
+            return ON if agent.dock is not None else JOINING
         if agent.waits_for_reset or name in self.field:
             return RESET
-        return ON if agent.station is not None else JOINING
+        return ON if agent.dock is not None else JOINING
 
     def _note(self, name: str) -> None:
         """A module's state, if it is another than before."""
@@ -575,14 +575,14 @@ class Live:
             if before["units"].get(n) != unit:
                 before["units"][n] = unit
                 units.append(unit)
-        stations = []
+        module_steps = []
         for agent, m in stage.module_of.items():
             steps = told.steps(agent, n_of)
             if (s := self.under_way.get(agent)) is not None:
                 steps.append({"unit": n_of.get(s["unit"], 0), "t0": told.at(s["start"]), "t1": told.at(s["end"]), "open": True})
-            if before["stations"].get(agent) != steps:
-                before["stations"][agent] = steps
-                stations.append({"id": m["id"], "kind": m["kind"], "steps": steps})
+            if before["moduleSteps"].get(agent) != steps:
+                before["moduleSteps"][agent] = steps
+                module_steps.append({"id": m["id"], "kind": m["kind"], "steps": steps})
 
         moves, log = [], stage.driver.log
         for xid in stage.driver.xbots:                 # the last one told may have been stopped since
@@ -607,7 +607,7 @@ class Live:
         modules = self.modules[before["modules"]:]
         before["modules"] = len(self.modules)
         docks, counts = told.docks(), {**told.decided, "messages": told.messages}
-        for name, found in (("units", units), ("stations", stations), ("moves", moves), ("messages", messages),
+        for name, found in (("units", units), ("moduleSteps", module_steps), ("moves", moves), ("messages", messages),
                             ("modules", modules), ("docks", docks if docks != before["docks"] else None),
                             ("counts", counts if counts != before["counts"] else None), ("said", self.said), ("real", self.news)):
             if found:

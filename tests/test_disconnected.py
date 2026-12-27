@@ -21,7 +21,7 @@ from modreg.plancheck import at                                              # n
 from aaspire_mas import Runtime, SimClock, run                                # noqa: E402
 from aaspire_mas.gateway import Gateway                                       # noqa: E402
 from aaspire_mas.governance import order                                      # noqa: E402
-from aaspire_mas.line.aas import connected, station                           # noqa: E402
+from aaspire_mas.line.aas import connected, dock_point                           # noqa: E402
 from aaspire_mas.line.execute import SimulatedExecutor                        # noqa: E402
 from aaspire_mas.line.manager import Manager, digest                          # noqa: E402
 from aaspire_mas.line.resource import UNAVAILABLE                             # noqa: E402
@@ -107,14 +107,14 @@ def test_a_module_unplugged_offers_nothing_and_back_at_another_place_waits_for_a
 
     async def act(manager, server, runtime):
         agent = manager.agents[identity(env)]
-        before = (agent.station, agent.module_ok)
+        before = (agent.dock, agent.module_ok)
         events = await manager.supervisor.events.subscribe(MODULE_FAULT, RELOCATED)
         agent.busy = True                                       # a step running: told all the same
         server.put(registered(env, False))
         changed = await manager.sync()
         agent.busy = False
         await asyncio.sleep(1)
-        away = (agent.station, agent.module_ok, agent.away, (await agent.assess({}, "vial", {})).kind)
+        away = (agent.dock, agent.module_ok, agent.away, (await agent.assess({}, "vial", {})).kind)
         told = [await events.get(0.5) for _ in range(2)]
         while_away = await order(runtime.transport, agent.address, "recover", "operator", "try it")
         again = await manager.sync()
@@ -134,7 +134,7 @@ def test_a_module_unplugged_offers_nothing_and_back_at_another_place_waits_for_a
     assert away == (None, False, True, UNAVAILABLE)
     assert (MODULE_FAULT, "Disconnected") in [(e.kind, e.data.get("state")) for e in told if e]
     assert not while_away["accepted"] and "disconnected" in while_away["why"]
-    expected = station([*others, moved], agent.name)
+    expected = dock_point([*others, moved], agent.name)
     assert f"{agent.address} connected" in back and f"{agent.address} at {expected}" in back and expected != before[0]
     assert waiting == (STOPPED, False, True) and "waits for a person's reset" in reasons[0]
     assert reset["accepted"] and agent.module_state == EXECUTE and agent.module_ok and not agent.waits_for_reset
@@ -151,7 +151,7 @@ def test_a_module_that_connects_while_the_line_runs_is_not_brought_up_by_itself(
         await manager.sync()
         await asyncio.sleep(1)
         agent = manager.agents[identity(env)]
-        return agent.running, agent.connected, agent.module_state, agent.module_ok, agent.station is not None
+        return agent.running, agent.connected, agent.module_state, agent.module_ok, agent.dock is not None
     assert on_the_line([*others, *given], act) == (True, True, STOPPED, False, True)
 
 
@@ -187,7 +187,7 @@ def test_a_module_not_ready_at_first_is_taken_in_and_placed_once_it_is(resources
         await asyncio.sleep(30)                                 # the supervisor's tries
         changed = await manager.sync()
         agent = manager.agents.get(identity(env))
-        return missing, changed, agent is not None and agent.running and agent.station is not None, dict(manager.starting)
+        return missing, changed, agent is not None and agent.running and agent.dock is not None, dict(manager.starting)
     missing, changed, placed, starting = on_the_line(list(resources.values()), act, {name: SimulatedModule(start_fails=1)})
     assert missing and placed and starting == {} and f"started {name.lower()}" in changed
 
@@ -212,7 +212,7 @@ def test_the_line_stops_without_a_module_that_is_away(resources):
 
 # A batch on the lab's table with one of its two stoppering modules unplugged and plugged in again ---------------
 
-STATIONS = {"LoadingModule": "Infeed", "FillingModule": "Filling", "StopperingModule": "Stoppering",
+DOCKS = {"LoadingModule": "Infeed", "FillingModule": "Filling", "StopperingModule": "Stoppering",
             "Stoppering2Module": "Stoppering2", "CappingModule": "Capping", "InspectionModule": "Inspection",
             "UnloadingModule": "Outfeed"}
 SECONDS = {"Loading": 2.0, "Filling": 10.0, "Stoppering": 15.0, "Capping": 3.0, "Inspection": 2.0, "Unloading": 2.0}
@@ -238,7 +238,7 @@ def unplugged_batch(units: int = 9, into: float = 3.0, plug_in: float = 30.0, re
             supervisor = Supervisor()
             await supervisor.start()
             manager = Manager(Server.url, executor="simulated", reconfigure=False, supervisor=supervisor, every=1.0,
-                              table="lab-places", shuttles=3, at={n.lower(): s for n, s in STATIONS.items()})
+                              table="lab-places", shuttles=3, at={n.lower(): s for n, s in DOCKS.items()})
             manager.server = server = Server([*modules.values(), *example_line.shuttles().values(), example_line.table(),
                                               VIAL, PROCESS])
             manager.executor_for = lambda env: SimulatedExecutor(
@@ -259,7 +259,7 @@ def unplugged_batch(units: int = 9, into: float = 3.0, plug_in: float = 30.0, re
                     when["unplug"] = unplug = runtime.clock.monotonic() - began
                     server.put(registered(second, False))
                     await until(unplug + plug_in)
-                    said.append(("away", agent.connected, agent.address in manager.transport.stations))
+                    said.append(("away", agent.connected, agent.address in manager.transport.docks))
                     server.put(registered(second, True))
                     await until(unplug + reset)
                     said.append(("back", agent.connected, agent.module_ok, agent.waits_for_reset))

@@ -1,27 +1,27 @@
 """The baby line's product agent: one per unit, its steps a recipe (a precedence graph of named skills,
 no bill of processes and no matching). Each round:
 
-1. it **plans** (``Planner``): the next step quoted, its station chosen by its policy (``Settings.policy``; the
-   travel between stations counted with ``Settings.travel`` from where the unit is), and booked, giving way to the
+1. it **plans** (``Planner``): the next step quoted, its module chosen by its policy (``Settings.policy``; the
+   travel between docks counted with ``Settings.travel`` from where the unit is), and booked, giving way to the
    units above it; ``PlanChanged`` when the plan is not the last one;
 2. it **waits** until it must set off for the step (its start less the travel), or until the plan must be made
-   again: the station it booked was reconfigured, moved, failed a step or went down, an order paused or quarantined it;
+   again: the module it booked was reconfigured, moved, failed a step or went down, an order paused or quarantined it;
 3. it **sets off**: it books again first (a unit above may have taken its slot: J4, before the
-   move, not after), then the move to the station's transfer point on its own shuttle (``moves``; the
-   baby line's travel is the estimate's time), then the **call for proposals** to that station
+   move, not after), then the move to the dock's transfer point on its own shuttle (``moves``; the
+   baby line's travel is the estimate's time), then the **call for proposals** to that module
    (VDI/VDE 2193-2: binding), asking again while it is busy; ``Late`` when it starts later than booked;
 4. it **accepts** and waits for the result; a resource that gives none in time is ``Suspected``; a
    step that fails is planned again without that resource (``retries`` times).
 
 **Carried by the planar table** (``Settings.transport``: its transport agent, ``transport_agent.py``), a
-resource like the stations: the unit costs its plans with the table's travel times (quoted by the transport
-agent when asked, ``TableTravel``: the quickest way between two stations, with slack by the table's AAS; asked
+resource like the modules: the unit costs its plans with the table's travel times (quoted by the transport
+agent when asked, ``TableTravel``: the quickest way between two docks, with slack by the table's AAS; asked
 again once the quote has expired). It does not wait to set off: the step booked, it **calls for proposals for the
-leg** (binding, to the station's agent), accepts the transport agent's proposal (its shuttle: a free one on the first leg) and waits for the
-result: docked at the station (the shuttle holds it there until its next leg is accepted), or a failure
-(its shuttle out of service: quarantine; the station blocked: planned without it). Its shuttle held up on the way
-(the dock taken) and another station the sooner, it cancels the leg and plans again (``choose_again``). With nothing to do
-next it has its shuttle carried to a waiting place (``wait``), off the station; at the end, to the
+leg** (binding, to the module's agent), accepts the transport agent's proposal (its shuttle: a free one on the first leg) and waits for the
+result: docked at the dock (the shuttle holds it there until its next leg is accepted), or a failure
+(its shuttle out of service: quarantine; the dock blocked: planned without it). Its shuttle held up on the way
+(the dock taken) and another dock the sooner, it cancels the leg and plans again (``choose_again``). With nothing to do
+next it has its shuttle carried to a waiting place (``wait``), off the dock; at the end, to the
 Outfeed (unloaded; a unit that did not finish is taken off the line there). Where the Infeed and the
 Outfeed have agents of their own (the robot's), loading and unloading are steps of its recipe
 (``Settings.unloads``: the skill), booked like the others: unloaded, its shuttle is let go where it is.
@@ -49,12 +49,12 @@ from aaspire_mas.protocols.modules import MODULE_FAULT, MODULE_STATE, follow_lin
 from aaspire_mas.protocols.stock import RESTOCKED, STOCK_LOW
 from aaspire_mas.protocols.planning import Graph, Planner, Slot, Task, priority
 from aaspire_mas.message import I40Message, new_id
-from aaspire_mas.protocols.travel import ANY_STATION, Pose, TableTravel, TravelModel, legs_of
+from aaspire_mas.protocols.travel import ANY_DOCK, Pose, TableTravel, TravelModel, legs_of
 from aaspire_mas.protocols.quotes import (PROVIDER as QUOTE_PROVIDER, QUOTING, REQUEST as QUOTE_REQUEST,
                                           REQUESTER as QUOTE_REQUESTER, quotes_of)
 
 from .resource import required, requirement
-from .transport_agent import INFEED, LEG_HELD_UP, OUTFEED, SHUTTLE_FAULT, STATION_BLOCKED, TRANSPORTING, WAIT
+from .transport_agent import INFEED, LEG_HELD_UP, OUTFEED, SHUTTLE_FAULT, DOCK_BLOCKED, TRANSPORTING, WAIT
 
 
 @dataclass(frozen=True)
@@ -79,7 +79,7 @@ class Done:
 
 @dataclass
 class Move:
-    to: str                               # the station's agent, or "exit"
+    to: str                               # the module's agent, or "exit"
     start: float
     end: float
     distance: float                       # mm
@@ -88,18 +88,18 @@ class Move:
 @dataclass
 class Settings:
     horizon: int = 0                      # steps looked ahead beyond the next (3 until 25 Dec: it won no time)
-    switch_share: float = 0.05            # its shuttle held up: another station taken if it finishes the step this
+    switch_share: float = 0.05            # its shuttle held up: another dock taken if it finishes the step this
                                           # share of the time left sooner (12.5: 5 % of the cost; the user, 3 Dec)
     answer_seconds: float = 1.0           # a call's and a quote request's deadline
     step_seconds: float = 600.0           # a step's result awaited; a step waited for
     again_seconds: float = 1.0            # asked again while busy
-    held_seconds: float = 5.0             # its shuttle still held up: its station chosen again this often
+    held_seconds: float = 5.0             # its shuttle still held up: its dock chosen again this often
     late_seconds: float = 2.0             # later than booked by more: Late
     retries: int = 1                      # a failed step planned again without its resource
     replans: int = 20                     # plans for one step before it is given up
     due: float | None = None              # the unit's due time (seconds since the epoch)
-    policy: str = "earliest-finish"       # how it chooses its stations (planning.POLICIES)
-    travel: TravelModel | None = None     # the travel between stations (None: not counted)
+    policy: str = "earliest-finish"       # how it chooses its modules (planning.POLICIES)
+    travel: TravelModel | None = None     # the travel between docks (None: not counted)
     enter: Pose | None = None             # where a unit comes onto the table (the Infeed)
     exit: Pose | None = None              # where it leaves it (the Outfeed)
     states: dict[str, str] = field(default_factory=dict)   # skill: the product state a unit is in after it
@@ -138,15 +138,15 @@ class RecipeProduct(Agent):
         self.at: Pose | None = self.settings.enter      # where the unit is on the table
         self.moves: list[Move] = []
         self.shuttle: int | None = None                   # carried by the table: its shuttle
-        self.docked_at: str | None = None                 # the station its shuttle holds it at (until its next leg)
+        self.docked_at: str | None = None                 # the dock its shuttle holds it at (until its next leg)
         self.shuttle_out = False                          # its shuttle went out of service
         self.carrying: Slot | None = None                 # the step whose leg is under way
         self.leg: Round | None = None                     # that leg's contract
-        self.held_up = False                              # and its shuttle waits to get into the station
-        self.held_times: dict[str, float] = {}            # then, the table's travel from there to each station
+        self.held_up = False                              # and its shuttle waits to get into the dock
+        self.held_times: dict[str, float] = {}            # then, the table's travel from there to each dock
         self.travel_until = -1.0                          # until when the table's travel times quoted hold
-        self.switched: set[str] = set()                   # the steps it switched station for (once per step)
-        self.blocked: dict[str, set[str]] = {}            # station blocked: the steps it was left out of for it
+        self.switched: set[str] = set()                   # the steps it switched module for (once per step)
+        self.blocked: dict[str, set[str]] = {}            # dock blocked: the steps it was left out of for it
         self._choosing = asyncio.Lock()
         self.carrier = self.settings.transport            # the transport agent that carries it (found at start)
         self.planner = Planner(self, self.settings.horizon, self.settings.answer_seconds, policy=self.settings.policy,
@@ -203,8 +203,8 @@ class RecipeProduct(Agent):
             self._faults = await self.events.subscribe(SHUTTLE_FAULT, history=False)
             self._held = await self.events.subscribe(LEG_HELD_UP, history=False)
             self.add_behaviour(HeldWatch())
-            # a station blocked before this unit started counts too (the events' history)
-            self._blocks = await self.events.subscribe(STATION_BLOCKED, history=True)
+            # a dock blocked before this unit started counts too (the events' history)
+            self._blocks = await self.events.subscribe(DOCK_BLOCKED, history=True)
             self.add_behaviour(FaultWatch())
             self.add_behaviour(BlockWatch())
 
@@ -236,24 +236,24 @@ class RecipeProduct(Agent):
         self.replan_why = why
         self._replan.set()
 
-    def leave_out_blocked(self, station: str) -> None:
-        """A station blocked: planned without it for every step still to do (and taken back when it is free:
+    def leave_out_blocked(self, dock: str) -> None:
+        """A dock blocked: planned without it for every step still to do (and taken back when it is free:
         not the steps that left it out for failing them)."""
-        steps = self.blocked.setdefault(station, set())
+        steps = self.blocked.setdefault(dock, set())
         for step in self.graph.tasks:
             left_out = self.planner.left_out.setdefault(step, set())
-            if step not in self.graph.done and station not in left_out:
-                left_out.add(station)
+            if step not in self.graph.done and dock not in left_out:
+                left_out.add(dock)
                 steps.add(step)
 
-    def station_free(self, station: str) -> None:
-        """A blocked station free again (its shuttle back in service): planned with again."""
-        steps = self.blocked.pop(station, None)
+    def dock_free(self, dock: str) -> None:
+        """A blocked dock free again (its shuttle back in service): planned with again."""
+        steps = self.blocked.pop(dock, None)
         if steps is None:
             return
         for step in steps:
-            self.planner.left_out.get(step, set()).discard(station)
-        self.replan(f"{station} is free again")
+            self.planner.left_out.get(step, set()).discard(dock)
+        self.replan(f"{dock} is free again")
 
     async def control(self, action: str, arguments: dict) -> str | None:
         if action == QUARANTINE:
@@ -287,7 +287,7 @@ class RecipeProduct(Agent):
             head = plan.head
             if head is None:
                 if settings.transport and self.docked_at is not None:
-                    await self.carry(WAIT)                 # nothing to do next: off the station meanwhile
+                    await self.carry(WAIT)                 # nothing to do next: off the dock meanwhile
                 if plan.waiting and clock.monotonic() - since < settings.step_seconds and plans < settings.replans * 10:
                     await self._wait(clock.now() + settings.again_seconds)
                     continue
@@ -310,7 +310,7 @@ class RecipeProduct(Agent):
                     if self._given_up(again, head, why):
                         return
                     continue
-                await self.move(head.agent, head.station)
+                await self.move(head.agent, head.dock)
             done = await self.step(head)
             if done is None:                               # refused: planned again
                 again += 1
@@ -359,7 +359,7 @@ class RecipeProduct(Agent):
 
     def _given_up(self, again: int, head: Slot, why: str) -> bool:
         """Planned again more than ``replans`` times for one step (refused, given way, not carried; not the
-        rounds it waited for a station): given up, as it would otherwise plan for ever."""
+        rounds it waited for a dock): given up, as it would otherwise plan for ever."""
         if again <= self.settings.replans:
             return False
         self.history.append(Done(head.task.id, "nobody", head.agent, detail=f"planned again {again} times (last: {why})"))
@@ -429,19 +429,19 @@ class RecipeProduct(Agent):
                 pass
         await super().stop()
 
-    async def move(self, to: str, station: Pose | None) -> None:
-        """The unit carried to ``station`` by its own shuttle (the baby line: the estimate's time)."""
+    async def move(self, to: str, dock: Pose | None) -> None:
+        """The unit carried to ``dock`` by its own shuttle (the baby line: the estimate's time)."""
         travel = self.settings.travel
-        if travel is None or station is None or self.at is None or station == self.at:
-            self.at = station or self.at
+        if travel is None or dock is None or self.at is None or dock == self.at:
+            self.at = dock or self.at
             return
-        start, seconds = self.clock.now(), travel.seconds(self.at, station)
-        distance = travel.distance(self.at, station)
+        start, seconds = self.clock.now(), travel.seconds(self.at, dock)
+        distance = travel.distance(self.at, dock)
         with self.correlated(step=f"to {to}"):
             self.trace("move", to=to, distance=round(distance, 1), seconds=round(seconds, 3))
             await self.clock.sleep(seconds)
         self.moves.append(Move(to, start, self.clock.now(), distance))
-        self.at = station
+        self.at = dock
 
     @property
     def unloaded(self) -> bool:
@@ -476,9 +476,9 @@ class RecipeProduct(Agent):
     # Carried by the planar table ----------------------------------------------------------------------
 
     async def carry(self, to: str, slot: Slot | None = None) -> bool:
-        """Its leg to ``to`` (a station's agent, ``wait`` or ``Outfeed``), as any step is asked for: called
+        """Its leg to ``to`` (a module's agent, ``wait`` or ``Outfeed``), as any step is asked for: called
         for at the transport agent (binding), accepted, carried. True once there; False if refused or
-        failed (the plan is made again: its shuttle out of service, quarantine; the station blocked, planned
+        failed (the plan is made again: its shuttle out of service, quarantine; the dock blocked, planned
         without it)."""
         if to == self.docked_at:
             return True
@@ -523,16 +523,16 @@ class RecipeProduct(Agent):
                 self.at = (float(done["X"]), float(done["Y"]), float(done["Rz"]))
         self.docked_at = to if to not in (WAIT, OUTFEED) else None
         if slot is not None:
-            self.at = slot.station or self.at
+            self.at = slot.dock or self.at
         self.trace("transport", event="carried", to=to, shuttle=self.shuttle, at=list(self.at) if self.at else None)
         return True
 
     async def choose_again(self, why: str) -> None:
-        """Its shuttle held up on the way to the station booked for its next step (the dock taken): the step
-        quoted again at every station; one that finishes it sooner by more than ``switch_share`` of the time
+        """Its shuttle held up on the way to the module booked for its next step (its dock taken): the step
+        quoted again at every module; one that finishes it sooner by more than ``switch_share`` of the time
         left (12.5) is chosen instead: the leg cancelled (the transport agent stops it, its
         shuttle stays where it is) and the plan made again, from the quotes. Once per step: switched, it
-        waits at the new station (the user, 3 Dec: live, a unit switched back and forth three times in 9 s)."""
+        waits at the new one (the user, 3 Dec: live, a unit switched back and forth three times in 9 s)."""
         slot = self.carrying
         if slot is None or slot.task.id in self.switched or self._choosing.locked():
             return
@@ -541,7 +541,7 @@ class RecipeProduct(Agent):
             quotes = [q for q in await self.planner.quotes(slot.task, now, self.priority) if q.doable]
             if self.carrying is not slot or not self.held_up:
                 return                                       # (there meanwhile, or moving on)
-            # the travel from where its shuttle is (the table's times), not from its last station
+            # the travel from where its shuttle is (the table's times), not from its last dock
             options = {q.agent: self.planner.option(slot.task, q, now, self.at, seconds=self.held_times.get(q.agent))
                        for q in quotes}
             booked = options.get(slot.agent)
@@ -558,12 +558,12 @@ class RecipeProduct(Agent):
             await self.leg.cancel()
 
     async def _fresh_travel(self) -> None:
-        """The table's travel times as its transport agent quotes them (asked for Transporting to any station: it
+        """The table's travel times as its transport agent quotes them (asked for Transporting to any dock: it
         learns them from its legs), asked again for the next plan once the last quote has expired; kept as they
         were if it does not answer."""
         if not self.carrier or self.clock.now() < self.travel_until:
             return
-        elements = [requirement(TRANSPORTING), _prop("To", ANY_STATION)]
+        elements = [requirement(TRANSPORTING), _prop("To", ANY_DOCK)]
         request = I40Message(QUOTE_REQUEST, self.address, "", new_id(), elements, QUOTE_REQUESTER, QUOTE_PROVIDER,
                              protocol=QUOTING)
         async for answer in self.ask(f"cap/{TRANSPORTING}/{self.carrier}", request, self.settings.answer_seconds):
@@ -602,7 +602,7 @@ class RecipeProduct(Agent):
 
     def _not_carried(self, to: str, why: str) -> bool:
         self.trace("transport", event="not carried", to=to, why=why)
-        if "is blocked" in why and to not in (WAIT, OUTFEED):     # the station: planned without it
+        if "is blocked" in why and to not in (WAIT, OUTFEED):     # the dock: planned without it
             self.leave_out_blocked(to)
         elif "its shuttle" in why and "out of service" in why and not self.quarantined:
             self.shuttle_out = True
@@ -641,7 +641,7 @@ class FaultWatch(Cyclic):
 
 
 class BlockWatch(Cyclic):
-    """A station blocked (a shuttle out of service on its dock: the transport agent's ``StationBlocked``):
+    """A dock blocked (a shuttle out of service on its dock: the transport agent's ``DockBlocked``):
     planned without it until it is free again (``blocked=False``: the shuttle back in service)."""
     matches = NOTHING
     critical = False
@@ -653,7 +653,7 @@ class BlockWatch(Cyclic):
             return
         blocked = str(event.data.get("agent"))
         if event.data.get("blocked") is False:
-            agent.station_free(blocked)
+            agent.dock_free(blocked)
             return
         agent.leave_out_blocked(blocked)
         if blocked == agent.planner.booked_at:
@@ -683,8 +683,8 @@ class Work(OneShot):
 
 
 class HeldWatch(Cyclic):
-    """Its shuttle held up on the way to its next station (the transport agent's ``LegHeldUp``): that
-    station chosen again at once (``choose_again``), and every ``held_seconds`` while it is; moving on again (``held=False``), no longer."""
+    """Its shuttle held up on the way to its next dock (the transport agent's ``LegHeldUp``): that
+    dock chosen again at once (``choose_again``), and every ``held_seconds`` while it is; moving on again (``held=False``), no longer."""
     matches = NOTHING
     critical = False
 

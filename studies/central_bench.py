@@ -2,7 +2,7 @@
 rules. One planner knows every vial's recipe and plans the whole batch up front in space and time
 (planar-controller's SIPP, ``planar.planned``), trip by trip in the vials' order: each trip (load at the
 Infeed, fill, stopper, cap, inspect, unload at the Outfeed, back to the shuttle's own place by the Infeed)
-routed around every trip planned before it, its stoppering station the one that gets it done first; vial v on shuttle
+routed around every trip planned before it, its stoppering module the one that gets it done first; vial v on shuttle
 v % n. With ``--tries`` more, random swaps in the vials' order are planned too and the shortest kept. The
 plan is then driven on the simulated table by the executor (by dependencies, as the windowed planner's
 routes are), and measured as ``planned_bench`` measures the line (the makespan: the last step's end).
@@ -22,7 +22,7 @@ import aaspire_mas.baby.planar_port  # noqa: F401  (finds planar-controller)
 from aaspire_mas.baby import planned_bench as pb, planned_line as pl
 from planar.planned import INF, Executor, Planner, Request, Reservations, RouteGraph, Step, Timeline, Timing, Visit
 
-# stoppering the slowest step (11 Dec), so the line has two stations for it
+# stoppering the slowest step (11 Dec), so the line has two modules for it
 RECIPE = [("Infeed", 2.0), ("Filling", 8.0), ("Stopper", 16.0), ("Capping", 3.0), ("Inspection", 2.0), ("Outfeed", 2.0)]
 STOPPERS = ("Stoppering", "Stoppering2")
 
@@ -36,17 +36,17 @@ class Central:
         readings = pb.driver_for(table, shuttles, 1.0).read()
         self.starts = {x: (g.place_at(r.x, r.y), math.degrees(r.rz)) for x, r in readings.items()}
         self.xids = sorted(self.starts)            # 1 on the Infeed's dock, the others in its queue
-        inf = g.stations["Infeed"]
+        inf = g.docks["Infeed"]
         # each shuttle's own place between trips: where it stands at first in the Infeed's queue, but for
         # the one on the dock and the one next to it (reached only through the dock): a free place of the
         # queue, else a buffer
         free = [p for p in inf.queue if p not in {s[0] for s in self.starts.values()}] + \
             [g.place_at(b[0] / 1000, b[1] / 1000) for b in self.spec.get("buffers", [])]
-        self.home = {x: self.starts[x][0] if self.starts[x][0] not in (inf.dock, inf.queue[0]) else free.pop(0)
+        self.home = {x: self.starts[x][0] if self.starts[x][0] not in (inf.place, inf.queue[0]) else free.pop(0)
                      for x in self.xids}
 
     def plan(self, order):
-        """The vials in ``order``: (makespan, {xid: Timeline}, {vial: stoppering station}), or None if a trip could not
+        """The vials in ``order``: (makespan, {xid: Timeline}, {vial: stoppering module}), or None if a trip could not
         be routed."""
         g = self.graph
         planner = Planner(g, self.timing, node_limit=50_000)
@@ -75,7 +75,7 @@ class Central:
             res.add(x, last.cells, last.t0, INF, static=True)
             steps[x] += trip
             at[x] = (last.to, last.rz, last.t0)
-            inspected += [end for visit, _, _, end in tl.visits() if visit.station == "Inspection"]
+            inspected += [end for visit, _, _, end in tl.visits() if visit.dock == "Inspection"]
         timelines = {x: Timeline(x, 0, steps[x] + [Step("stay", p, p, t0, INF, rz, g.places[p].cells)])
                      for x, (p, rz, t0) in at.items()}
         return max(inspected), timelines, chosen

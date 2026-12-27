@@ -189,7 +189,7 @@ class Stocked:
             if stock.draws(skill) and stock.take():
                 await self.events.publish(STOCK_LOW, stock=stock.name, call=stock.call, left=stock.left,
                                           capacity=stock.capacity, nest=stock.nest or "",
-                                          station=list(self.station) if getattr(self, "station", None) else None)
+                                          dock=list(self.dock) if getattr(self, "dock", None) else None)
 
     def stock_state(self) -> dict:
         return {name: stock.state() for name, stock in self.stocks.items()}

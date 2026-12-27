@@ -36,7 +36,7 @@ def test_along_the_lanes_the_way_is_the_lane_graphs_and_a_one_way_lane_is_not_ta
     assert len(model.legs((660, 60, 0), (60, 60, 0))) == 3
 
 
-def test_travel_times_learned_per_pair_of_stations_without_the_waits_and_kept_for_the_next_run(tmp_path):
+def test_travel_times_learned_per_pair_of_docks_without_the_waits_and_kept_for_the_next_run(tmp_path):
     from aaspire_mas.protocols.travel import TravelLearning
     learning = TravelLearning(start=1.3, low=1.0, high=1.6, wait=2.0, window=3)
     assert learning.factor("Capping", "Inspection") == 1.3                 # nothing learned yet

@@ -2792,7 +2792,7 @@
             }
           ],
           "entityType": "SelfManagedEntity",
-          "globalAssetId": "https://smartproductionlab.aau.dk/assets/Vial2mL",
+          "globalAssetId": "https://smartproductionlab.aau.dk/aas/Vial2mL",
           "idShort": "EntryNode",
           "modelType": "Entity",
           "semanticId": {
@@ -2814,7 +2814,7 @@
                 }
               ],
               "entityType": "SelfManagedEntity",
-              "globalAssetId": "https://smartproductionlab.aau.dk/assets/Vial2R",
+              "globalAssetId": "https://smartproductionlab.aau.dk/aas/Vial2R",
               "idShort": "Vial",
               "modelType": "Entity",
               "semanticId": {
@@ -2868,7 +2868,7 @@
                 }
               ],
               "entityType": "SelfManagedEntity",
-              "globalAssetId": "https://smartproductionlab.aau.dk/assets/DemoLiquid",
+              "globalAssetId": "https://smartproductionlab.aau.dk/aas/DemoLiquid",
               "idShort": "Liquid",
               "modelType": "Entity",
               "semanticId": {
@@ -2922,7 +2922,7 @@
                 }
               ],
               "entityType": "SelfManagedEntity",
-              "globalAssetId": "https://smartproductionlab.aau.dk/assets/RubberStopper13",
+              "globalAssetId": "https://smartproductionlab.aau.dk/aas/RubberStopper13",
               "idShort": "Stopper",
               "modelType": "Entity",
               "semanticId": {
@@ -2976,7 +2976,7 @@
                 }
               ],
               "entityType": "SelfManagedEntity",
-              "globalAssetId": "https://smartproductionlab.aau.dk/assets/CrimpCap13",
+              "globalAssetId": "https://smartproductionlab.aau.dk/aas/CrimpCap13",
               "idShort": "Cap",
               "modelType": "Entity",
               "semanticId": {
@@ -3090,7 +3090,7 @@
               "type": "ExternalReference"
             }
           ],
-          "value": "https://smartproductionlab.aau.dk/assets/Vial2mL",
+          "value": "https://smartproductionlab.aau.dk/aas/Vial2mL",
           "valueType": "xs:anyURI"
         },
         {

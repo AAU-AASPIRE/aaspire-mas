@@ -23,7 +23,7 @@ from modreg.frames import place                                               # 
 
 from aaspire_mas import Runtime, SimClock, run, units                         # noqa: E402
 from aaspire_mas.gateway import Gateway                                       # noqa: E402
-from aaspire_mas.line.aas import images, offer, request, station              # noqa: E402
+from aaspire_mas.line.aas import images, offer, request, dock_point              # noqa: E402
 from aaspire_mas.line.execute import SimulatedExecutor, SimulatedInspection   # noqa: E402
 from aaspire_mas.line.graph import passed, reported                           # noqa: E402
 from aaspire_mas.line.manager import Manager                                  # noqa: E402
@@ -44,7 +44,7 @@ def rejecting() -> dict:
     pose = yaml.safe_load((ROOT / "deploy" / "places.yaml").read_text(encoding="utf-8"))["fixed"]["Rejecting"]["pose"]
     env = model.build(profile.describe(load(ROOT / "aseptic-line" / "cell" / "modules" / "python" / "rejecting.yaml"), "lab"))
     env = place(env, "ModuleBase", example_line.table_base(), Location(x=pose["x"], y=pose["y"], rz=pose["yaw"]))
-    assert station([example_line.table("lab"), env], "RejectingModule")[:2] == pytest.approx((600, 840))
+    assert dock_point([example_line.table("lab"), env], "RejectingModule")[:2] == pytest.approx((600, 840))
     return env
 
 

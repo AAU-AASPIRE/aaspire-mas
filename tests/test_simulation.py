@@ -84,7 +84,7 @@ def test_vials_that_do_not_pass_go_to_the_reject_bin():
 
 def test_a_module_that_fails_is_recovered_and_the_vial_it_failed_is_given_up_with_no_other_module():
     run = run_of(changed("filling", faultEvery=2, repair=30))
-    [filling] = [s for s in run["log"]["stations"] if s["id"] == "Filling"]
+    [filling] = [s for s in run["log"]["moduleSteps"] if s["id"] == "Filling"]
     faults = [s for s in filling["steps"] if s.get("fault")]
     assert faults and all(f["t1"] - f["t0"] == pytest.approx(30, abs=1) for f in faults)
     assert run["givenUp"] == len({f["unit"] for f in faults}) and "Filling failed during its filling" in run["why"]
@@ -136,6 +136,26 @@ def test_the_service_gives_each_run_as_it_ends_and_ends_those_nobody_waits_for()
                         break
                     await asyncio.sleep(0.05)
                 assert runs.asked == 0 and not runs.free.locked()
+        finally:
+            await runner.cleanup()
+    asyncio.run(main())
+
+
+def test_a_caller_may_ask_for_a_run_while_it_is_computed():
+    from aiohttp import ClientSession
+
+    class Told(Runs):
+        async def all(self, line, seeds, log, follow=False):
+            yield {"seeds": seeds, "log": log, "follow": follow}
+
+    async def main():
+        runner = await serve(Told(workers=1), 0, "127.0.0.1")
+        try:
+            async with ClientSession() as session:
+                for asked, follow in (({}, False), ({"follow": True}, True), ({"follow": "yes"}, False)):
+                    async with session.post(f"http://127.0.0.1:{runner.addresses[0][1]}/simulate/runs",
+                                            json={"line": LINE, "seeds": [1, 2], "log": [1], **asked}) as answer:
+                        assert json.loads(await answer.text()) == {"seeds": [1, 2], "log": [1], "follow": follow}
         finally:
             await runner.cleanup()
     asyncio.run(main())

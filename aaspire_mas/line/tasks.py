@@ -105,7 +105,7 @@ class WalkGraph:
         if self.graph_walk:
             passed = self.walk.passing()
             return [{"what": "handling", "chosen": [p.id for p in passed], "alternatives": [p.id for p in passed],
-                     "criteria": "made true by carrying the unit: received, carried to the station chosen, released"}] \
+                     "criteria": "made true by carrying the unit: received, carried to the module chosen, released"}] \
                 if passed else []
         found = []
         for taken in self.walk.resolve():

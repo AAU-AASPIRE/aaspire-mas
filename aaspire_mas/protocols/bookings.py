@@ -2,7 +2,7 @@
 
 A booking is a unit's claim on a resource for a window: ``firm`` (the unit's next step) → ``started`` → ``done`` |
 ``failed``; or ``expired`` | ``cancelled``. The answer to a booking names the bookings that overlap it: the unit's
-**conflict set**, the only products it negotiates with (5.6). A booking is a plan; the station's process queue is the
+**conflict set**, the only products it negotiates with (5.6). A booking is a plan; the module's process queue is the
 truth on the floor (D35, D37): the binding call for proposals follows when the unit is there.
 
 Messages (protocol ``BOOKING``), to the resource agent's inbox: ``book`` (Unit, Step, Start, Duration, Priority: in

@@ -4,11 +4,11 @@ transport agent (``aaspire_mas.baby.transport_agent``) and its port on planar-co
 modules the AAS server holds:
 
 - **The route layout** (docks, the Infeed's queue, waiting places) is made from where the modules' AASs place
-  them (``auto``: ``stations_of`` and planar-controller's ``planar.autolayout``), again whenever a module stands
+  them (``auto``: ``docks_of`` and planar-controller's ``planar.autolayout``), again whenever a module stands
   somewhere new (``Manager``); or it is one made by hand, by name (planar-controller ``config/routes/<table>.json``).
-- **Where each module stands**, on a layout by name, is the station whose dock is nearest the point its AAS places
-  it at (``station`` in ``aas.py``), within ``TOLERANCE``; a module placed nowhere near a dock is not served by the
-  table. Given names (``stations``) come first.
+- **Where each module stands**, on a layout by name, is the dock nearest the point its AAS places
+  it at (``dock_point`` in ``aas.py``), within ``TOLERANCE``; a module placed nowhere near a dock is not served by the
+  table. Given names (``docks``) come first.
 - **How the shuttles move** (``motion``): from the table's AAS (its Parameters: Speed, Acceleration, TurnSpeed,
   TurnAcceleration, TravelSlack, TravelOverhead and TravelTime, the formula a leg's time is quoted by, over the
   route graph's time ``Route``; modreg ``planar.py``); the controller's defaults where it says nothing.
@@ -26,7 +26,7 @@ from aaspire_mas.protocols.planning import CLOSED, FILLED_OPEN, OPEN
 from aaspire_mas.protocols.travel import MANHATTAN, TravelModel
 
 TRANSPORT = "transport"           # the transport agent's name
-TOLERANCE = 60.0                  # mm between a module's point and its station's dock
+TOLERANCE = 60.0                  # mm between a module's point and its dock
 # A unit's product state after a step, by the step's capability (the priority ranks a filled open vial first)
 STATES = {"Filling": FILLED_OPEN, "Stoppering": CLOSED, "Capping": CLOSED}
 UNLOADING = "Unloading"
@@ -50,10 +50,10 @@ def docks(spec: dict) -> dict[str, tuple[float, float, float]]:
     return poses(spec)
 
 
-def stations_by_pose(spec: dict, placed: dict[str, tuple[float, float, float] | None],
+def docks_by_pose(spec: dict, placed: dict[str, tuple[float, float, float] | None],
                      given: dict[str, str] | None = None, tolerance: float = TOLERANCE) -> dict[str, str]:
-    """Each resource agent's station on the table (agent -> the route layout's station): ``given`` first, else the
-    one whose dock is nearest the agent's point, within ``tolerance`` mm (none: not on the table)."""
+    """Each resource agent's dock on the table (agent -> the route layout's dock): ``given`` first, else the
+    one nearest the agent's point, within ``tolerance`` mm (none: not on the table)."""
     at, found = docks(spec), dict(given or {})
     for agent, pose in placed.items():
         if agent in found or pose is None:
@@ -67,7 +67,7 @@ def stations_by_pose(spec: dict, placed: dict[str, tuple[float, float, float] | 
 
 # The layout from the AASs ------------------------------------------------------------------------------------
 
-ENDS = {"Loading": "Infeed", "Unloading": "Outfeed"}     # the stations where units come onto the table and leave it
+ENDS = {"Loading": "Infeed", "Unloading": "Outfeed"}     # the docks where units come onto the table and leave it
 
 
 def flyways(env: dict):
@@ -99,22 +99,22 @@ def facing(envs: list[dict], module: str) -> float | None:
     return next((rz for rz in (0.0, 90.0, 180.0, -90.0) if abs((turned - rz + 180.0) % 360.0 - 180.0) < 1.0), None)
 
 
-def stations_of(envs: list[dict], modules: dict[str, dict], given: dict[str, str] | None = None) -> tuple[dict, dict, list]:
+def docks_of(envs: list[dict], modules: dict[str, dict], given: dict[str, str] | None = None) -> tuple[dict, dict, list]:
     """Where the modules stand on the table, by their AASs (``envs``: theirs, the table's, the line's; ``modules``:
-    agent -> its AAS): ({agent: its station's name}, {station: its dock (x, y, rz)}, what was assumed). A station is
+    agent -> its AAS): ({agent: its dock's name}, {dock: where that is (x, y, rz)}, what was assumed). A dock is
     named as its module (``FillingModule``: Filling), the one that loads Infeed and the one that unloads Outfeed
     (``given`` names come first). Where nobody loads or unloads, or that module's point is off the table, the end is where
     the line's AAS has it (its coordinates Infeed and Outfeed)."""
-    from .aas import coordinate_on_table, for_the_product, shell_of, station
+    from .aas import coordinate_on_table, for_the_product, shell_of, dock_point
     from .resource import capability_keys
     named, docks, assumed = {}, {}, []
     columns = next((flyways(e) for e in envs if _is_table(e)), None)
     for agent, env in sorted(modules.items()):
         name = shell_of(env)["idShort"]
-        point = station(envs, name)
+        point = dock_point(envs, name)
         end = next((s for what, s in ENDS.items() if any(f"/{what}/" in k for k in capability_keys(env, "x"))), None)
         at = (given or {}).get(agent) or end or re.sub(r"(Module)?(AAS)?$", "", name) or name
-        if at in docks or at in named.values():          # a second loading module, say: a station of its own
+        if at in docks or at in named.values():          # a second loading module, say: a dock of its own
             at = name
         if at in ENDS.values():
             named[agent] = at
@@ -144,7 +144,7 @@ def service_point(envs: list[dict]) -> tuple[float, float] | None:
 
 
 def docked(has: dict, name: str, dock: tuple) -> bool:
-    """Whether the docks ``has`` (a route layout's) hold this station where ``dock`` puts it (rz None: any way)."""
+    """Whether the docks ``has`` (a route layout's) have this dock where ``dock`` puts it (rz None: any way)."""
     there = has.get(name)
     return (there is not None and math.dist(there[:2], dock[:2]) < 1.0
             and (dock[2] is None or there[2] is None or abs(there[2] - dock[2]) < 1.0))
@@ -157,7 +157,7 @@ def _is_table(env: dict) -> bool:
 
 
 def lay_out(table, docks: dict, shuttles: int, first=(), service=None) -> tuple[dict, list[str]]:
-    """(The route layout for these stations, what to tell a person): the ``first`` stations keep their place where two
+    """(The route layout for these docks, what to tell a person): the ``first`` docks keep their place where two
     are in each other's way, before them the two ends; ``service``: the line's ``service_point``. ValueError if there is none."""
     from aaspire_mas.baby import planar_port  # noqa: F401  (finds planar-controller)
     from planar.autolayout import lay_out as laid_out
@@ -183,7 +183,7 @@ def from_server(server, shuttles: int, columns=None, given: dict[str, str] | Non
     columns = columns or next((flyways(e) for e in envs if _is_table(e)), None)
     if columns is None:
         raise ValueError("the AAS server has no planar table")
-    _, there, assumed = stations_of(envs, modules, given)
+    _, there, assumed = docks_of(envs, modules, given)
     spec, say = lay_out(columns, there, shuttles, service=service_point(envs))
     return spec, assumed + say
 
@@ -269,7 +269,7 @@ def port_options(found: dict) -> dict:
             "parameters": number}
 
 
-def transport_agent(name: str, table: str | dict, stations: dict[str, str], driver=None, shuttles: int = 3,
+def transport_agent(name: str, table: str | dict, docks: dict[str, str], driver=None, shuttles: int = 3,
                     period: float = 0.02, threaded: bool = False, previous=None, learned: str | None = None,
                     hands_off: float = 0.0, moves: dict | None = None):
     """The table's transport agent (its port: the coordinated table on ``driver``, planar's simulated one with
@@ -288,7 +288,7 @@ def transport_agent(name: str, table: str | dict, stations: dict[str, str], driv
             driver = SimDriver(layout(table), {k + 1: (p[0] / 1000, p[1] / 1000, 0.0) for k, p in enumerate(standing(spec)[:shuttles])})
         port = CoordinatedTablePort(layout(table), spec, driver, **port_options(moves or MOTION))
     learning = TravelLearning.load(learned, start=getattr(port, "slack", 1.3))
-    return TransportAgent(name, port, stations, threaded=threaded, period=period, previous=previous,
+    return TransportAgent(name, port, docks, threaded=threaded, period=period, previous=previous,
                           learning=learning, learned=learned, hands_off=hands_off)
 
 
@@ -325,8 +325,8 @@ def layout_message(table: str | dict, remarks: list[str] = ()) -> dict:
     found, spec = layout(table), route(table)
     return {"columns": found.cols, "rows": found.rows, "flyway": round(found.flyway_size * 1000.0, 3),
             "holes": sorted([c, r] for c, r in found.holes),
-            "docks": {name: st["dock"] for name, st in spec["stations"].items()},
-            "queues": {name: st["queue"] for name, st in spec["stations"].items() if st.get("queue")},
+            "docks": {name: st["point"] for name, st in spec["docks"].items()},
+            "queues": {name: st["queue"] for name, st in spec["docks"].items() if st.get("queue")},
             "waiting": spec.get("buffers", []), **({"service": spec["service"]} if spec.get("service") else {}), **({"remarks": list(remarks)} if remarks else {})}
 
 
@@ -380,10 +380,10 @@ def main(argv=None) -> int:
         print(f"no layout: {e}")
         return 1
     print(picture(RouteGraph(layout(spec), spec)))
-    for name, st in spec["stations"].items():
-        x, y, rz = st["dock"]
+    for name, st in spec["docks"].items():
+        x, y, rz = st["point"]
         print(f"{name}: dock ({x:g}, {y:g}) mm, {'any way' if rz is None else f'turned {rz:g}'}")
-    print("\n".join(f"note: {line}" for line in say) or "good: every station can be reached with every other place taken")
+    print("\n".join(f"note: {line}" for line in say) or "good: every dock can be reached with every other place taken")
     if args.out:
         with open(args.out, "w", encoding="utf-8", newline="\n") as f:
             f.write(json.dumps(spec, indent=1) + "\n")
