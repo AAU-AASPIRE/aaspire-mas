@@ -21,11 +21,16 @@ from typing import Callable
 
 from aaspire_mas import Agent, OneShot
 from aaspire_mas.agent import NOTHING
-from aaspire_mas.protocols.events import ADMITTED, BATCH_DONE, Events
-from aaspire_mas.protocols.modules import kept_line
+from aaspire_mas.governance import PAUSE
+from aaspire_mas.protocols.events import ADMITTED, BATCH_DONE, RELEASED, Events
+from aaspire_mas.protocols.modules import follow_line
 from aaspire_mas.supervisor import TRANSIENT, Child, Supervisor
 
 from .product import ProductAgent
+
+
+# The states of the line (aaspire_mas.gateway) in which a batch lets no unit in.
+NOT_PRODUCING = ("Idle", "Starting", "Held", "Stopping", "Stopped", "Aborted", "Resetting")
 
 
 class BatchAgent(Agent):
@@ -44,6 +49,8 @@ class BatchAgent(Agent):
         self.make_unit = make_unit
         self.units: list[ProductAgent] = []
         self.done = asyncio.Event()
+        self.on_line: set[asyncio.Task] = set()                  # each unit let in, until its end (they outlive the agent)
+        self.admitting = asyncio.Lock()                          # held while a unit is let in
         self.events = Events(self)
         self.context.update(batch=address, product=product["assetAdministrationShells"][0]["idShort"]
                             if isinstance(product, dict) else str(product))
@@ -60,12 +67,17 @@ class BatchAgent(Agent):
 
     async def setup(self) -> None:
         self.publishes(f"events/{ADMITTED}/{self.address}", f"events/{BATCH_DONE}/{self.address}")
-        state = (await kept_line(self)).get("state")
-        if state and state != "Execute" and not self.paused:   # placed while the line is not producing: it
-            self.paused = True                                  # admits once the line's start resumes it
-            self._resumed.clear()
-            self.trace("plan", event="paused", why=f"the line is {state}: its units wait for the line's start")
+        await follow_line(self, NOT_PRODUCING)     # placed while the line does not: its start resumes it
         self.add_behaviour(Admit())
+
+    async def control(self, action: str, arguments: dict) -> str | None:
+        """``pause`` with ``settle``: answered once a unit being let in is there (the line's stop: it waits for the
+        units it sees)."""
+        found = await super().control(action, arguments)
+        if action == PAUSE and arguments.get("settle"):
+            async with self.admitting:
+                pass
+        return found
 
     def make(self, n: int, name: str) -> Callable[[Agent | None], Agent]:
         def make(previous: Agent | None) -> Agent:
@@ -86,27 +98,31 @@ class Admit(OneShot):
 
     async def run(self) -> None:
         batch: BatchAgent = self.agent
-        running: set[asyncio.Task] = set()
+        await follow_line(batch, NOT_PRODUCING)                      # (it may have started, or halted, meanwhile)
         for n, name in enumerate(batch.names, batch.made + 1):
-            while len(running) >= batch.wip:                         # a shuttle frees: the next unit
-                if running:                                          # (the limit read again every second)
-                    finished, running = await asyncio.wait(running, timeout=1.0, return_when=asyncio.FIRST_COMPLETED)
-                else:
+            while True:
+                batch.on_line = {t for t in batch.on_line if not t.done()}
+                if batch.paused:                                     # the line held or stopped: no new unit
+                    batch.trace("plan", event="paused", unit=name)
+                    await batch.unpaused()                           # (then the limit read anew)
+                elif len(batch.on_line) < batch.wip:
+                    break
+                elif batch.on_line:                                  # a shuttle frees: the next unit
+                    await asyncio.wait(batch.on_line, timeout=1.0, return_when=asyncio.FIRST_COMPLETED)
+                else:                                                # (the limit read again every second)
                     await batch.clock.sleep(1.0)
-            if batch.paused:                                         # the line held or stopped: no new unit
-                batch.trace("plan", event="paused", unit=name)
-                await batch.unpaused()
-            batch.decide("admission", name, alternatives=[name, "wait"],
-                         criteria=f"fewer than {batch.wip} of the batch's units on the line", number=n,
-                         on_line=len(running))
-            agent = await batch.supervisor.supervise(Child(name, batch.make(n, name), restart=TRANSIENT))
-            if agent is None:                                        # not ready yet: the supervisor tries it again
-                running.add(asyncio.ensure_future(self._once_started(n, name)))
-                continue
-            await self._admitted(agent, n, name)
-            running.add(asyncio.ensure_future(self._until_released(agent, name)))
-        if running:
-            await asyncio.wait(running)
+            async with batch.admitting:
+                batch.decide("admission", name, alternatives=[name, "wait"],
+                             criteria=f"fewer than {batch.wip} of the batch's units on the line", number=n,
+                             on_line=len(batch.on_line))
+                agent = await batch.supervisor.supervise(Child(name, batch.make(n, name), restart=TRANSIENT))
+                if agent is None:                                    # not ready yet: the supervisor tries it again
+                    batch.on_line.add(asyncio.ensure_future(self._once_started(n, name)))
+                    continue
+                await self._admitted(agent, n, name)
+                batch.on_line.add(asyncio.ensure_future(self._until_released(agent, name)))
+        if batch.on_line:
+            await asyncio.wait(batch.on_line)
         await batch.events.publish(BATCH_DONE, units=len(batch.units),
                                    complete=sum(bool(getattr(u, "complete", False)) for u in batch.units))
         batch.done.set()
@@ -127,7 +143,8 @@ class Admit(OneShot):
             await batch.clock.sleep(1.0)
 
     async def _until_released(self, agent: ProductAgent, name: str) -> None:
-        """Until its unit is released, or its agent given up (it crashed time and again: the unit not complete)."""
+        """Until its unit is released, or its agent given up (it crashed time and again) or stopped by a person: the unit
+        not complete, and as nobody else says so, its release is published here (its shuttle waits for a person)."""
         batch: BatchAgent = self.agent
         reason = "its unit released"
         while True:                                                 # a restart replaces the agent
@@ -138,6 +155,13 @@ class Admit(OneShot):
             if current is None or current.gave_up:
                 reason = "given up"
                 batch.trace("plan", event="unit given up", unit=agent.unit, why=current.gave_up if current else "ended")
+                if current is not None:
+                    await self._let_go(agent)
+                break
+            if agent.ordered_stop and not agent.running and not agent.finished.is_set() and not current.ended:
+                reason = "stopped by a person"
+                batch.trace("plan", event="unit given up", unit=agent.unit, why=reason)
+                await self._let_go(agent)
                 break
             try:
                 await asyncio.wait_for(agent.finished.wait(), 1.0)
@@ -145,3 +169,11 @@ class Admit(OneShot):
             except asyncio.TimeoutError:
                 continue
         await batch.supervisor.end(name, reason)
+
+    async def _let_go(self, agent: ProductAgent) -> None:
+        batch: BatchAgent = self.agent
+        try:
+            await batch.events.publish(RELEASED, unit=agent.unit, outcome="failed",
+                                       unloaded=bool(getattr(agent, "unloaded", False)), begun=bool(getattr(agent, "begun", True)))
+        except Exception as e:                                       # noqa: BLE001 (traced; the batch goes on)
+            batch._failed(f"the release of {agent.unit}", e)

@@ -113,6 +113,7 @@ COMMANDS = {  # command: (the states it is taken in, the state it leads to)
 }
 # The acting state a command is in while its orders are carried out (PackML's), entered before them.
 ACTING = {"stop": STOPPING, "reset": RESETTING}
+SETTLE_SECONDS = 15.0                             # how long a stop waits for the unit a batch is letting in
 PRODUCTION_ONLY = ("start", "reset")             # refused outside Production
 ORCHESTRATORS = ("mas", "bt")
 NO_TREE = "the gateway knows no bt-controller: it was started without --controller"
@@ -152,7 +153,7 @@ class Gateway:
                 interface = json.loads(sample.payload)
             except ValueError:
                 continue
-            if interface.get("name") in alive:
+            if isinstance(interface, dict) and interface.get("name") in alive:
                 found[interface["name"]] = interface
         return found
 
@@ -169,8 +170,14 @@ class Gateway:
         which only some product agents do); each answer."""
         names = sorted(n for n, i in interfaces.items() if i.get("kind") in kinds
                        and (not only_taking or action in (i.get("controls") or ())))
-        answers = await asyncio.gather(*(order(self.transport, n, action, by, why, seconds or self.seconds,
-                                               **(arguments or {})) for n in names))
+
+        async def ordered(name: str) -> dict:
+            try:
+                return await order(self.transport, name, action, by, why, seconds or self.seconds, **(arguments or {}))
+            except Exception as e:  # noqa: BLE001 (this one was not reached: said, the others are)
+                log.warning("the gateway: %s was not told to %s: %s: %s", name, action, type(e).__name__, e)
+                return {"accepted": False, "why": f"not reached: {type(e).__name__}: {e}"}
+        answers = await asyncio.gather(*(ordered(n) for n in names))
         return [{"agent": n, "action": action, "accepted": bool(a.get("accepted")),
                  **({"why": a["why"]} if a.get("why") and not a.get("accepted") else {})} for n, a in zip(names, answers)]
 
@@ -241,47 +248,90 @@ class Gateway:
         if command == "mode" and mode not in UNIT_MODES:
             return self._answer(command, by, why, False, f"a unit mode: {', '.join(UNIT_MODES)}")
         aborts, before = self._aborts, self.state
-        if command in ACTING:
-            await self._enter(ACTING[command])
-        found = await self.interfaces()
         orders: list[dict] = []
-        if command == "start":
-            orders = await self._orders((BATCH,), RESUME, by, why, found)
-        elif command == "hold":
-            orders = await self._orders((PRODUCT, BATCH), PAUSE, by, why, found)
-        elif command == "unhold":
-            orders = await self._orders((PRODUCT, BATCH), RESUME, by, why, found)
-        elif command == "stop":
-            orders = (await self._orders((BATCH,), PAUSE, by, why, found)
-                      + await self._orders((PRODUCT,), RESUME, by, why, found))
-        elif command == "reset" and before == ABORTED:
-            orders = (await self._orders(MACHINES, RECOVER, by, why, found, only_taking=True, seconds=self.module_seconds)
-                      + await self._orders((PRODUCT,), QUARANTINE, by, why, found, only_taking=True)
-                      + await self._orders((PRODUCT,), RESUME, by, why, found))
-        elif command == "reset":
-            orders = await self._orders(MACHINES, RECOVER, by, why, found, only_taking=True, seconds=self.module_seconds)
-        elif command == "mode":
-            orders = await self._orders(MACHINES, SET_MODE, by, why, found, only_taking=True,
-                                        arguments={"mode": mode}, seconds=self.module_seconds)
-            self.mode = mode                         # the modules that followed are in it; the others said why not
-            command = f"mode {mode}"
-        if self._aborts != aborts:                   # aborted while its orders were under way: Aborted it stays
-            await self.publish()
-            return self._answer(command, by, why, False, "the line was aborted while its orders were carried out",
-                                orders)
-        await self._enter(target or self.state)
+        try:
+            if command in ACTING:
+                await self._enter(ACTING[command])
+            found = await self.interfaces()
+            for kinds, action, options in self._rounds(command, before, mode):
+                if self._aborts != aborts:           # (aborted between two: the later ones would undo the abort's)
+                    break
+                orders += await self._orders(kinds, action, by, why, found, **options)
+            if self._aborts != aborts:               # aborted while its orders were under way: Aborted it stays
+                await self.publish()
+                return self._answer(command, by, why, False, "the line was aborted while its orders were carried out",
+                                    orders)
+            if command == "mode":
+                self.mode = mode                     # the modules that followed are in it; the others said why not
+                command = f"mode {mode}"
+            await self._enter(target or self.state)
+        except Exception as e:  # noqa: BLE001 (the network away, say: the line stays where it was, the command given again)
+            log.warning("the gateway: %s was not carried out: %s: %s", command, type(e).__name__, e)
+            if self._aborts == aborts:
+                self.state, self.since = before, time.time()
+                await self._published()
+            return self._answer(command, by, why, False, f"not carried out: {type(e).__name__}: {e}", orders)
         if target == STOPPING:
             self._cancel_watch()
             self._watch = asyncio.ensure_future(self._until_stopped(by, self._aborts))
+        elif command in ("start", "hold", "unhold"):
+            orders += await self._late(self._rounds(command, before, mode), by, why, found, aborts)
         return self._answer(command, by, why, True, "", orders)
+
+    def _rounds(self, command: str, before: str, mode: str | None) -> list[tuple[tuple[str, ...], str, dict]]:
+        """A command's orders, one round after the other: to whom, what, and how."""
+        machines = {"only_taking": True, "seconds": self.module_seconds}
+        if command == "start":
+            return [((BATCH,), RESUME, {})]
+        if command == "hold":
+            return [((PRODUCT, BATCH), PAUSE, {})]
+        if command == "unhold":
+            return [((PRODUCT, BATCH), RESUME, {})]
+        if command == "stop":                        # (answered once a unit being let in is there: it is waited for)
+            return [((BATCH,), PAUSE, {"arguments": {"settle": True}, "seconds": SETTLE_SECONDS}), ((PRODUCT,), RESUME, {})]
+        if command == "reset":
+            return [(MACHINES, RECOVER, machines)] + ([((PRODUCT,), QUARANTINE, {"only_taking": True}),
+                                                       ((PRODUCT,), RESUME, {})] if before == ABORTED else [])
+        return [(MACHINES, SET_MODE, {**machines, "arguments": {"mode": mode}})]
+
+    async def _late(self, rounds: list, by: str, why: str, found: dict, aborts: int) -> list[dict]:
+        """The same orders to the agents that came while a command was carried out (``found``: those it reached). One that
+        comes later still reads the line's state by itself (``follow_line``)."""
+        try:
+            came = {n: i for n, i in (await self.interfaces()).items() if n not in found}
+        except Exception as e:  # noqa: BLE001 (the command is carried out: these follow the line by themselves)
+            log.warning("the gateway: the agents that came meanwhile were not read: %s: %s", type(e).__name__, e)
+            return []
+        orders = []
+        for kinds, action, options in rounds if came else ():
+            if self._aborts == aborts:
+                orders += await self._orders(kinds, action, by, why, came, **options)
+        return orders
+
+    async def _published(self) -> None:
+        try:
+            await self.publish()
+        except Exception as e:  # noqa: BLE001
+            log.warning("the gateway: the line's state was not published: %s: %s", type(e).__name__, e)
 
     async def _abort(self, by: str, why: str) -> dict:
         """Aborted at once, whatever runs: the stop under way ended, every unit and batch paused, every
         machine aborted (again, in Aborted: one that did not follow, a mode change under way)."""
         self._aborts += 1
+        aborts = self._aborts
         self._cancel_watch()
-        await self._enter(ABORTED)
-        orders = await self._abort_orders(by, why, await self.interfaces())
+        if self.state != ABORTED:
+            self.state, self.since = ABORTED, time.time()
+        await self._published()                      # (not published: the machines are told all the same)
+        try:
+            found = await self.interfaces()
+        except Exception as e:  # noqa: BLE001 (said to whoever aborts: the machines may still run)
+            log.error("the gateway: an abort reached no agent: %s: %s", type(e).__name__, e)
+            return self._answer("abort", by, why, False, "the line is Aborted, but its agents were not reached: abort again, or "
+                                                         f"stop the machines by hand ({type(e).__name__}: {e})")
+        orders = await self._abort_orders(by, why, found)
+        orders += await self._late([(MACHINES, ABORT, {"only_taking": True, "arguments": {"reason": why}}),
+                                    ((PRODUCT, BATCH), PAUSE, {})], by, why, found, aborts)
         return self._answer("abort", by, why, True, "", orders)
 
     async def resume(self) -> None:
@@ -293,6 +343,7 @@ class Gateway:
             last = json.loads(kept[0].payload) if kept else {}
         except ValueError:
             last = {}
+        last = last if isinstance(last, dict) else {}
         if last.get("state") in STATES:
             self.state = ABORTED if last["state"] == RESETTING else last["state"]
         if last.get("mode") in UNIT_MODES:
@@ -339,6 +390,8 @@ class Gateway:
             return self._answer(what, by, why, False, "it says who gives it and why")
         if action not in (REFILL, SET_STOCK):
             return self._answer(what, by, why, False, f"one of {REFILL}, {SET_STOCK}")
+        if odd := sorted({"transport", "agent", "action", "by", "why", "seconds"} & set(arguments or {})):
+            return self._answer(what, by, why, False, f"no argument of a stock: {', '.join(odd)}")
         answer = await order(self.transport, agent, action, by, why, **dict(arguments or {}))
         answer = {"agent": agent, "action": action, **answer}
         return self._answer(what, by, why, bool(answer.get("accepted")), "" if answer.get("accepted")
@@ -418,36 +471,40 @@ class Gateway:
 
     async def _until_stopped(self, by: str, aborts: int) -> None:
         """Stopping until no unit is left on the line; then every machine stopped, and Stopped once every
-        one shows it; if one does not, Aborted. Ended by an abort (cancelled, or ``_aborts`` changed)."""
+        one shows it; if one does not, Aborted. Ended by an abort (cancelled, or ``_aborts`` changed). What fails on the
+        way (the network away for a moment) is tried again: Stopping goes on."""
         while self.state == STOPPING and self._aborts == aborts:
             try:
-                found = await self.interfaces()
-            except Exception as e:  # noqa: BLE001 (the network away for a moment: Stopping goes on)
-                log.warning("the gateway: the agents were not read while the line stops: %s: %s", type(e).__name__, e)
-                await asyncio.sleep(1.0)
-                continue
-            if not (await self.agents(found)).get(PRODUCT):
-                why = "the line stopped: no unit left on it"
-                orders = await self._orders(MACHINES, STOP_MODULE, by, why, found, only_taking=True,
-                                            seconds=self.module_seconds)
-                if self.state != STOPPING or self._aborts != aborts:     # aborted meanwhile
+                if await self._stopped(by, aborts):
                     return
-                missing = await self._not_stopped(orders)
-                if self.state != STOPPING or self._aborts != aborts:
-                    return
-                if missing:
-                    why = f"the line did not reach Stopped: {'; '.join(missing)}"
-                    self._aborts += 1
-                    await self._enter(ABORTED)
-                    orders += await self._abort_orders(by, why, await self.interfaces())
-                    self._answer("aborted", by, why, True, "", orders)
-                    await self.publish()
-                    return
-                await self._enter(STOPPED)
-                self._answer("stopped", by, why, True, "", orders)
-                await self.publish()
-                return
+            except Exception as e:  # noqa: BLE001
+                log.warning("the gateway: tried again while the line stops: %s: %s", type(e).__name__, e)
             await asyncio.sleep(1.0)
+
+    async def _stopped(self, by: str, aborts: int) -> bool:
+        """Whether the line's stop has ended: Stopped or Aborted (False: a unit is left on it)."""
+        found = await self.interfaces()
+        if (await self.agents(found)).get(PRODUCT):
+            return False
+        why = "the line stopped: no unit left on it"
+        orders = await self._orders(MACHINES, STOP_MODULE, by, why, found, only_taking=True, seconds=self.module_seconds)
+        if self.state != STOPPING or self._aborts != aborts:             # aborted meanwhile
+            return True
+        missing = await self._not_stopped(orders)
+        if self.state != STOPPING or self._aborts != aborts:
+            return True
+        if missing:
+            why = f"the line did not reach Stopped: {'; '.join(missing)}"
+            self._aborts += 1
+            self.state, self.since = ABORTED, time.time()
+            await self._published()
+            orders += await self._abort_orders(by, why, await self.interfaces())
+            self._answer("aborted", by, why, True, "", orders)
+        else:
+            self.state, self.since = STOPPED, time.time()
+            self._answer("stopped", by, why, True, "", orders)
+        await self._published()
+        return True
 
     async def _not_stopped(self, orders: list[dict]) -> list[str]:
         """The machines that did not stop, and why: refused the order at once; Aborted at once; any other
@@ -498,6 +555,8 @@ class Gateway:
             try:
                 state = json.loads(sample.payload)
             except ValueError:
+                continue
+            if not isinstance(state, dict):
                 continue
             machine, mode = state.get("module"), state.get("mode")
             # It takes work: not taken out, its machine in Execute (none: always), the line's mode Production.

@@ -80,18 +80,26 @@ async def kept_line(agent) -> dict:
         return {}
     try:
         kept = await transport.latest("line/state")
-        return json.loads(kept[0].payload) if kept else {}
+        found = json.loads(kept[0].payload) if kept else {}
+        return found if isinstance(found, dict) else {}
     except (ValueError, OSError, RuntimeError):
         return {}
 
 
 async def follow_line(agent, halted=("Held", "Aborted", "Resetting")) -> str | None:
     """A product or batch agent started (again) while the line is in one of the states ``halted``: paused until the
-    line's own order resumes it, as the ones that were there when the line halted; the state, or None."""
+    line's own order resumes it, as the ones that were there when the line halted; the state, or None. Asked as it
+    starts and once more when it is ready: the line may have halted, or gone on, in between, and its order goes only to
+    the agents that were there."""
     state = (await kept_line(agent)).get("state")
-    if state not in halted or agent.paused:
+    if state not in halted:
+        if agent.held_by_line:
+            agent.paused = agent.held_by_line = False
+            agent._resumed.set()
         return None
-    agent.paused = True
+    if agent.paused:
+        return None
+    agent.paused = agent.held_by_line = True
     agent._resumed.clear()
     agent.trace("plan", event="paused", why=f"the line is {state}")
     return state

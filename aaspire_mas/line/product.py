@@ -217,6 +217,7 @@ class Order(OneShot):
         agent: ProductAgent = self.agent
         crashed = False
         try:
+            await follow_line(agent)                         # (it may have halted while this one started)
             if agent.in_question is not None:                # restarted in the middle of a step (D17)
                 agent.history.append(Done(agent.in_question, outcome="quarantine",
                                           detail="in question after a restart: the unit's state is unconfirmed"))

@@ -102,7 +102,7 @@ class Supervisor(Agent):
     def _carry_over(previous: Agent, agent: Agent) -> None:
         """A person's orders outlive a crash: paused it stays paused, taken out of the line it stays taken out."""
         if previous.paused and not agent.paused:
-            agent.paused = True
+            agent.paused, agent.held_by_line = True, previous.held_by_line
             agent._resumed.clear()
         if getattr(previous, "available", True) is False and hasattr(agent, "available"):
             agent.available = False

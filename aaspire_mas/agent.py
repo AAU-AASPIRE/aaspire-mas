@@ -394,6 +394,8 @@ class Agent:
         self._handles: list = []                       # servers and subscriptions, closed at stop
         self._stop_asked = False
         self.paused = False                            # by a person's order (control/<name>)
+        self.held_by_line = False                      # paused, by itself, for the state the line was in (``follow_line``)
+        self.ordered_stop = False                      # stopped by a person's order, not by whoever runs it
         self._resumed = asyncio.Event()
         self._resumed.set()
 
@@ -551,7 +553,7 @@ class Agent:
             behaviour.filter = filter
         behaviour.agent = self
         self.behaviours.append(behaviour)
-        if self.running:
+        if self.running and self.lifecycle != STARTING:      # (added in ``setup``: they run once the agent is ready)
             behaviour._start()
         return behaviour
 
@@ -723,6 +725,8 @@ class Agent:
     async def control(self, action: str, arguments: dict) -> str | None:
         """Carry out an order (already journaled); None, or why it could not be. A kind that adds
         orders to ``controls`` carries them out here and leaves the rest to this one."""
+        if action in ("pause", "resume"):
+            self.held_by_line = False
         if action == "pause":
             self.paused = True
             self._resumed.clear()
@@ -730,6 +734,7 @@ class Agent:
             self.paused = False
             self._resumed.set()
         elif action == "stop":
+            self.ordered_stop = True
             self.spawn(self._stop_soon(), "stop")         # after the answer has gone
             return None
         else:
