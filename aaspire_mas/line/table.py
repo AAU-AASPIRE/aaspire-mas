@@ -166,10 +166,12 @@ def lay_out(table, docks: dict, shuttles: int, first=(), service=None) -> tuple[
     return found.spec, [f"{s} is not served: {why}" for s, why in found.left_out.items()] + found.problems
 
 
-def from_server(server, shuttles: int, columns=None, given: dict[str, str] | None = None) -> tuple[dict, list[str]]:
+def from_server(server, shuttles: int, columns=None, given: dict[str, str] | None = None,
+                without: tuple[str, ...] = ()) -> tuple[dict, list[str]]:
     """(The route layout for the modules connected now, what to tell a person), from the AAS server (``AasServer``).
-    ``columns``: the table's flyways where they are known better than from its AAS (the PMC's)."""
-    from .aas import connected, is_module, is_module_type, is_shuttle_type, is_system_type, is_type, shell_of
+    ``columns``: the table's flyways where they are known better than from its AAS (the PMC's). ``without``: the modules
+    the run does without, which get no dock."""
+    from .aas import connected, is_module, is_module_type, is_shuttle_type, is_system_type, is_type, excluded, shell_of
     from .manager import carries, is_table
     envs, modules = [], {}
     for shell in server.shells():
@@ -178,7 +180,8 @@ def from_server(server, shuttles: int, columns=None, given: dict[str, str] | Non
             continue
         env = server.environment(shell)
         envs.append(env)
-        if is_module(env) and not carries(env) and not is_table(env) and connected(env) is not False:
+        if is_module(env) and not carries(env) and not is_table(env) and connected(env) is not False \
+                and not excluded(shell, without):
             modules[shell_of(env)["idShort"].lower()] = env
     columns = columns or next((flyways(e) for e in envs if _is_table(e)), None)
     if columns is None:

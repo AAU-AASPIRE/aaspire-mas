@@ -104,6 +104,8 @@ def test_from_the_aas_server_a_module_away_has_no_dock(modules):
     assert "Stoppering" in spec["docks"] and "Stoppering2" not in spec["docks"]
     with pytest.raises(ValueError, match="no planar table"):
         from_server(Server(away.values()), 3)
+    spec, _ = from_server(Server([example_line.table("lab"), *modules.values()]), 3, without=("stoppering",))
+    assert "Stoppering" not in spec["docks"] and "Stoppering2" in spec["docks"]          # a run without it
 
 
 def batch(modules: dict, units: int, moved: dict | None = None, unplug: float = 30.0, plug_in: float = 45.0,

@@ -65,13 +65,14 @@ def resources():
     return {**found, table["assetAdministrationShells"][0]["idShort"]: table}
 
 
-def on_the_line(envs, act, modules=None):
+def on_the_line(envs, act, modules=None, without=()):
     """``act(manager, server, runtime)`` on a manager of simulated modules, read once."""
     async def main():
         async with Runtime(tracer=MemoryTracer()) as runtime:
             supervisor = Supervisor()
             await supervisor.start()
-            manager = Manager("http://aas.invalid", executor="simulated", reconfigure=False, supervisor=supervisor)
+            manager = Manager("http://aas.invalid", executor="simulated", reconfigure=False, supervisor=supervisor,
+                              without=without)
             manager.server = server = Server(envs)
             if modules is not None:
                 manager.executor_for = lambda env: SimulatedExecutor(
@@ -138,6 +139,21 @@ def test_a_module_unplugged_offers_nothing_and_back_at_another_place_waits_for_a
     assert f"{agent.address} connected" in back and f"{agent.address} at {expected}" in back and expected != before[0]
     assert waiting == (STOPPED, False, True) and "waits for a person's reset" in reasons[0]
     assert reset["accepted"] and agent.module_state == EXECUTE and agent.module_ok and not agent.waits_for_reset
+
+
+def test_a_run_without_a_module_leaves_it_alone_though_it_is_connected(resources):
+    """One under repair: its program answers, with nothing wired to it. A slip in its name is refused."""
+    env = registered(filling(resources), True)
+    others = [e for e in resources.values() if e is not filling(resources)]
+    modules = {env["assetAdministrationShells"][0]["idShort"]: SimulatedModule(state=STOPPED)}
+
+    async def act(manager, server, runtime):
+        return dict(manager.agents), manager.starting, await manager.sync()
+    agents, starting, again = on_the_line([*others, env], act, modules, without=("Filling",))
+    assert identity(env) not in agents and agents and not starting and again == []
+    assert next(iter(modules.values())).state == STOPPED                          # not reset
+    with pytest.raises(ValueError, match="no module Fillling to do without.*filling"):
+        on_the_line([*others, env], act, without=("Filling", "Fillling"))
 
 
 @pytest.mark.parametrize("first", ["disconnected at the start", "new to the running line"])

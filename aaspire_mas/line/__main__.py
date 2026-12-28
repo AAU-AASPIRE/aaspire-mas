@@ -31,7 +31,9 @@ priority, travel: ``aaspire_mas.line.planned``).
 
 Skills run over the module's OPC UA (``--executor opcua``), through the AAS server and the DMP
 (``dmp``), or simulated (``simulated``). ``--no-reconfigure``: no resource agent creates a skill online. ``--stock``: what
-each module's skills use up or fill (stoppers, a robot's nest), counted by its resource agent.
+each module's skills use up or fill (stoppers, a robot's nest), counted by its resource agent. ``--without``: modules
+left out though they are connected (one under repair, say, whose program answers that a step is done with nothing
+wired to it).
 """
 from __future__ import annotations
 
@@ -114,7 +116,7 @@ def table_driver(args):
             from .aas import AasServer
             from .table import from_server
             try:
-                args.layout, say = from_server(AasServer(args.aas), len(ids), found, dict(a.split("=", 1) for a in args.at))
+                args.layout, say = from_server(AasServer(args.aas), len(ids), found, dict(a.split("=", 1) for a in args.at), args.without)
             except (ValueError, OSError) as e:
                 raise SystemExit(f"no route layout from the AASs on {args.aas}: {e}") from e
             for line in say:
@@ -166,7 +168,7 @@ async def _main(args, driver) -> int:
                           at=dict(a.split("=", 1) for a in args.at), threaded=driver is not None,
                           hands_off=args.hands_off if driver is not None else 0.0, layout=args.layout,
                           reject_every=args.reject_every, journal=MongoJournal(args.mongo) if args.mongo else None,
-                          records=args.records)
+                          records=args.records, without=args.without)
         await manager.start()                                         # 4. resource agents, the order agent
         streaming = None
         if args.table_mqtt and manager.transport is not None:         # the table for the web UI's live view
@@ -245,6 +247,9 @@ def main(argv=None) -> int:
                         "view (mqtt://host:1883; aaspire/<line>/table, as planar-controller does where it drives it)")
     parser.add_argument("--at", action="append", default=[], metavar="AGENT=DOCK",
                         help="with --table: a module's agent at a dock of the route layout (else by its point)")
+    parser.add_argument("--without", nargs="+", default=[], metavar="MODULE",
+                        help="modules this run does without, though they are connected (Stoppering Loading): they get no agent "
+                             "and no dock, and nothing of the line reads, resets or stops them")
     args = parser.parse_args(argv)
     try:
         return run(main_async(args))

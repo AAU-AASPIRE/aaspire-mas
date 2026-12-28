@@ -56,8 +56,8 @@ from aaspire_mas.runtime import Runtime
 from aaspire_mas.supervisor import PERMANENT, TEMPORARY, Child, Supervisor
 from aaspire_mas.units import IN_PROCESS, OK
 
-from .aas import (PROCESS_TYPE, PRODUCT_TYPE, AasServer, connected, is_module, is_module_type, is_shuttle_type, is_system_type,
-                  is_type, dock_point, submodel)
+from .aas import (PROCESS_TYPE, PRODUCT_TYPE, AasServer, connected, excluded, is_module, is_module_type, is_shuttle_type,
+                  is_system_type, is_type, dock_point, module_name, submodel)
 from .batch import BatchAgent
 from .execute import DmpExecutor, OpcUaExecutor, SimulatedExecutor, SimulatedInspection, simulated_reconfigure
 from .graph import left_out
@@ -104,7 +104,7 @@ class Manager:
                  supervisor: Supervisor | None = None, stocks: dict[str, dict[str, Stock]] | None = None,
                  table: str | None = None, shuttles: int = 3, driver=None, at: dict[str, str] | None = None,
                  threaded: bool = False, hands_off: float = 0.0, layout: dict | None = None,
-                 reject_every: int = 0, journal=None, records=None):
+                 reject_every: int = 0, journal=None, records=None, without: tuple[str, ...] = ()):
         """``stocks``: what each module's skills use up or fill, by its AAS's idShort (``--stock``). ``table``: the
         planar table's route layout (planar-controller's): one transport agent carries the units on its shuttles
         (``driver``: the PMC, connected; else planar's simulated table with ``shuttles``), the modules at the
@@ -113,7 +113,9 @@ class Manager:
         one made already, which the shuttles were brought to). ``reject_every``: with the simulated executor, every
         nth unit does not pass its inspection. ``journal``: the journal's store (``JournalStore``), asked how much of an
         order that was interrupted is made. ``records``: the folder each order's batch record is written to as it
-        ends, with its images (``batch_record``; it needs the journal)."""
+        ends, with its images (``batch_record``; it needs the journal). ``without``: the modules the run does without
+        (``--without``): they get no agent and no dock, so nothing of the line reads, resets or stops them."""
+        self.without = tuple(without)
         self.server, self.runtime, self.supervisor = AasServer(server), runtime, supervisor
         self.table, self.shuttle_count, self.driver, self.at, self.threaded = table, shuttles, driver, dict(at or {}), threaded
         self.hands_off = hands_off
@@ -261,9 +263,18 @@ class Manager:
                 print(f"agent manager: the AASs were not read: {type(e).__name__}: {e}", flush=True)
                 logging.getLogger("aaspire_mas").error("agent manager: the AASs were not read", exc_info=e)
 
+    def _check_without(self, shells: list[dict]) -> None:
+        """A module to leave out that is not there: a slip in its name would bring the module itself to Execute."""
+        modules = [s for s in shells if not is_type(s) and is_module_type(s.get("assetInformation", {}).get("assetType") or "")]
+        if wrong := [name for name in self.without if not any(excluded(s, [name]) for s in modules)]:
+            raise ValueError(f"no module {', '.join(wrong)} to do without; the AAS server has "
+                             f"{', '.join(sorted(module_name(s) for s in modules)) or 'none'}")
+
     async def sync(self) -> list[str]:
         """Start, update and stop resource agents to match the modules on the AAS server; what changed."""
         shells = await asyncio.to_thread(self.server.shells)
+        if not self._running:
+            self._check_without(shells)
         changed = []
         present = set()
         placed = []                                       # the AASs that place the modules on the table
@@ -278,7 +289,7 @@ class Manager:
                 placed.append(env := await asyncio.to_thread(self.server.environment, shell))
                 if self.table and is_table(env):
                     self.table_id, self.table_env = shell["id"], env
-            if not is_module_type(kind):
+            if not is_module_type(kind) or excluded(shell, self.without):
                 continue
             present.add(shell["id"])
             env = await asyncio.to_thread(self.server.environment, shell)

@@ -141,6 +141,16 @@ def connected(env: dict) -> bool | None:
     return None if value in (None, "") else str(value).lower() == "true"
 
 
+def module_name(shell: dict) -> str:
+    """A module as people name it, in lower case: its AAS's idShort without ``Module`` (``stoppering2``)."""
+    return shell["idShort"].lower().removesuffix("module")
+
+
+def excluded(shell: dict, without) -> bool:
+    """Whether a run does without this module (``--without``: names as ``module_name`` gives them, or idShorts, in any case)."""
+    return module_name(shell) in {name.lower().removesuffix("module") for name in without}
+
+
 def meanings(element: dict | None) -> set[str]:
     """What an element means: its supplemental semantic ids."""
     return set(semantic_ids(element or {})[1:])

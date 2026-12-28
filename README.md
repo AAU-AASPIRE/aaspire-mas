@@ -82,6 +82,9 @@ now, and what is not good about it (reads only):
 python -m aaspire_mas.line.table --aas http://localhost:8081 --shuttles 3
 ```
 
+`--without Stoppering` makes a run without a module that is on the network but not to be used (under repair, say): it gets
+no agent and no dock, and nothing of the line resets it. Without this the agents bring every connected module to Execute.
+
 Two small cases to look at slowly (one vial at two modules; two vials with a stoppering module to choose), every message
 with its key and values, what each agent decided and the shuttles' ways, recorded from these agents in simulated time. The
 web UI's *Agents (MAS)* page plays it:
