@@ -228,5 +228,52 @@ def test_what_is_not_the_line_s_own_is_passed_over_and_an_odd_argument_is_refuse
 
 # The journal -------------------------------------------------------------------------------------------
 
+def test_the_journal_goes_on_after_the_network_and_the_store_were_away():
+    from aaspire_mas.journal import JournalTracer, MemoryJournal, Recorder
+
+    async def main():
+        journal = MemoryJournal()
+        tracer = JournalTracer()
+        async with Runtime(tracer=tracer) as runtime:
+            await Recorder(journal).start()
+            agent = Agent("worker")
+            await agent.start()
+            await runtime.clock.sleep(1.0)
+            publish, failed = runtime.transport.publish, []
+
+            async def once(key, *args, **kwargs):
+                if key.startswith("trace/worker") and not failed:
+                    failed.append(key)
+                    raise ConnectionError("no session")
+                return await publish(key, *args, **kwargs)
+            runtime.transport.publish = once
+            for n in range(5):
+                agent.trace("plan", n=n)
+            await runtime.clock.sleep(30.0)
+            return failed, tracer.pending, [e["n"] for e in await journal.entries(agent="worker", kind="plan")]
+    failed, pending, kept = run(main(), SimClock())
+    assert failed and kept == [0, 1, 2, 3, 4] and pending < 5
+
+
+def test_a_gap_is_passed_though_the_store_was_away_when_it_was_first_tried():
+    from aaspire_mas.journal import MemoryJournal, Recorder
+
+    async def main(runtime):
+        journal = MemoryJournal()
+        recorder = Recorder(journal)
+        await recorder.start()
+        skip, tried = journal.skip_gaps, []
+
+        async def once(*args):
+            tried.append(1)
+            if len(tried) == 1:
+                raise ConnectionError("the store is away")
+            return await skip(*args)
+        journal.skip_gaps = once
+        await runtime.clock.sleep(600.0)
+        return len(tried)
+    assert in_time(main) > 1
+
+
 # The live view -----------------------------------------------------------------------------------------
 

@@ -26,12 +26,15 @@ import asyncio
 from collections import OrderedDict, deque
 from dataclasses import dataclass
 import json
+import logging
 from typing import Any
 
 from . import units as unit_aas
 from .agent import Agent
 from .trace import GENESIS, Tracer, canonical, digest
 from .transport import TRACE
+
+log = logging.getLogger("aaspire_mas")
 
 TRACE_KEY, ACK_KEY = "trace", "trace-ack"
 
@@ -97,16 +100,19 @@ class JournalTracer(Tracer):
             if entry["seq"] not in self.outbox.get((entry["agent"], entry["run"]), {}):
                 continue                                     # acknowledged meanwhile
             self.sent[(entry["agent"], entry["run"], entry["seq"])] = clock.monotonic()
-            await transport.publish(f"{TRACE_KEY}/{entry['agent']}", canonical(entry), priority=TRACE)
+            try:
+                await transport.publish(f"{TRACE_KEY}/{entry['agent']}", canonical(entry), priority=TRACE)
+            except Exception as e:                           # noqa: BLE001 (kept, and sent again: ``_resend``)
+                log.warning("the journal: an entry of %s was not sent: %s: %s", entry["agent"], type(e).__name__, e)
 
     async def _acknowledged(self, acks) -> None:
         async for sample in acks:
             try:
                 ack = json.loads(sample.payload)
-                entries = self.outbox.get((ack["agent"], ack["run"]))
+                entries, upto = self.outbox.get((ack["agent"], ack["run"])), int(ack["seq"])
             except (ValueError, KeyError, TypeError):
                 continue
-            while entries and next(iter(entries)) <= int(ack["seq"]):
+            while entries and next(iter(entries)) <= upto:
                 seq, _ = entries.popitem(last=False)
                 self.sent.pop((ack["agent"], ack["run"], seq), None)
 
@@ -377,8 +383,11 @@ class Recorder(Agent):
         """Every ``gap_seconds``: gaps open that long are passed (the entries are lost), and acknowledged."""
         while True:
             await self.clock.sleep(self.gap_seconds / 2)
-            for agent, run, seq in await self.store.skip_gaps(self.clock.monotonic(), self.gap_seconds):
-                await self._ack(agent, run, seq)
+            try:
+                for agent, run, seq in await self.store.skip_gaps(self.clock.monotonic(), self.gap_seconds):
+                    await self._ack(agent, run, seq)
+            except Exception as e:                       # noqa: BLE001 (the store away for a moment: tried again)
+                self._failed("gaps", e)
 
     async def _record(self) -> None:
         async for sample in self._entries:
