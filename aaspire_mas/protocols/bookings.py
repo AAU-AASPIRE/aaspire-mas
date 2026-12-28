@@ -200,9 +200,12 @@ def booked_of(message: I40Message) -> tuple[Booking, list[Booking]] | None:
     """The booking and its conflicts in an ``agree`` answer (None: refused)."""
     if message is None or message.type != BOOKED:
         return None
-    found = {e.get("idShort"): e for e in message.elements}
-    return (Booking.from_element(found["Booking"]),
-            [Booking.from_element(c) for c in (found.get("Conflicts") or {}).get("value") or []])
+    try:
+        found = {e.get("idShort"): e for e in message.elements}
+        return (Booking.from_element(found["Booking"]),
+                [Booking.from_element(c) for c in (found.get("Conflicts") or {}).get("value") or []])
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None                                  # an answer that cannot be read: no booking to count on
 
 
 # The unit's side ----------------------------------------------------------------------------------------

@@ -52,9 +52,11 @@ class Round:
             if proposal is not but:
                 await self.agent.send(proposal.answer(b.REJECT, [], role))
 
-    async def accept(self, chosen: I40Message, elements: list[dict] | None = None, role: str = b.REQUESTER) -> None:
-        await self.agent.send(chosen.answer(b.ACCEPT, elements if elements is not None else chosen.elements, role))
+    async def accept(self, chosen: I40Message, elements: list[dict] | None = None, role: str = b.REQUESTER) -> bool:
+        """Award ``chosen``; whether its participant was there to take it (not: nothing was begun, and no result
+        comes)."""
         self.awarded = chosen
+        return await self.agent.send(chosen.answer(b.ACCEPT, elements if elements is not None else chosen.elements, role))
 
     async def cancel(self, role: str = b.REQUESTER) -> None:
         """What was accepted is no longer wanted: the result, if it could still be stopped, is a failure."""

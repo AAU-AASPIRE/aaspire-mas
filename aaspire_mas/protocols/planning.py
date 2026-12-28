@@ -276,6 +276,7 @@ class Planner:
         self.plan = Plan()
         self.booked: tuple[str, str, Booking] | None = None      # the next step's booking: (step, resource agent, booking)
         self.left_out: dict[str, set[str]] = {}                  # by step: resources that failed it
+        self.blocked: set[str] = set()                           # resources whose dock is blocked: waited for, for any step
         self.silent: set[str] = set()                            # the steps not every resource there has answered for
         self._lock = asyncio.Lock()
 
@@ -301,6 +302,8 @@ class Planner:
         for quote in quotes_of(answers.values()):
             if quote.agent in left_out:
                 continue
+            if quote.agent in self.blocked:
+                quote = Quote(UNAVAILABLE, quote.resource, quote.agent, reasons=["its dock is blocked"])
             if self.carrier and quote.doable and quote.dock is None and quote.agent != self.carrier:
                 continue
             if quote.doable and agent.permitted("accept", resource=quote.resource, skill=quote.skill, built=quote.setup == 0):

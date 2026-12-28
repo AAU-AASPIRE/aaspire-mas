@@ -143,6 +143,25 @@ def test_a_quote_that_cannot_be_read_is_no_quote():
 
 # The contract net ----------------------------------------------------------------------------------------
 
+def test_an_award_to_a_module_that_has_gone_says_it_was_not_delivered():
+    async def main(runtime):
+        class Module(Agent):
+            async def setup(self):
+                self.add_behaviour(Calls())
+
+            async def propose(self, call):
+                return call.answer(b.PROPOSAL, [{"idShort": "Offer"}], b.PROVIDER)
+        module, unit = Module("module"), Agent("unit")
+        await module.start()
+        await unit.start()
+        there = await Initiator(unit).call([], to=["module"])
+        gone = await Initiator(unit).call([], to=["module"])
+        first = await there.accept(there.proposals[0])
+        await module.stop()
+        return first, await gone.accept(gone.proposals[0])
+    assert in_time(main) == (True, False)
+
+
 # The supervisor ------------------------------------------------------------------------------------------
 
 def crashing(address, times):

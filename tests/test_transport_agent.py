@@ -210,7 +210,7 @@ def test_a_shuttle_back_in_service_carries_again_and_the_dock_it_blocked_is_plan
                 await runtime.clock.sleep(0.1)
             blocked = set(transport.blocked)
             await runtime.clock.sleep(20.0)                      # a person clears it
-            left_out = [u for u in batch.units if not u.complete and u.blocked and u is not victim]
+            left_out = [u for u in batch.units if not u.complete and u.planner.blocked and u is not victim]
             read = port.driver.read                              # lifted off the table: not detected
             port.driver.read = lambda: {x: r for x, r in read().items() if x != victim.shuttle}
             lifted = await transport.control(BACK_IN_SERVICE, {"shuttle": victim.shuttle})
@@ -220,7 +220,7 @@ def test_a_shuttle_back_in_service_carries_again_and_the_dock_it_blocked_is_plan
             back_at = runtime.clock.now()
             await runtime.clock.sleep(1.0)
             resting = victim.shuttle in transport._resting() and not port.legs[victim.shuttle]
-            left_out = [dict(u.blocked) for u in left_out]
+            left_out = [set(u.planner.blocked) for u in left_out]
             await asyncio.wait_for(batch.done.wait(), 1800.0)
             return planned, batch, victim, dock, blocked, left_out, refused, back_at, lifted, resting
     planned, batch, victim, dock, blocked, left_out, refused, back_at, lifted, resting = run(main(), SimClock())

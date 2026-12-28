@@ -95,6 +95,7 @@ class Settings:
     answer_seconds: float = 1.0           # a call's and a quote request's deadline
     step_seconds: float = 600.0           # a step's result awaited; how long nobody can do its next step (not on hold)
     again_seconds: float = 1.0            # asked again while busy
+    gone_seconds: float = 10.0            # nobody at all offers its next step: a module's agent may be starting again
     held_seconds: float = 5.0             # its shuttle still held up: its dock chosen again this often
     late_seconds: float = 2.0             # later than booked by more: Late
     retries: int = 1                      # a failed step planned again without its resource
@@ -149,7 +150,6 @@ class RecipeProduct(Agent):
         self.held_times: dict[str, float] = {}            # then, the table's travel from there to each dock
         self.travel_until = -1.0                          # until when the table's travel times quoted hold
         self.switched: set[str] = set()                   # the steps it switched module for (once per step)
-        self.blocked: dict[str, set[str]] = {}            # dock blocked: the steps it was left out of for it
         self._choosing = asyncio.Lock()
         self.carrier = self.settings.transport            # the transport agent that carries it (found at start)
         self.planner = Planner(self, self.settings.horizon, self.settings.answer_seconds, policy=self.settings.policy,
@@ -162,9 +162,12 @@ class RecipeProduct(Agent):
         if previous is not None:                          # the same unit, restarted
             self.unit, self.history, self.graph = previous.unit, previous.history, previous.graph
             self.at, self.moves = previous.at, previous.moves
-            self.released_at, self.in_question = previous.released_at, previous.current
+            self.released_at = previous.released_at
+            self.in_question = previous.current or previous.in_question    # (that one's own start may have failed)
             self.planner.booked, self.planner.left_out = previous.planner.booked, previous.planner.left_out
-            self.blocked, self.rejected = previous.blocked, previous.rejected
+            self.planner.blocked, self.rejected = previous.planner.blocked, previous.rejected
+            self.quarantined, self.switched = previous.quarantined, previous.switched
+            self.shuttle, self.docked_at, self.shuttle_out = previous.shuttle, previous.docked_at, previous.shuttle_out
         self.context.update(unit=self.unit, product=address.rsplit("-", 1)[0])
 
     @property
@@ -240,23 +243,15 @@ class RecipeProduct(Agent):
         self._replan.set()
 
     def leave_out_blocked(self, dock: str) -> None:
-        """A dock blocked: planned without it for every step still to do (and taken back when it is free:
-        not the steps that left it out for failing them)."""
-        steps = self.blocked.setdefault(dock, set())
-        for step in self.graph.tasks:
-            left_out = self.planner.left_out.setdefault(step, set())
-            if step not in self.graph.done and dock not in left_out:
-                left_out.add(dock)
-                steps.add(step)
+        """A dock blocked: planned without it until it is free (waited for where no other module does the step; not
+        counted as a module that failed it)."""
+        self.planner.blocked.add(dock)
 
     def dock_free(self, dock: str) -> None:
         """A blocked dock free again (its shuttle back in service): planned with again."""
-        steps = self.blocked.pop(dock, None)
-        if steps is None:
-            return
-        for step in steps:
-            self.planner.left_out.get(step, set()).discard(dock)
-        self.replan(f"{dock} is free again")
+        if dock in self.planner.blocked:
+            self.planner.blocked.discard(dock)
+            self.replan(f"{dock} is free again")
 
     async def control(self, action: str, arguments: dict) -> str | None:
         if action == QUARANTINE:
@@ -294,7 +289,7 @@ class RecipeProduct(Agent):
                 if settings.transport and self.docked_at is not None:
                     await self.carry(WAIT)                 # nothing to do next: off the dock meanwhile
                 since = clock.monotonic() if since is None else since
-                if plan.waiting and clock.monotonic() - since < settings.step_seconds:
+                if clock.monotonic() - since < (settings.step_seconds if plan.waiting else settings.gone_seconds):
                     await self._wait(clock.now() + settings.again_seconds)
                     continue
                 self.history.append(Done(self.graph.ready()[0].id if self.graph.ready() else "", "nobody", detail=plan.why))
@@ -405,7 +400,10 @@ class RecipeProduct(Agent):
                              detail=f"started {start - slot.start:.1f} s later than booked at {slot.agent}")
             self.current = task.id
             self.trace("step", event="accepted", node=task.id, resource=slot.agent)
-            await round_.accept(proposal)
+            if not await round_.accept(proposal):          # gone since it proposed: nothing was begun there
+                self.current = None
+                self.trace("step", event="not delivered", node=task.id, resource=slot.agent)
+                return None
             result = await round_.result(settings.step_seconds)
             done = Done(task.id, "failed", slot.agent, start)
             if result is None:
@@ -505,6 +503,8 @@ class RecipeProduct(Agent):
         with self.correlated(step=f"to {to}"):
             asked = clock.monotonic()
             while True:
+                if slot is not None and self.paused:         # on hold: it sets off to no module (off a dock it may)
+                    return False
                 # Asked of its transport agent (found among every resource agent at its start)
                 round_ = await (initiator.call(elements, to=[self.carrier], seconds=settings.answer_seconds) if self.carrier
                                 else initiator.call(elements, key=b.EVERY_RESOURCE, seconds=settings.answer_seconds))
@@ -522,7 +522,8 @@ class RecipeProduct(Agent):
             self.shuttle = int(offer["Shuttle"]) if offer.get("Shuttle") is not None else self.shuttle
             self.docked_at = None
             self.trace("transport", event="accepted", to=to, shuttle=self.shuttle)
-            await round_.accept(proposal)
+            if not await round_.accept(proposal):
+                return self._not_carried(to, "the transport agent is gone")
             self.carrying, self.leg, self.held_up, self.held_times = slot, round_, False, {}
             try:
                 result = await round_.result(settings.step_seconds)
@@ -681,6 +682,7 @@ class Work(OneShot):
         agent: RecipeProduct = self.agent
         crashed = False
         try:
+            await follow_line(agent)                      # (it may have halted while this one started)
             if agent.in_question is not None:             # restarted in the middle of a step (D17)
                 agent.quarantined = f"{agent.in_question} in question after a restart: the unit's state is unconfirmed"
                 agent.history.append(Done(agent.in_question, "quarantine", detail=agent.quarantined))
