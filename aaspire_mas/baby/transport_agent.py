@@ -485,8 +485,13 @@ class TransportAgent(Agent):
             await self.publish_state()
             return None
         if shuttle in self.to_clear and shuttle not in self.out:       # a person took its unit off
-            if shuttle in self.letting_go:
-                return f"shuttle {shuttle} is not off its dock yet"
+            if shuttle in self.letting_go:                    # still at the dock where its unit was released
+                module = await self._at_work(shuttle)
+                if module and module in await self.runtime.transport.alive_names():
+                    return f"{module} is still at work on shuttle {shuttle}"
+                await self._park(shuttle)                     # (nobody there to say it is done: the person has looked)
+                self.letting_go.pop(shuttle, None)
+                return f"shuttle {shuttle} goes to a waiting place now: clear it once it stands there"
             if why := await self._table(self.port.cleared, shuttle, self.clock.now(), self.hands_off):
                 return why
             unit = self.to_clear.pop(shuttle)

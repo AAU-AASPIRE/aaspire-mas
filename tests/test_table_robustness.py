@@ -10,6 +10,7 @@ pytest.importorskip("aaspire_mas.baby.planar_port", reason="planar-controller is
 from aaspire_mas import Runtime, SimClock, run                                 # noqa: E402
 from aaspire_mas.baby import order                                             # noqa: E402
 from aaspire_mas.baby.planned_line import start_planned                        # noqa: E402
+from aaspire_mas.baby.transport_agent import BACK_IN_SERVICE                   # noqa: E402
 from aaspire_mas.governance import QUARANTINE, order as give_order              # noqa: E402
 from aaspire_mas.protocols.modules import ABORT, RECOVER                       # noqa: E402
 from aaspire_mas.trace import MemoryTracer                                     # noqa: E402
@@ -210,3 +211,28 @@ def test_a_shuttle_stays_at_the_dock_until_the_module_has_ended_its_step_whateve
         await clock.sleep(10.0)
         return moved, port.at[unit.shuttle] in port.buffers, list(planned.transport.to_clear) == [unit.shuttle]
     assert on_the_table(act) == (False, True, True)
+
+
+def test_a_person_frees_a_shuttle_from_a_dock_whose_module_s_agent_died_at_work():
+    """Its last state says it is at work and nobody will ever say otherwise: the person who looked at it decides."""
+    async def act(planned, batch, runtime):
+        port, transport, clock, filler = planned.port, planned.transport, runtime.clock, planned.line.resources["filler"]
+        unit = batch.units[0]
+        await until(clock, lambda: filler.doing)
+        last = (await runtime.transport.latest("resource/filler/state"))[0].payload
+        assert b'"doing": [' in last
+        await give_order(runtime.transport, unit.address, "stop", "test", "not this one")
+        await clock.sleep(2.0)
+        alive = await transport.control(BACK_IN_SERVICE, {"shuttle": unit.shuttle})
+        await filler.stop()
+        await runtime.transport.publish("resource/filler/state", last, keep=True, history=1)       # (killed: it said nothing)
+        await clock.sleep(20.0)
+        stays = unit.shuttle in port.docked
+        first = await transport.control(BACK_IN_SERVICE, {"shuttle": unit.shuttle})
+        await clock.sleep(10.0)
+        second = await transport.control(BACK_IN_SERVICE, {"shuttle": unit.shuttle})
+        await clock.sleep(10.0)
+        return alive, stays, first, second, port.idle(unit.shuttle), dict(transport.to_clear)
+    alive, stays, first, second, idle, to_clear = on_the_table(act)
+    assert "still at work" in alive and stays and "once it stands there" in first
+    assert second is None and idle and to_clear == {}
