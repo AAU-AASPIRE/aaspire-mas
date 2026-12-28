@@ -21,7 +21,7 @@ A stock with a **nest** is a tray the robot picks from or places in slot by slot
 here, and the slot of the next run (``slot``), with the nest's number (``NESTS``), goes to a skill whose
 Start takes ``Slot`` and ``Nest``. The robot program turns them into a position: slot 1 taught, the rest
 shifted by the nest's pitch (aseptic-line ``cell/robots/kuka``). A supply is emptied from slot 1 on, a
-collection filled from slot 1 on.
+collection filled from slot 1 on: as one reads, slot 1 top left, the nest's grip lip at the bottom.
 
 A stock is configured per module (``--stock``, a YAML or JSON file, ``load``)::
 
