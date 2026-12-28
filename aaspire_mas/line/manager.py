@@ -45,6 +45,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 import hashlib
+import http.client
 import json
 import logging
 import math
@@ -64,6 +65,7 @@ from .graph import left_out
 from .orders import OrderAgent
 from .product import ProductAgent
 from .resource import ResourceAgent, plan_skill
+from .table import TRANSPORT
 
 SERVICE_NEAR_MM = 180.0                # the table's place for service is this near the line's service point (planar.autolayout)
 ORDERS = "orders"                     # the order agent's name
@@ -146,7 +148,8 @@ class Manager:
         self._counted = 0                                 # units ordered while the manager runs
         self.taken_orders: dict[str, BatchAgent | None] = {}   # Order AASs placed, by their id
         self._settled: set[str] = set()                   # Order AASs that no batch is made for, and none will be
-        self._said: dict[str, str] = {}                   # by order: what was said last of it
+        self._said: dict[str, str] = {}                   # by order (or AAS): what was said last of it
+        self._read: dict[str, dict] = {}                  # by AAS id: each AAS of the line as it was last read
         self.points: dict[str, tuple[float, float, float] | None] = {}   # by agent: its point, as its AAS places it
         self.taker: OrderAgent | None = None
         self._task: asyncio.Task | None = None
@@ -224,7 +227,7 @@ class Manager:
         client.on_connect = lambda c, *a: c.subscribe([("aas-repository/+/shells/+", 0), ("sm-repository/+/submodels/+", 0),
                                                        ("aas-repository/+/shells/+/submodels/+", 0)])
         client.on_message = lambda c, u, message: loop.call_soon_threadsafe(self._poke.set)
-        client.connect(host, int(port or 1883))
+        client.connect_async(host, int(port or 1883))      # (down now: tried again until it is there; the AASs are read anyway)
         client.loop_start()
         return client
 
@@ -285,52 +288,22 @@ class Manager:
             kind = shell.get("assetInformation", {}).get("assetType") or ""
             if kind == ORDER_TYPE and shell["id"] not in self.taken_orders:
                 released.append(shell)
-            if is_system_type(kind) or is_shuttle_type(kind):     # the line, its table, where the shuttles hold a unit
-                placed.append(env := await asyncio.to_thread(self.server.environment, shell))
-                if self.table and is_table(env):
+            module = is_module_type(kind) and not excluded(shell, self.without)
+            if module:
+                present.add(shell["id"])                  # there, whether or not it can be read now
+            elif not (is_system_type(kind) or is_shuttle_type(kind)):
+                continue
+            try:                                          # one that cannot be taken is said; the others go on
+                env = await self._environment(shell)
+                placed.append(env)                        # (the line, its table, where the shuttles hold a unit, too)
+                if self.table and is_table(env):          # the transport agent speaks as the table
                     self.table_id, self.table_env = shell["id"], env
-            if not is_module_type(kind) or excluded(shell, self.without):
-                continue
-            present.add(shell["id"])
-            env = await asyncio.to_thread(self.server.environment, shell)
-            placed.append(env)
-            if self.table and is_table(env):
-                self.table_id = shell["id"]               # the transport agent speaks as the table
-                self.table_env = env
-            if not is_module(env) or (self.table and (carries(env) or is_table(env))):   # the transport agent's
-                continue
-            here = connected(env)
-            if shell["id"] in self.starting:
-                name = self.starting[shell["id"]]
-                agent = self.supervisor.children[name].agent
-                if not agent.running:                      # the next try is with the AAS as it is now
-                    agent.module = env
-                    await agent.connection(here)
-                    continue
-                self.agents[shell["id"]] = agent
-                del self.starting[shell["id"]]
-                changed.append(f"started {name}")
-            agent = self.agents.get(shell["id"])
-            if agent is not None and await agent.connection(here):     # at once, busy or not
-                changed.append(f"{agent.address} {'disconnected' if here is False else 'connected'}")
-            found = digest(env)
-            if self.seen.get(shell["id"]) == found:
-                continue
-            self.seen[shell["id"]] = found
-            if agent is None:
-                name = self.address(shell["idShort"])
-                agent = await self.supervisor.supervise(Child(name, self._resource(name, env, here), restart=PERMANENT))
-                if agent is None:
-                    self.starting[shell["id"]] = name
-                    changed.append(f"not ready yet: {name}")
-                    continue
-                self.agents[shell["id"]] = agent
-                changed.append(f"started {agent.address}")
-            elif not agent.busy and not agent.reserved():   # not while a proposal waits on the old AAS
-                await agent.update_module(env)
-                changed.append(f"updated {agent.address}")
-            else:
-                self.seen.pop(shell["id"], None)          # not applied yet: tried again at the next sync
+                if module:
+                    changed += await self._take_module(shell, env)
+                self._said.pop(f"taken {shell['id']}", None)
+            except Exception as e:  # noqa: BLE001 (whatever is wrong with this one)
+                self.seen.pop(shell["id"], None)          # tried again at the next read
+                changed += self._once(f"taken {shell['id']}", f"{shell.get('idShort')}: its AAS is not taken now: {type(e).__name__}: {e}")
         for gone in set(self.agents) - present:
             agent = self.agents.pop(gone)
             self.seen.pop(gone, None)
@@ -352,6 +325,10 @@ class Manager:
             place = self.points.get(agent.address) if at is None else at.get(agent.address)
             if await agent.relocate(None if agent.connected is False else place):
                 changed.append(f"{agent.address} at {agent.dock}")
+        if self.transport is None and (child := self.supervisor.children.get(TRANSPORT)) is not None \
+                and child.agent is not None and child.agent.running:
+            self.transport = child.agent                  # not ready at the first try (its controller away): it is now
+            changed.append(f"started {TRANSPORT}")
         if self.transport is not None:
             self._place_on_table()
         if self.taker is not None:                        # (the agents up: started, not at the first read)
@@ -364,6 +341,8 @@ class Manager:
                     self.taken_orders[shell["id"]] = None
                     try:
                         changed += await self._take_order(shell)
+                    except Exception as e:  # noqa: BLE001 (this one at the next read; the others are taken)
+                        changed += self._once(shell["id"], f"order {shell.get('idShort')}: not taken now: {type(e).__name__}: {e}")
                     finally:
                         if self.taken_orders[shell["id"]] is None and shell["id"] not in self._settled:
                             del self.taken_orders[shell["id"]]
@@ -371,11 +350,64 @@ class Manager:
             print(f"agent manager: {line}", flush=True)
         return changed
 
+    async def _environment(self, shell: dict) -> dict:
+        """The AAS with its submodels; while the server does not give it, as it was last read (its module stays where it
+        stands, rather than leaving the table for a moment's silence)."""
+        try:
+            env = await asyncio.to_thread(self.server.environment, shell)
+        except Exception as e:  # noqa: BLE001
+            if (env := self._read.get(shell["id"])) is None:
+                raise
+            for line in self._once(f"read {shell['id']}", f"{shell.get('idShort')}: not read now, used as it was: {type(e).__name__}: {e}"):
+                print(f"agent manager: {line}", flush=True)
+            return env
+        self._said.pop(f"read {shell['id']}", None)
+        self._read[shell["id"]] = env
+        return env
+
+    async def _take_module(self, shell: dict, env: dict) -> list[str]:
+        """A module's AAS as it is now: its agent started, or told what changed; what was done."""
+        changed: list[str] = []
+        if not is_module(env) or (self.table and (carries(env) or is_table(env))):   # the transport agent's
+            return changed
+        here = connected(env)
+        if shell["id"] in self.starting:
+            name = self.starting[shell["id"]]
+            agent = self.supervisor.children[name].agent
+            if not agent.running:                          # the next try is with the AAS as it is now
+                agent.module = env
+                await agent.connection(here)
+                return changed
+            self.agents[shell["id"]] = agent
+            del self.starting[shell["id"]]
+            changed.append(f"started {name}")
+        agent = self.agents.get(shell["id"])
+        if agent is not None and await agent.connection(here):         # at once, busy or not
+            changed.append(f"{agent.address} {'disconnected' if here is False else 'connected'}")
+        found = digest(env)
+        if self.seen.get(shell["id"]) == found:
+            return changed
+        self.seen[shell["id"]] = found
+        if agent is None:
+            name = self.address(shell["idShort"])
+            agent = await self.supervisor.supervise(Child(name, self._resource(name, env, here), restart=PERMANENT))
+            if agent is None:
+                self.starting[shell["id"]] = name
+                return [*changed, f"not ready yet: {name}"]
+            self.agents[shell["id"]] = agent
+            changed.append(f"started {agent.address}")
+        elif not agent.busy and not agent.reserved():       # not while a proposal waits on the old AAS
+            await agent.update_module(env)
+            changed.append(f"updated {agent.address}")
+        else:
+            self.seen.pop(shell["id"], None)              # not applied yet: tried again at the next sync
+        return changed
+
     # The planar table ---------------------------------------------------------------------------------------
 
     async def _start_table(self) -> None:
         """The table's transport agent, the modules at their docks."""
-        from .table import TRANSPORT, motion, transport_agent
+        from .table import motion, transport_agent
         if self.auto and self.layout is None:
             raise ValueError("the table has no route layout: " + ("; ".join(self.not_good) or
                              "the AAS server has no planar table's AAS, or no module placed on it"))
@@ -483,7 +515,7 @@ class Manager:
     def _planned(self, env: dict, process: dict | None, report_to: tuple[str, str] | None):
         """How the batch makes its units on the table (``PlannedProduct``)."""
         from .planned import PlannedProduct
-        from .table import TRANSPORT, settings
+        from .table import settings
         shell = env["assetAdministrationShells"][0]
         given = settings(self._table(), TRANSPORT, product_id=shell["id"])
 
@@ -523,7 +555,7 @@ class Manager:
                 table = child.agent if child is not None and child.agent is not None else self.transport
                 if table.table_state != "Execute":
                     return 0
-                return sum(s not in table.out | table.serving for s in table.port.shuttles)
+                return sum(s not in table.out | table.serving | set(table.to_clear) for s in table.port.shuttles)
             found = [a for a in self.agents.values() if any("/Transporting/" in k for k in a.keys)]
             if not found:
                 return otherwise
@@ -568,6 +600,9 @@ class Manager:
             product_options={"process": process} if process is not None else None,
             make_unit=self._planned(env, process, report_to) if self.table else None,
             batch_id=batch_id, made=made, runtime=self.runtime), restart=TEMPORARY))
+        if batch is None:                                 # (an OSError, as the server away: to be asked again)
+            await self.supervisor.end(name, "it did not start")
+            raise ConnectionError(f"the batch {name} did not start")
         self.batches.append(batch)
         asyncio.get_running_loop().create_task(self._follow(batch))
         return names
@@ -675,8 +710,8 @@ class Manager:
         try:
             await asyncio.to_thread(self.server.set_value, information["id"], "Status", status)
             return True
-        except OSError as e:
-            print(f"agent manager: the order's status {status} not written: {e}", flush=True)
+        except (OSError, http.client.HTTPException) as e:
+            print(f"agent manager: the order's status {status} not written: {type(e).__name__}: {e}", flush=True)
             return getattr(e, "code", 500) < 500              # (refused, the order deleted say: not tried again)
 
     async def process_for(self, product_id: str, shells: list[dict] | None = None) -> dict | None:
@@ -709,10 +744,18 @@ class Manager:
         return min(found, key=lambda f: f[:2])[2] if found else None
 
     async def _follow(self, batch: BatchAgent) -> None:
-        """The batch's units into ``orders`` as they are admitted; the batch ended when it is done."""
+        """The batch's units into ``orders`` as they are admitted; the batch ended when it is done. One whose agent crashed,
+        or was stopped by a person, lets no more units in: it is done once those on the line are."""
         seen = 0
         while not batch.done.is_set():
             await asyncio.sleep(0.05)
+            child = self.supervisor.children.get(batch.address)
+            if child is None or child.ended:                  # the manager stops: the order was under way, not failed
+                return
+            if (batch.crashed or batch.ordered_stop) and not any(not t.done() for t in batch.on_line):
+                print(f"agent manager: {batch.address} ended before its {batch.quantity} units: "
+                      f"{batch.crashed or 'stopped by a person'}", flush=True)
+                batch.done.set()
             self.orders += batch.units[seen:]
             seen = len(batch.units)
         self.orders += batch.units[seen:]

@@ -70,6 +70,131 @@ def managed(modules, act, extra=(), before=None, **options):
 
 
 @pytest.mark.parametrize("error", [OSError("reset by the server"), KeyError("idShort")])
+def test_one_aas_that_cannot_be_read_keeps_the_others_neither_from_starting_nor_from_their_places(line, error):
+    modules, _ = line
+    filling, capping = identity(modules["FillingModule"]), identity(modules["CappingModule"])
+
+    async def act(manager, server, runtime):
+        started = sorted(manager.resources())
+        server.broken = {capping: error}                          # and a module that runs, whose AAS cannot be read now
+        await runtime.clock.sleep(5.0)
+        kept = "cappingmodule" in manager.resources() and "cappingmodule" in manager.transport.docks
+        return started, kept, sorted(manager.resources()), sorted(manager.transport.docks)
+    names = sorted(name.lower() for name in modules)
+    without = [n for n in names if n != "fillingmodule"]
+    started, kept, after, docks_after = managed(modules, act, before=lambda m, s: s.broken.update({filling: error}))
+    assert started == without
+    assert kept and after == docks_after == names                 # the first one read again, started and placed
+
+
+def test_a_table_that_is_not_there_at_first_is_used_once_it_is(line, monkeypatch):
+    from aaspire_mas.baby.transport_agent import TransportAgent
+    from aaspire_mas.agent import NotReady
+    modules, _ = line
+    prepare, tries = TransportAgent.prepare, []
+
+    async def later(self):
+        tries.append(1)
+        if len(tries) < 3:
+            raise NotReady("the PMC does not answer")
+        await prepare(self)
+    monkeypatch.setattr(TransportAgent, "prepare", later)
+
+    async def act(manager, server, runtime):
+        await runtime.clock.sleep(30.0)
+        await manager.place("Vial2mL", 1)
+        await asyncio.wait_for(manager.batches[0].done.wait(), 600)
+        return manager.transport is not None, manager.batches[0].units[0].complete
+    assert managed(modules, act) == (True, True)
+
+
+def test_a_broker_that_is_down_does_not_keep_the_line_from_starting(line):
+    modules, _ = line
+
+    async def act(manager, server, runtime):
+        return len(manager.agents)
+    assert managed(modules, act, mqtt="127.0.0.1:1") == len(modules)
+
+
+@pytest.mark.parametrize("how", ["stopped", "crashed"])
+def test_an_order_whose_batch_ends_before_its_units_is_failed(line, how):
+    modules, _ = line
+    released = order_aas(identity(VIAL), 3)
+
+    async def act(manager, server, runtime):
+        while not (manager.batches and manager.batches[0].units):
+            await runtime.clock.sleep(0.5)
+        batch = manager.batches[0]
+        if how == "stopped":
+            assert (await give_order(runtime.transport, batch.address, "stop", "test", "no more of these"))["accepted"]
+        else:
+            batch._crash("a test")
+        for _ in range(900):
+            if ("Status", "Failed") in server.written:
+                break
+            await runtime.clock.sleep(1.0)
+        status = [v for path, v in server.written if path == "Status"]
+        return status, all(u.finished.is_set() for u in batch.units), [n for n in runtime.agents if n.startswith("vial2ml")]
+    status, finished, left = managed(modules, act, extra=[released], shuttles=1)
+    assert status == ["InProduction", "Failed"] and finished and left == []
+
+
+def test_an_order_under_way_when_the_agents_are_stopped_is_not_said_to_have_failed(line):
+    modules, _ = line
+    released, seen = order_aas(identity(VIAL), 3), []
+
+    async def act(manager, server, runtime):
+        while not (manager.batches and manager.batches[0].units):
+            await runtime.clock.sleep(0.5)
+        seen.append(server)
+        await manager.stop()
+        await runtime.clock.sleep(30.0)
+        return [v for path, v in server.written if path == "Status"]
+    assert managed(modules, act, extra=[released]) == ["InProduction"]
+
+
+def test_an_order_s_end_is_written_though_the_server_dropped_the_connection(line):
+    modules, _ = line
+    released = order_aas(identity(VIAL), 1)
+
+    async def act(manager, server, runtime):
+        while not (manager.batches and manager.batches[0].units):
+            await runtime.clock.sleep(0.5)
+        server.refuses = [http.client.RemoteDisconnected("closed"), http.client.IncompleteRead(b"")]
+        await asyncio.wait_for(manager.batches[0].done.wait(), 600)
+        await runtime.clock.sleep(30.0)
+        return [v for path, v in server.written if path == "Status"]
+    assert managed(modules, act, extra=[released]) == ["InProduction", "Completed"]
+
+
+def test_a_batch_that_did_not_start_is_an_error_and_the_order_is_taken_again(line, monkeypatch):
+    from aaspire_mas.line.batch import BatchAgent
+    modules, _ = line
+    released, setup, tries = order_aas(identity(VIAL), 1), BatchAgent.setup, []
+
+    async def once(self):
+        tries.append(1)
+        if len(tries) == 1:
+            raise ConnectionError("no session")
+        await setup(self)
+    monkeypatch.setattr(BatchAgent, "setup", once)
+
+    async def act(manager, server, runtime):
+        await runtime.clock.sleep(60.0)
+        return [type(x).__name__ for x in manager.batches], [v for path, v in server.written if path == "Status"]
+    assert managed(modules, act, extra=[released]) == (["BatchAgent"], ["InProduction", "Completed"])
+
+
+def test_a_shuttle_waiting_for_a_person_carries_nobody_and_is_not_counted(line):
+    modules, _ = line
+
+    async def act(manager, server, runtime):
+        before = manager.carriers(1)()
+        manager.transport.to_clear[manager.transport.port.shuttles[0]] = "urn:uuid:a-vial"
+        return before - manager.carriers(1)()
+    assert managed(modules, act) == 1
+
+
 # A module's quotes and its steps ------------------------------------------------------------------------
 
 def at_the_filler(line, act, seconds=30.0):
