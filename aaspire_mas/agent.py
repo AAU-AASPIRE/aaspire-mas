@@ -53,7 +53,8 @@ what its kind adds (``describe``: a resource agent its capabilities).
 
 **A crash** is a one-shot, cyclic or periodic behaviour that ends with an error (a message whose
 handling fails is not: the next one is handled). The agent is then ``crashed``, and whoever watches it
-(``watchers``: its supervisor) is told.
+(``watchers``: its supervisor) is told. A behaviour that is not ``critical`` (a watch beside the work)
+neither crashes its agent nor ends: the error is traced and it goes on with its next turn.
 """
 from __future__ import annotations
 
@@ -74,6 +75,8 @@ log = logging.getLogger("aaspire_mas")
 
 _cause: ContextVar[str | None] = ContextVar("aaspire_mas_cause", default=None)
 _correlation: ContextVar[dict | None] = ContextVar("aaspire_mas_correlation", default=None)
+UNREADABLE = (ValueError, KeyError, TypeError, IndexError, AttributeError)    # what reading a malformed message raises
+AFTER_ERROR_S = 1.0                                     # a cyclic behaviour that failed waits this long for its next turn
 CARRIED = ("batch", "unit", "product", "step")          # what a message's context carries to its receiver
 
 
@@ -150,7 +153,8 @@ def NOTHING(message: I40Message) -> bool:
 class Behaviour:
     """What an agent does, as a task of its own. ``matches`` (on the class) or ``filter`` (given)
     says which messages come to its mailbox; none: every message no conversation takes. A behaviour
-    that is ``critical`` crashes its agent when it ends with an error."""
+    that is ``critical`` crashes its agent when it ends with an error; one that is not goes on with its
+    next turn (cyclic, periodic)."""
 
     matches: Filter | None = None
     critical = True
@@ -201,6 +205,18 @@ class Behaviour:
         """Until the behaviour has ended."""
         await asyncio.wait_for(asyncio.shield(self._task), timeout)
 
+    async def _turn(self) -> bool:
+        """``run`` once; whether it went well. The error of a behaviour that is not critical is traced here."""
+        try:
+            await self.run()
+            return True
+        except Exception as e:                       # noqa: BLE001 (traced; a critical one crashes the agent: _life)
+            if self.critical:
+                raise
+            self.error = e
+            self.agent._failed(type(self).__name__, e)
+            return False
+
     def _start(self) -> None:
         self._task = self.agent.spawn(self._life(), type(self).__name__, fresh=True)
 
@@ -230,7 +246,8 @@ class OneShot(Behaviour):
 class Cyclic(Behaviour):
     async def _main(self) -> None:
         while not self._killed:
-            await self.run()
+            if not await self._turn():
+                await self.agent.clock.sleep(AFTER_ERROR_S)
 
 
 class Periodic(Behaviour):
@@ -244,7 +261,7 @@ class Periodic(Behaviour):
         clock = self.agent.clock
         due = clock.monotonic()
         while not self._killed:
-            await self.run()
+            await self._turn()
             due += self.period
             await clock.sleep(due - clock.monotonic())
 
@@ -454,11 +471,11 @@ class Agent:
         self._chain = Chain()                                # a new run: its own chain
         self.crashed = None
         self._stop_asked = False
-        self._inbox = await runtime.transport.inbox(self.address)
-        self.publishes(f"agent/{self.address}/interface")
-        await self._announce(STARTING)
-        self.trace("lifecycle", event="starting")
         try:
+            self._inbox = await runtime.transport.inbox(self.address)
+            self.publishes(f"agent/{self.address}/interface")
+            await self._announce(STARTING)
+            self.trace("lifecycle", event="starting")
             await self.prepare()
             if self._stop_asked:
                 raise NotReady("stopped while it started")
@@ -484,19 +501,27 @@ class Agent:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        await self._closed()
-        if self._token is not None:
-            await self._token.close()
-            self._token = None
-        await self._announce(STOPPED)
-        self.runtime.agents.pop(self.address, None)
+        await self._gone(STOPPED)
+        self._token = None
 
-    async def _closed(self) -> None:
-        for handle in reversed(self._handles):
-            await handle.close()
-        self._handles.clear()
-        if self._inbox is not None:
-            await self._inbox.close()
+    async def _gone(self, state: str) -> None:
+        """What it declared taken back, its interface saying ``state`` and its name free again: each of them
+        whatever fails of the others, else the name stays taken and the agent cannot be started again."""
+        try:
+            for handle in [*reversed(self._handles), *([self._inbox] if self._inbox is not None else [])]:
+                await self._tried(handle.close(), "closing")
+            self._handles.clear()
+            await self._tried(self._announce(state), "its interface")
+            if self._token is not None:
+                await self._tried(self._token.close(), "its liveliness token")
+        finally:
+            self.runtime.agents.pop(self.address, None)
+
+    async def _tried(self, doing, what: str) -> None:
+        try:
+            await doing
+        except Exception as e:                           # noqa: BLE001 (traced: the rest of the stop goes on)
+            self._failed(what, e)
 
     def _crash(self, why: str) -> None:
         if self.crashed is None and self.running:
@@ -518,12 +543,8 @@ class Agent:
         await asyncio.gather(*tasks, return_exceptions=True)
         for conversation in list(self.conversations.values()):
             conversation.close("stopped")
-        await self._closed()
-        await self._announce(CRASHED if self.crashed else STOPPED)
-        if self._token is not None:
-            await self._token.close()
+        await self._gone(CRASHED if self.crashed else STOPPED)
         self.trace("lifecycle", event="stopped", **({"crashed": self.crashed} if self.crashed else {}))
-        self.runtime.agents.pop(self.address, None)
 
     def add_behaviour(self, behaviour: Behaviour, filter: Filter | None = None) -> Behaviour:
         if filter is not None:
@@ -587,7 +608,7 @@ class Agent:
                 attachment={"context": about, "causation": _cause.get(), "from": self.address}):
             try:
                 answer = self._received(sample.payload, sample.attachment)
-            except (ValueError, KeyError, TypeError, IndexError) as e:
+            except UNREADABLE as e:
                 self.trace("error", where="ask", error=f"not an I4.0 message from {sample.key}: {e}")
                 continue
             answer.context = dict(about)
@@ -600,7 +621,7 @@ class Agent:
         async def handler(request):
             try:
                 message = self._received(request.payload or b"", request.attachment)
-            except (ValueError, KeyError, TypeError, IndexError):
+            except UNREADABLE:
                 return None
             carried = (request.attachment or {}).get("context")
             message.context = dict(carried) if isinstance(carried, dict) else {}
@@ -628,12 +649,15 @@ class Agent:
         async for sample in self._inbox:
             try:
                 message = self._received(sample.payload, sample.attachment)
-            except (ValueError, KeyError, TypeError, IndexError) as e:
+            except UNREADABLE as e:
                 self.trace("error", where="inbox", error=f"not an I4.0 message: {e}")
                 continue
             carried = (sample.attachment or {}).get("context")
             message.context = dict(carried) if isinstance(carried, dict) else {}
-            self._dispatch(message)
+            try:
+                self._dispatch(message)
+            except Exception as e:                       # noqa: BLE001 (traced, the next message read)
+                self._failed("inbox", e, message)
 
     def _received(self, payload: bytes, attachment: dict | None) -> I40Message:
         """A message that came to this agent: its sender's address and ID learned, its receiver this agent."""
@@ -652,7 +676,12 @@ class Agent:
         self.trace("received", message, **_carried(message))
         taken = False
         for behaviour in self.behaviours:
-            if behaviour.filter is None or behaviour.filter(message):
+            try:
+                wanted = behaviour.filter is None or behaviour.filter(message)
+            except Exception as e:                       # noqa: BLE001 (traced; the others may still want it)
+                self._failed(f"the filter of {type(behaviour).__name__}", e, message)
+                continue
+            if wanted:
                 behaviour.mailbox.put_nowait(message)
                 taken = True
         if not taken:
