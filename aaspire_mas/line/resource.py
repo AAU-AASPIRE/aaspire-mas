@@ -52,7 +52,7 @@ from aaspire_mas import Agent
 from aaspire_mas.agent import NotReady
 from aaspire_mas.protocols import bidding as i40
 from aaspire_mas.protocols import bookings, quotes
-from aaspire_mas.protocols.bookings import (BOOKING, DONE as BOOKING_DONE, FAILED as BOOKING_FAILED, STARTED,
+from aaspire_mas.protocols.bookings import (BOOKING, DONE as BOOKING_DONE, FAILED as BOOKING_FAILED, STARTED, fit,
                                             BookingList, Bookings, answer as answer_booking)
 from aaspire_mas.protocols.cnp import Awards, Calls, serve_calls
 from aaspire_mas.protocols.events import RECONFIGURED, RELOCATED, STEP_FAILED, Events
@@ -78,6 +78,7 @@ DECISION_SECONDS = 300.0
 CUSTODY_SECONDS = 3600.0
 SETUP_SECONDS = 30.0              # a reconfiguration's time, until measured (D11)
 QUOTE_SECONDS = 60.0              # how long a quote is valid
+OVERRUN_SECONDS = 1.0             # a step running longer than expected: not free for this long yet
 LAB = "https://smartproductionlab.aau.dk/semantics/"
 RUN_SKILL = "run skill"           # a person's order: one of these run between the units' steps, arguments {skill, arguments}
 ON_DEMAND = ("FailNext", "FailEvery")   # an inspection module's, that make it reject; no other (they move nothing)
@@ -160,6 +161,7 @@ class ResourceAgent(Stocked, Moduled, Docked, Agent):
         self._planning: dict[str, asyncio.Task] = {}          # by requirement: being planned
         self._planner_lock = asyncio.Lock()                   # one plan at a time
         self.busy = False
+        self.free_at = 0.0                                # when the step running is expected to end
         self._skill = asyncio.Lock()                         # one skill at a time: a step's, or one on demand
         self.available = True                                # the module can be used (else: Unavailable)
         self.dock: tuple[float, float, float] | None = None   # where a shuttle hands it the product
@@ -400,7 +402,9 @@ class ResourceAgent(Stocked, Moduled, Docked, Agent):
             quote.duration, quote.setup = own if own is not None else duration, found.setup
             # each window with the changeover on either side, so the unit's own fits between them with it
             quote.busy = [self.bookings.window(b) for b in self.bookings.blocking(now, unit, priority)]
-            quote.earliest = self.bookings.earliest(found.setup + duration, after, now, unit, priority)
+            if self.busy:                                    # the step running, longer than it was booked for too
+                quote.busy.append((now, max(self.free_at, now + OVERRUN_SECONDS) + self.bookings.changeover))
+            quote.earliest = fit(quote.busy, quote.setup + quote.duration, max(after, now))
             if self.busy or quote.earliest > max(after, now):
                 quote.kind = BUSY if found.kind == READY else found.kind
         return quote
@@ -419,6 +423,9 @@ class ResourceAgent(Stocked, Moduled, Docked, Agent):
         aborts = self._aborts
         unit, step = accept.context.get("unit", accept.sender), accept.context.get("step", "")
         done: list[str] = []
+        own = self.timing.seconds(proposed.skill, expected_duration(self.module, proposed.skill, proposed.arguments)) \
+            if proposed.skill else None
+        self.free_at = self.clock.now() + (own or 0.0) + (0.0 if proposed.built else self.setup_seconds)
         try:
             self.busy = True
             await self.publish_state()
@@ -434,10 +441,17 @@ class ResourceAgent(Stocked, Moduled, Docked, Agent):
                 began = self.clock.monotonic()
                 async with self._skill:
                     results = (await self.executor.run(proposed, session=accept.conversation)).results
-                results = {**results, **images(self.module, results)}    # and where the image it judged by is read
-                self.timing.measured(proposed.skill, self.clock.monotonic() - began,
-                                     expected_duration(self.module, proposed.skill, proposed.arguments))
-                await self.stock_taken(proposed.skill)
+                took = self.clock.monotonic() - began
+                try:                                         # (the step is done: what fails from here on does not fail it)
+                    results = {**results, **images(self.module, results)}    # and where the image it judged by is read
+                    self.timing.measured(proposed.skill, took,
+                                         expected_duration(self.module, proposed.skill, proposed.arguments))
+                except Exception as e:                       # noqa: BLE001
+                    self._failed(f"after {proposed.skill}", e)
+                try:
+                    await self.stock_taken(proposed.skill)
+                except Exception as e:                       # noqa: BLE001 (counted; that it is low was not told)
+                    self._failed(f"the stock after {proposed.skill}", e)
             else:
                 results = {}
             values = [{"modelType": "Property", "idShort": k, "valueType": "xs:string", "value": str(v)}
