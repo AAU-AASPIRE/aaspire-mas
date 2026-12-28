@@ -315,7 +315,7 @@ def table_message(transport, readings: dict, name: str = "PlanarTable") -> dict:
     shuttles = []
     for xid in sorted(readings):
         r = readings[xid]
-        state = "Aborted" if xid in transport.out else ("Execute" if xid in carrying else "Idle")
+        state = "Aborted" if xid in transport.out or xid in transport.to_clear else ("Execute" if xid in carrying else "Idle")
         shuttles.append({"id": int(xid), "name": f"PlanarShuttle{xid}", "state": state,
                          "x": round(r.x * 1000.0, 1), "y": round(r.y * 1000.0, 1), "rz": round(math.degrees(r.rz), 1),
                          "xbot": r.detail or r.state, **({"unit": carrying[xid]} if xid in carrying else {})})

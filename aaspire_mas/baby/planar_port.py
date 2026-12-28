@@ -584,6 +584,17 @@ class CoordinatedTablePort:
         self.at[shuttle] = self._where(r.x, r.y) or f"lost:{shuttle}"
         return None, self.blocks.pop(shuttle, [])
 
+    def cleared(self, shuttle: int, now: float, hands_off: float = 0.0) -> str | None:
+        """A person took off what stood on this shuttle, which waits at a waiting place: home, after ``hands_off``
+        seconds in which it does not move at all; None, or why not."""
+        if shuttle in self.moving:
+            return f"shuttle {shuttle} still moves: clear it once it stands"
+        self.legs[shuttle], self.waiting[shuttle] = [], False
+        if hands_off > 0:
+            self.resting[shuttle] = now - self.t0 + hands_off
+            self.coord.pin(shuttle, True)
+        return None
+
     def _chain(self, dock: str) -> list[str]:
         st = self.graph.docks.get(dock)
         return [] if st is None else [st.place, *st.queue]

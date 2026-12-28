@@ -109,6 +109,8 @@ def test_abort_aborts_every_module_and_reset_recovers_them_with_the_units_in_qua
             quarantined = [o["agent"] for o in reset["orders"] if o["action"] == "quarantine" and o["accepted"]]
             assert len(quarantined) == 3                          # the three on the line
             assert (await gateway.command("start", "test", "again"))["accepted"]
+            await clock.sleep(20)                                 # the three stand on their shuttles, for a person
+            assert (await gateway.shuttle(batch.units[0].shuttle, "test", "the vial is off"))["accepted"]
             await asyncio.wait_for(batch.done.wait(), 600)
             return batch
     batch = run(main(), SimClock())

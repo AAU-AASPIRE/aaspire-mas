@@ -39,6 +39,9 @@ def test_an_abort_stops_the_shuttles_until_the_reset():
             assert (await gateway.command("reset", "test", "the cell is clear"))["accepted"] and gateway.state == IDLE
             assert not planned.port.aborted and planned.transport.out_of_production() is None
             assert (await gateway.command("start", "test", "again"))["accepted"]
+            await clock.sleep(20)
+            for shuttle in planned.transport.to_clear.copy():                # a person takes the vials off
+                assert (await gateway.shuttle(shuttle, "test", "the vial is off"))["accepted"]
             await asyncio.wait_for(batch.done.wait(), 900)
             return planned, batch
     planned, batch = run(main(), SimClock())

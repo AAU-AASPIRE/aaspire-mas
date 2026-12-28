@@ -22,7 +22,9 @@ result: docked at the dock (the shuttle holds it there until its next leg is acc
 (its shuttle out of service: quarantine; the dock blocked: planned without it). Its shuttle held up on the way
 (the dock taken) and another dock the sooner, it cancels the leg and plans again (``choose_again``). With nothing to do
 next it has its shuttle carried to a waiting place (``wait``), off the dock; at the end, to the
-Outfeed (unloaded; a unit that did not finish is taken off the line there). Where the Infeed and the
+Outfeed (unloaded). A unit that did not finish stays on its shuttle at a waiting place, for a person to take off: its
+``Released`` says it is not unloaded, and the transport agent gives the shuttle no other unit until a person has cleared
+it (``Settings.unattended``: a simulation with no person, taken as off at the Outfeed). Where the Infeed and the
 Outfeed have agents of their own (the robot's), loading and unloading are steps of its recipe
 (``Settings.unloads``: the skill), booked like the others: unloaded, its shuttle is let go where it is.
 
@@ -110,6 +112,7 @@ class Settings:
     batch_id: str = ""                    # the batch's AAS ID (its unit's AAS refers to it)
     unloads: str = "Unload"               # a step of this skill takes the unit off the line (the Outfeed's)
     rejects: tuple[str, ...] = ("Rejecting",)    # and of these, a unit that did not pass (the reject bin's)
+    unattended: bool = False              # a simulation with no person: a unit that did not finish is off at the Outfeed
 
 
 class RecipeProduct(Agent):
@@ -448,6 +451,11 @@ class RecipeProduct(Agent):
         self.at = dock
 
     @property
+    def begun(self) -> bool:
+        """Whether a module began a step on it (its loading, say), however that ended."""
+        return bool(self.current or self.in_question or any(d.outcome in ("done", "failed") for d in self.history))
+
+    @property
     def unloaded(self) -> bool:
         """Taken off the line by a step of its recipe (``Settings.unloads``, the Outfeed's robot; ``rejects``)."""
         skills = {t.id: t.skill for t in self.graph.tasks.values()}
@@ -458,7 +466,8 @@ class RecipeProduct(Agent):
         await self.planner.release()
         if self.settings.transport:
             if self.shuttle is not None and not self.shuttle_out and not self.unloaded:
-                await self.carry(OUTFEED)                 # unloaded (or, not finished, taken off the line)
+                # unloaded there; not finished, nobody is asked to take it off: out of the way, for a person
+                await self.carry(OUTFEED if self.complete or self.settings.unattended else WAIT)
         elif self.complete and self.settings.exit is not None:
             await self.move("exit", self.settings.exit)
         if self.quarantined and not any(d.outcome == "quarantine" for d in self.history):
@@ -469,7 +478,8 @@ class RecipeProduct(Agent):
             if d.outcome in ("nobody", "quarantine"):
                 units.record(self, units.DEVIATION, what=d.outcome, node=d.step, detail=d.detail)
         units.record(self, units.RELEASED, outcome=outcome)    # its own AAS sealed
-        await self.events.publish(RELEASED, unit=self.unit, outcome=outcome)
+        await self.events.publish(RELEASED, unit=self.unit, outcome=outcome,
+                                  unloaded=self.unloaded or self.settings.unattended, begun=self.begun)
         await self.ended(outcome)
         self.finished.set()
 

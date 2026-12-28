@@ -302,7 +302,7 @@ def one(line: dict, seed: int, log: bool = False, wall: float | None = None, liv
             clock = runtime.clock
             planned = await planned_line.start_planned(
                 "simulated", shuttles, driver, policy=line.get("policy", POLICIES[0]), rule=line.get("rule", RULES[0]),
-                settings=Settings(horizon=line.get("lookAhead", 0)),
+                settings=Settings(horizon=line.get("lookAhead", 0), unattended=True),
                 motion_options={"speed": motion["speed"] / 1000, "accel": motion["accel"] / 1000,
                                 "turn_speed": motion["turnSpeed"], "turn_accel": motion["turnAccel"]})
             tasks: set[asyncio.Task] = set()

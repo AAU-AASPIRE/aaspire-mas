@@ -35,7 +35,9 @@ a PackML state of the agent's (Execute, Stopped, Aborted) and the line's unit mo
 while Stopped; ``back in service`` (``shuttle``: a person cleared it): the PMC asked to recover it (refused while the PMC does
 not detect it on the table), and read fine it takes legs again after ``hands_off`` seconds; ``to service`` (``shuttle``): once
 it carries no unit it goes to the table's place for service (the line's service point) and is out of service there, for
-a person to take off, until ``back in service`` (which also calls it back on its way). Out of Execute or outside Production it quotes Unavailable and refuses every leg. On an abort
+a person to take off, until ``back in service`` (which also calls it back on its way). A unit released that no module
+took off its shuttle (given up, in quarantine) is still on it: the shuttle waits at a waiting place, counted among those
+out (``to_clear``), and takes no other unit until a person has cleared it: ``back in service`` too. Out of Execute or outside Production it quotes Unavailable and refuses every leg. On an abort
 each shuttle finishes the straight move it is in and stands there; none is sent on until ``recover`` (the emergency
 stop is what stops at once).
 """
@@ -163,6 +165,8 @@ class TransportAgent(Agent):
         self.out: set[int] = set()                   # shuttles out of service
         self.serving: set[int] = set()               # to the place for service, once they carry no unit
         self.served: set[int] = set()                # out of service there, for a person to take off
+        self.to_clear: dict[int, str] = {}           # shuttles with a released unit still on them, for a person: the unit
+        self.docked_once: set[str] = set()           # units whose shuttle has been at a dock
         self.hands_off = hands_off
         self.resting: dict[int, float] = {}          # back in service: still until then (the person's hands)
         self.blocked: set[str] = set()               # docks blocked for good
@@ -174,7 +178,7 @@ class TransportAgent(Agent):
         if previous is not None:                                      # restarted: as the line had left it
             self.table_state = getattr(previous, "table_state", self.table_state)
             self.unit_mode = getattr(previous, "unit_mode", self.unit_mode)
-            for kept in ("out", "serving", "served", "blocked", "resting"):      # (the table has them out still)
+            for kept in ("out", "serving", "served", "blocked", "resting", "to_clear", "docked_once"):   # (the table has them so still)
                 setattr(self, kept, getattr(previous, kept, getattr(self, kept)))
         self.on_layout = None                              # told once a new route layout is taken (or not): ``lay_out``
         self.last_dock: dict[str, str | None] = {}     # unit -> the dock its shuttle left (its leg's start)
@@ -192,7 +196,7 @@ class TransportAgent(Agent):
 
     def describe(self) -> dict:
         return {"offers": [TRANSPORTING], "shuttles": self.port.shuttles, "units": self.units,
-                "docks": self.docks, "out": sorted(self.out)}
+                "docks": self.docks, "out": sorted(self.out | set(self.to_clear))}
 
     async def prepare(self) -> None:
         self.port.start(self.clock.now())
@@ -231,6 +235,8 @@ class TransportAgent(Agent):
                 if dock != WAIT and dock not in self.port.graph.docks:
                     self._end(unit, error=f"{self.agents.get(dock, dock)} is no longer on the table")
             if self.serving and getattr(self.port, "service", None) is None:       # no place for it any more
+                for shuttle in self.serving & set(self.to_clear):
+                    await self._park(shuttle)
                 self.serving.clear()
                 await self.publish_state()
         if self.on_layout is not None:
@@ -340,7 +346,8 @@ class TransportAgent(Agent):
     async def publish_state(self) -> None:
         state = {"resource": self.address, "kind": self.kind, "available": self.out_of_production() is None,
                  "module": self.table_state, "mode": self.unit_mode, "shuttles": len(self.port.shuttles),
-                 "out": sorted(self.out), "resting": sorted(self._resting()), "units": dict(self.units),
+                 "out": sorted(self.out | set(self.to_clear)), "resting": sorted(self._resting()), "units": dict(self.units),
+                 "to_clear": sorted(self.to_clear),
                  "to_service": sorted(self.serving), "at_service": sorted(self.served),
                  "service": getattr(self.port, "service", None) is not None,
                  "time": self.clock.now()}
@@ -433,7 +440,17 @@ class TransportAgent(Agent):
         """The shuttles ordered to service that carry no unit, and are promised to none, sent there."""
         promised = {p[1] for p in self.proposed.values()} | set(self.units.values())
         for shuttle in self.serving - promised - self.port.serving:
+            if shuttle in self.to_clear:                      # it waits where it is until the place is free
+                if self.served or self.port.serving:
+                    continue
+                await self._table(self.port.reroute, shuttle, [], INFEED, self.clock.now())
             await self._table(self.port.serve, shuttle)
+
+    async def _park(self, shuttle: int) -> None:
+        """To a waiting place, off the docks' way, and there until it is sent elsewhere."""
+        await self._table(self.port.go, shuttle, self.clock.now())
+        await self._table(self.port.reroute, shuttle, [(f"clear:{shuttle}", WAIT, 0.0, 0.0, False)], INFEED,
+                          self.clock.now())
 
     async def _back(self, arguments: dict) -> str | None:
         """A shuttle out of service back in service (``back in service``), or called back on its way to the place for
@@ -445,7 +462,18 @@ class TransportAgent(Agent):
         if shuttle in self.serving:
             self.serving.discard(shuttle)
             await self._table(self.port.unserve, shuttle)
+            if shuttle in self.to_clear:                      # not to the place for service: still to be cleared
+                await self._park(shuttle)
             self.trace("table", event="back", shuttle=shuttle, hands_off=0.0)
+            await self.publish_state()
+            return None
+        if shuttle in self.to_clear and shuttle not in self.out:       # a person took its unit off
+            if why := await self._table(self.port.cleared, shuttle, self.clock.now(), self.hands_off):
+                return why
+            unit = self.to_clear.pop(shuttle)
+            if self.hands_off > 0:
+                self.resting[shuttle] = self.clock.now() + self.hands_off
+            self.trace("table", event="cleared", shuttle=shuttle, unit=unit, hands_off=self.hands_off)
             await self.publish_state()
             return None
         if shuttle not in self.out:
@@ -458,6 +486,7 @@ class TransportAgent(Agent):
             return why
         self.out.discard(shuttle)
         self.served.discard(shuttle)
+        self.to_clear.pop(shuttle, None)
         if self.hands_off > 0:
             self.resting[shuttle] = self.clock.now() + self.hands_off
         self.trace("table", event="back", shuttle=shuttle, hands_off=self.hands_off)
@@ -477,7 +506,8 @@ class TransportAgent(Agent):
         for conversation in [c for c, p in self.proposed.items() if p[2] < now]:
             unit, shuttle = self.proposed.pop(conversation)[:2]
             self.trace("decision", what="proposal lapsed", chosen=str(shuttle), unit=unit)
-        return {p[1] for p in self.proposed.values()} | set(self.units.values()) | self.out | self.serving | self._resting()
+        return ({p[1] for p in self.proposed.values()} | set(self.units.values()) | self.out | self.serving
+                | set(self.to_clear) | self._resting())
 
     def _resting(self) -> set[int]:
         """The shuttles back in service whose hands-off time has not passed: they take no leg yet."""
@@ -541,7 +571,8 @@ class TransportAgent(Agent):
         if unit not in self.loaded and dock not in (OUTFEED, WAIT):
             self.first_start[unit] = start
         # loading, where no module's agent does it (else the unit's first leg goes to the Infeed's)
-        legs = [] if unit in self.loaded or not self.loads else [(f"{unit}:infeed", INFEED, 0.0, self.load_s, False)]
+        legs = [] if unit in self.loaded or not self.loads or dock == WAIT \
+            else [(f"{unit}:infeed", INFEED, 0.0, self.load_s, False)]
         if to == OUTFEED:                                  # off the line, unloaded here (not by a module's agent)
             legs.append((f"{unit}:outfeed", OUTFEED, 0.0, self.unload_s, False))
             self.unloading.add(unit)
@@ -595,6 +626,7 @@ class TransportAgent(Agent):
             self.unloading.discard(unit)
             self.units.pop(unit, None)
             self.loaded.discard(unit)
+            self.docked_once.discard(unit)
         where = []
         pose = getattr(self.port, "pose", None)
         if dock == WAIT and shuttle is not None and pose is not None:     # at a waiting place: where it is
@@ -653,6 +685,8 @@ class TransportAgent(Agent):
             if what in ("laid out", "layout refused"):
                 await self._laid_out(what == "laid out", str(dock))
             elif what == "arrived":
+                if unit is not None and dock != WAIT:
+                    self.docked_once.add(unit)
                 self.trace("table", event="docked", shuttle=shuttle, dock=dock, unit=unit)
                 if dock != OUTFEED or unit not in self.unloading:     # (unloaded by it: once it has left)
                     self._end(unit, dock)
@@ -766,8 +800,8 @@ class Tick(Periodic):
 
 
 class Released(Cyclic):
-    """A unit released: its shuttle given back (once it has left the Outfeed, or at once if it never got
-    there: a person takes the unit off)."""
+    """A unit released: its shuttle given back, if a module took the unit off it or it was never loaded; else the
+    unit is still on it, and the shuttle waits for a person to clear it (``to_clear``)."""
     matches = NOTHING
     critical = False
 
@@ -782,6 +816,16 @@ class Released(Cyclic):
         if unit in agent.units:
             shuttle = agent.units.pop(unit)
             agent.loaded.discard(unit)
-            if shuttle not in agent.out:                  # held somewhere: let go, home
+            # (at a dock, but no step begun: not loaded yet, where a module's agent does that)
+            on_it = (unit in agent.docked_once and not event.data.get("unloaded")
+                     and (agent.loads or event.data.get("begun") is not False))
+            agent.docked_once.discard(unit)
+            if on_it:
+                agent.to_clear[shuttle] = unit
+                agent.trace("table", event="to clear", shuttle=shuttle, unit=unit)
+                if shuttle not in agent.out:
+                    await agent._park(shuttle)
+                await agent.publish_state()
+            elif shuttle not in agent.out:                # held somewhere: let go, home
                 await agent._table(agent.port.go, shuttle, agent.clock.now())
                 await agent._table(agent.port.reroute, shuttle, [], INFEED, agent.clock.now())

@@ -509,8 +509,9 @@ class Gateway:
                           # as the registration found it (absent: nobody registers it)
                           **{k: state[k] for k in ("connected", "waits_for_reset") if state.get(k) is not None},
                           # the table's: its shuttles, those out of service and those just back (hands off), whether it
-                          # has a place for service, those on their way there and those there
-                          **{k: state[k] for k in ("shuttles", "out", "resting", "service", "to_service", "at_service")
+                          # has a place for service, those on their way there and those there; of those out, the ones
+                          # with a vial on them that a person is to take off
+                          **{k: state[k] for k in ("shuttles", "out", "resting", "service", "to_service", "at_service", "to_clear")
                              if k in state}})
         return sorted(found, key=lambda m: m["agent"])
 

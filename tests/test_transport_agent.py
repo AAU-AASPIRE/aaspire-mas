@@ -887,3 +887,117 @@ def test_a_shuttle_back_in_service_does_not_move_until_the_hands_are_off_then_cl
             return moved
     moved = run(main(), SimClock())
     assert max(moved[:9]) < 0.001 and moved[-1] > 0.1
+
+
+# A unit that did not finish is still on its shuttle -------------------------------------------------------------
+
+def test_after_an_abort_no_shuttle_carries_another_unit_until_a_person_has_cleared_it():
+    """28 Dec: the shuttles of the units in quarantine stood 2 s at the Outfeed, no robot asked, and were given the
+    next units with the vials still on them."""
+    import asyncio
+    from aaspire_mas.gateway import Gateway
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            planned = await start_planned("lab", 3)
+            port, transport, clock = planned.port, planned.transport, runtime.clock
+            transport.hands_off = 5.0
+            batch = await order(planned.line, 5, wip=3, steps=planned.steps, settings=planned.settings)
+            gateway = Gateway(runtime.transport)
+            await clock.sleep(30)
+            for command in ("abort", "reset", "start"):
+                assert (await gateway.command(command, "test", "a person in the cell"))["accepted"]
+            began = clock.now()
+            await clock.sleep(60)
+            waiting = {u.shuttle: u for u in batch.units if u.quarantined}
+            told = next(m for m in await gateway.machines() if m["kind"] == "transport")
+            stand = {s: port.at[s] in port.buffers for s in waiting}
+            loaded = [u.address for u in batch.units for d in u.history if d.step == "load" and d.start > began]
+            first = min(waiting)
+            answer = await gateway.shuttle(first, "test", "the vial is off")
+            r = port.driver.read()[first]
+            await clock.sleep(4.0)                                # hands off: it stands still
+            still = (r.x, r.y) == (port.driver.read()[first].x, port.driver.read()[first].y)
+            await asyncio.wait_for(batch.done.wait(), 900.0)
+            again = await gateway.shuttle(first, "test", "twice")
+            return planned, batch, waiting, told, stand, loaded, first, answer, still, again
+    planned, batch, waiting, told, stand, loaded, first, answer, still, again = run(main(), SimClock())
+    assert len(waiting) == 3 and told["to_clear"] == told["out"] == sorted(waiting)
+    assert all(stand.values()) and loaded == []                       # off the docks' way; no unit given to one
+    assert not any(e[2] == "arrived" and e[3] == "Outfeed" and e[1] != first for e in planned.port.events)
+    assert answer["accepted"] and still and not again["accepted"]
+    later = [u for u in batch.units if not u.quarantined]
+    assert len(later) == 2 and all(u.complete and u.shuttle == first for u in later)      # the one cleared, only
+    assert set(planned.transport.to_clear) == set(waiting) - {first} and planned.port.driver.collisions == []
+
+
+def test_a_unit_given_up_keeps_its_shuttle_and_the_others_go_round_it():
+    import asyncio
+    from aaspire_mas.governance import QUARANTINE, order as give_order
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            planned = await start_planned("lab", 3)
+            batch = await order(planned.line, 6, wip=3, steps=planned.steps, settings=planned.settings)
+            await runtime.clock.sleep(20)
+            victim = batch.units[0]
+            assert (await give_order(runtime.transport, victim.address, QUARANTINE, by="quality", why="a suspect seal"))["accepted"]
+            await asyncio.wait_for(batch.done.wait(), 1800.0)
+            return planned, batch, victim
+    planned, batch, victim = run(main(), SimClock())
+    assert not victim.complete and planned.transport.to_clear == {victim.shuttle: victim.unit}
+    others = [u for u in batch.units if u is not victim]
+    assert len(others) == 5 and all(u.complete and u.shuttle != victim.shuttle for u in others)
+    assert planned.port.driver.collisions == []
+
+
+def test_a_shuttle_to_be_cleared_can_be_sent_to_service_and_is_cleared_there(monkeypatch):
+    from aaspire_mas.baby.transport_agent import BACK_IN_SERVICE, TO_SERVICE
+    from aaspire_mas.governance import QUARANTINE, order as give_order
+    spec = serviced(monkeypatch)
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            planned = await start_planned("lab", 3)
+            port, transport, clock = planned.port, planned.transport, runtime.clock
+            batch = await order(planned.line, 1, wip=1, steps=planned.steps, settings=planned.settings)
+            await clock.sleep(20)
+            await give_order(runtime.transport, batch.units[0].address, QUARANTINE, by="quality", why="a suspect seal")
+            await batch.done.wait()
+            shuttle = batch.units[0].shuttle
+            await clock.sleep(1.0)
+            before = dict(transport.to_clear)
+            assert await transport.control(TO_SERVICE, {"shuttle": shuttle}) is None
+            for _ in range(600):
+                if shuttle in transport.served:
+                    break
+                await clock.sleep(0.1)
+            r = port.driver.read()[shuttle]
+            kept = dict(transport.to_clear)
+            assert await transport.control(BACK_IN_SERVICE, {"shuttle": shuttle}) is None
+            batch = await order(planned.line, 3, wip=3, steps=planned.steps, settings=planned.settings, name="next", batch="batch-2")
+            await batch.done.wait()
+            return shuttle, before, kept, [round(r.x * 1000), round(r.y * 1000)], transport, batch
+    shuttle, before, kept, there, transport, batch = run(main(), SimClock())
+    assert list(before) == list(kept) == [shuttle] and there == spec["service"]
+    assert not transport.to_clear and not transport.out and not transport.served
+    assert all(u.complete for u in batch.units) and shuttle in {u.shuttle for u in batch.units}      # it carries again
+
+
+def test_a_shuttle_whose_unit_was_never_loaded_is_free_at_once():
+    from aaspire_mas.governance import QUARANTINE, order as give_order
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            planned = await start_planned("lab", 3)
+            batch = await order(planned.line, 3, wip=3, steps=planned.steps, settings=planned.settings)
+            transport = planned.transport
+            while len(transport.units) < 3:
+                await runtime.clock.sleep(0.1)
+            empty = next(u for u in batch.units if u.unit not in transport.docked_once)
+            await give_order(runtime.transport, empty.address, QUARANTINE, by="quality", why="not needed")
+            await batch.done.wait()
+            return empty, transport
+    empty, transport = run(main(), SimClock())
+    assert not empty.complete and not any(d.outcome == "done" for d in empty.history)
+    assert not transport.to_clear
