@@ -145,6 +145,64 @@ def crashing(address, times):
     return Crashing(address)
 
 
+def test_an_agent_that_cannot_be_made_again_at_once_is_tried_again():
+    async def main(runtime):
+        supervisor = Supervisor()
+        await supervisor.start()
+        times, made = {"left": 1}, []
+
+        def make(previous):
+            made.append(previous)
+            if len(made) in (2, 3):
+                raise OSError("its AAS cannot be read now")
+            return crashing("module", times)
+        await supervisor.supervise(Child("module", make))
+        await asyncio.sleep(60)
+        child = supervisor.children["module"]
+        return child.agent.lifecycle, len(made), made[1] is made[3]
+    assert in_time(main) == ("ready", 4, True)
+
+
+def test_an_agent_whose_stop_fails_is_restarted_all_the_same():
+    async def main(runtime):
+        supervisor = Supervisor()
+        await supervisor.start()
+        times = {"left": 1}
+
+        def make(previous):
+            agent = crashing("module", times)
+            if previous is None:
+                async def close():
+                    raise OSError("the connection was gone already")
+                agent._handles.append(type("Handle", (), {"close": staticmethod(close)})())
+            return agent
+        await supervisor.supervise(Child("module", make))
+        await asyncio.sleep(60)
+        return supervisor.children["module"].agent.lifecycle
+    assert in_time(main) == "ready"
+
+
+def test_the_lines_watch_goes_on_after_an_interface_it_cannot_read():
+    async def main(runtime):
+        supervisor = Supervisor(watch_line=True)
+        await supervisor.start()
+        watcher = Agent("watcher")
+        await watcher.start()
+        downs = await Events(watcher).subscribe(DOWN)
+        for name in ("one", "two"):
+            await runtime.transport.publish(f"agent/{name}/interface", b"not json" if name == "one" else b"{}",
+                                            keep=True, history=1)
+            token = await runtime.transport.declare_alive(name)
+            await asyncio.sleep(0.1)
+            await token.close()
+            await asyncio.sleep(2)
+        found = []
+        while (event := await downs.get(1)) is not None:
+            found.append(event.data["agent"])
+        return found
+    assert in_time(main) == ["one", "two"]
+
+
 def test_an_agent_whose_inbox_could_not_be_had_can_be_started_again():
     async def main(runtime):
         inbox, tries = runtime.transport.inbox, []

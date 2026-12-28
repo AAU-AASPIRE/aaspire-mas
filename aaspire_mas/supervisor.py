@@ -77,12 +77,13 @@ class Supervisor(Agent):
         return await self._start(child, previous=None)
 
     async def _start(self, child: Child, previous: Agent | None) -> Agent | None:
-        agent = child.make(previous)
-        if previous is not None:
-            self._carry_over(previous, agent)
-        agent.watchers.append(self._crashed)
-        child.agent = agent
+        agent = child.make(None) if previous is None else None      # the first time, whoever starts it is told why not
         try:
+            if agent is None:                         # made anew: what it needs may be away now (its AAS)
+                agent = child.make(previous)
+                self._carry_over(previous, agent)
+            agent.watchers.append(self._crashed)
+            child.agent = agent
             await agent.start()
         except Exception as e:                        # noqa: BLE001 (NotReady, or a start that failed)
             why = str(e) if isinstance(e, NotReady) else f"{type(e).__name__}: {e}"
@@ -124,7 +125,10 @@ class Supervisor(Agent):
 
     async def _restart(self, child: Child, why: str) -> None:
         previous = child.agent
-        await previous.stop()
+        try:
+            await previous.stop()
+        except Exception as e:                        # noqa: BLE001 (traced: it crashed, and is restarted all the same)
+            self._failed(f"stopping {child.name}", e)
         if child.restart == TEMPORARY or child.ended:
             return
         now = self.clock.monotonic()
@@ -170,8 +174,12 @@ class Supervisor(Agent):
             name = sample.key
             if sample.kind == DELETE:
                 await self.clock.sleep(0.5)               # a stop's last interface may come just after its token
-                interface = await transport.latest(f"agent/{name}/interface")
-                state = json.loads(interface[0].payload).get("state") if interface else None
+                try:
+                    interface = await transport.latest(f"agent/{name}/interface")
+                    state = json.loads(interface[0].payload).get("state") if interface else None
+                except Exception as e:                    # noqa: BLE001 (not known: it went down)
+                    self._failed(f"the interface of {name}", e)
+                    state = None
                 if state != "stopped":
                     self.down.add(name)
                     await self.events.publish(DOWN, agent=name, state=state or "unknown")
