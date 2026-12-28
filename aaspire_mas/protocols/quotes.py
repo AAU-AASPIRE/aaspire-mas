@@ -23,6 +23,9 @@ the start for any later arrival (``start``) without asking again.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import logging
+
+log = logging.getLogger("aaspire_mas")
 
 QUOTING = "https://smartproductionlab.aau.dk/agents/quoting/1/0"     # VDI/VDE 2193-1 Annex A: .../version/revision
 REQUESTER, PROVIDER = "quoteRequester", "quoteProvider"           # the roles
@@ -120,12 +123,17 @@ class Quote:
 
 
 def quotes_of(answers) -> list[Quote]:
-    """The quotes in a round's answers (each answer's first interaction element)."""
+    """The quotes in a round's answers (each answer's first interaction element); one that cannot be read is no
+    quote (the module's fault, not the unit's: it plans with the others')."""
     found = []
     for answer in answers:
         for element in answer.elements:
-            if element.get("idShort") == "Quote":
-                quote = Quote.from_element(element)
+            if isinstance(element, dict) and element.get("idShort") == "Quote":
+                try:
+                    quote = Quote.from_element(element)
+                except (KeyError, TypeError, ValueError, AttributeError) as e:
+                    log.warning("a quote of %s cannot be read: %r", answer.sender, e)
+                    continue
                 quote.agent = quote.agent or answer.sender
                 found.append(quote)
     return found

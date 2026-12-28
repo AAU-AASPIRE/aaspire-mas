@@ -128,6 +128,19 @@ def test_an_answer_that_cannot_be_read_is_passed_over():
     assert in_time(main) == ["good"]
 
 
+def test_a_quote_that_cannot_be_read_is_no_quote():
+    def answer(sender, *elements):
+        return I40Message(QUOTE, sender, "unit", "c", list(elements))
+    broken = Quote("Ready", "Broken", skill="Fill", busy=[(1.0, 2.0)], dock=(1.0, 2.0, 0.0)).element()
+    for element in broken["value"]:
+        if element["idShort"] == "Busy":
+            del element["value"][0]["max"]
+    nameless = {"idShort": "Quote", "value": [{"value": "Ready"}]}
+    found = quotes_of([answer("a", broken), answer("b", nameless), answer("c", {"idShort": "Quote", "value": "text"}),
+                       answer("d", Quote("Ready", "Good", skill="Fill").element())])
+    assert [q.resource for q in found] == ["Good"]
+
+
 # The contract net ----------------------------------------------------------------------------------------
 
 # The supervisor ------------------------------------------------------------------------------------------
