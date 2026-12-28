@@ -24,6 +24,7 @@ class Line:
         self.dead: set[int] = set()
         self.deaf = False                                     # it does not call off what it plans
         self.old = False                                      # a bt-controller without /units
+        self.handed = []                                      # what went to a person, and back
         self.planning = 0.0                                   # how long the order manager plans before it releases
 
     def tree(self) -> Tree:
@@ -62,6 +63,9 @@ class Line:
         operation = path.removeprefix("operations/")
         if operation == "Confirm":
             return (200, {"release": "follows"}) if body == {"Call": "urn:uuid:c"} else (404, {"error": f"no call {body['Call']} is in question"})
+        if operation in ("HandOver", "TakeBack"):
+            self.handed.append((operation, body))
+            return (200, {"status": "taken"}) if body["Resource"] == f"{AAS}FillingModule" else (404, {"error": "the run does not keep it"})
         if operation == "Complete":
             if not self.complete:
                 return 404, ""
@@ -287,6 +291,22 @@ def test_where_the_units_are_is_bt_controllers_answer_or_why_there_is_none():
             await runner.cleanup()
     line = Line("EXECUTE")
     with_gateway(line, units)
+
+
+def test_a_module_goes_to_a_person_and_back_and_the_gateway_keeps_who_and_why():
+    line = Line("EXECUTE")
+
+    async def hand(gateway, _):
+        filling = f"{AAS}FillingModule"
+        assert (await gateway.hand_over(filling, "a person", "test", "to clean it"))["accepted"]
+        assert (await gateway.hand_over(filling, "", "test", "clean"))["accepted"]
+        assert line.handed == [("HandOver", {"Resource": filling, "By": "a person"}), ("TakeBack", {"Resource": filling})]
+        assert "does not keep" in (await gateway.hand_over(f"{AAS}Other", "a person", "test", "why"))["refused"]
+        assert "why" in (await gateway.hand_over(filling, "a person", "test", ""))["refused"] and len(line.handed) == 3
+        assert [c["command"] for c in gateway.view()["last"]][:2] == ["hand FillingModule over to a person", "take FillingModule back"]
+        gateway.orchestrator = "mas"
+        assert "not in charge" in (await gateway.hand_over(filling, "a person", "test", "why"))["refused"]
+    with_gateway(line, hand)
 
 
 def test_a_person_confirms_a_call_without_an_answer_and_the_gateway_keeps_who_and_why():

@@ -60,6 +60,9 @@ The line's state is published (kept) on ``line/state`` for the web UI (zenoh-ts)
                                      {"command": "mode", "mode": "Manual", "by": "operator", "why": "BCO"}
     POST /line/confirm               {"call": "urn:uuid:...", "by": "...", "why": "..."}: under bt, a person has looked at the
                                      resource of a call that got no answer
+    POST /line/handover              {"resource": "https://...", "to": "a person", "by": "...", "why": "..."}: under bt, a module
+                                     the running order keeps goes to a person once no unit is at it; with "to": "" back to
+                                     the order (/line/units: ``keeps``, ``handed``)
     POST /line/orchestrator          {"orchestrator": "bt", "by": "...", "why": "..."}
     POST /line/stock                 {"agent": "stoppering", "action": "refill", "arguments": {"count": 7}, "by": ..., "why": ...}
                                      a module's stock refilled or changed ("stock": capacity, low, nest, level), in
@@ -394,6 +397,17 @@ class Gateway:
         entry = self._answer(what, by, why, not refused, refused)
         return {**entry, **({"release": release} if release else {})}
 
+    async def hand_over(self, resource: str, to: str, by: str, why: str) -> dict:
+        """Under ``bt``: a module the running order keeps goes to a person (``to``) once no unit is at it, or with ``to`` ""
+        back to the order (bt-controller's HandOver, TakeBack). The units wait for it meanwhile."""
+        what = f"hand {resource.rsplit('/', 1)[-1]} over to {to}" if to else f"take {resource.rsplit('/', 1)[-1]} back"
+        if not by or not why:
+            return self._answer(what, by, why, False, "it says who gives it and why")
+        if self.orchestrator != "bt" or self.tree is None:
+            return self._answer(what, by, why, False, "the behaviour tree is not in charge of the line")
+        refused = await self.tree.hand_over(resource, to)
+        return self._answer(what, by, why, not refused, refused)
+
     async def _abort_orders(self, by: str, why: str, found: dict) -> list[dict]:
         """Units and batches paused, every machine aborted at once."""
         return (await self._orders((PRODUCT, BATCH), PAUSE, by, why, found)
@@ -574,6 +588,12 @@ class Gateway:
             answer = await self.confirm(str(data.get("call", "")), str(data.get("by", "")), str(data.get("why", "")))
             return web.json_response(answer, status=200 if answer["accepted"] else 409)
 
+        async def handover(request):
+            data = await body(request)
+            answer = await self.hand_over(str(data.get("resource", "")), str(data.get("to") or ""), str(data.get("by", "")),
+                                          str(data.get("why", "")))
+            return web.json_response(answer, status=200 if answer["accepted"] else 409)
+
         @web.middleware
         async def cors(request, handler):                # the web UI is served from another origin
             response = web.Response() if request.method == "OPTIONS" else await handler(request)
@@ -587,7 +607,8 @@ class Gateway:
                         web.options("/line/command", command), web.options("/line/orchestrator", orchestrator),
                         web.options("/line/stock", stock), web.options("/line/shuttle", shuttle),
                         web.post("/line/module", module), web.options("/line/module", module),
-                        web.post("/line/confirm", confirm), web.options("/line/confirm", confirm)])
+                        web.post("/line/confirm", confirm), web.options("/line/confirm", confirm),
+                        web.post("/line/handover", handover), web.options("/line/handover", handover)])
         runner = web.AppRunner(app)
         await runner.setup()
         await web.TCPSite(runner, host, port).start()

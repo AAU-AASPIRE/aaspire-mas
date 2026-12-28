@@ -224,6 +224,17 @@ class Tree:
         said = answer if isinstance(answer, dict) else {}
         return ("", str(said.get("release", ""))) if status == 200 else (str(said.get("error") or f"bt-controller answers {status}"), "")
 
+    async def hand_over(self, resource: str, to: str) -> str:
+        """The module ``resource``, which the order's run keeps to its end, goes to ``to``, a person, once no unit is at it; back to
+        the run with ``to`` "". Why that was refused, "" where it was taken."""
+        operation, body = ("HandOver", {"Resource": resource, "By": to}) if to else ("TakeBack", {"Resource": resource})
+        try:
+            status, answer = await self._ask("POST", f"{self.controller}/operations/{operation}", body)
+        except NoAnswer as e:
+            return str(e)
+        said = answer if isinstance(answer, dict) else {}
+        return "" if status == 200 else str(said.get("error") or f"bt-controller answers {status}")
+
     def view(self) -> dict:
         """What the gateway's view has under the tree besides the line's own."""
         batch = self.health.get("batch") or {}
