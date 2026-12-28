@@ -409,9 +409,12 @@ class Gateway:
         return self._answer(what, by, why, not refused, refused)
 
     async def _abort_orders(self, by: str, why: str, found: dict) -> list[dict]:
-        """Units and batches paused, every machine aborted at once."""
-        return (await self._orders((PRODUCT, BATCH), PAUSE, by, why, found)
-                + await self._orders(MACHINES, ABORT, by, why, found, only_taking=True, arguments={"reason": why}))
+        """Every machine aborted at once, the units and batches paused beside it: a machine never waits for a unit's
+        answer (one that gave none held the abort up for ``seconds``)."""
+        aborted, paused = await asyncio.gather(
+            self._orders(MACHINES, ABORT, by, why, found, only_taking=True, arguments={"reason": why}),
+            self._orders((PRODUCT, BATCH), PAUSE, by, why, found))
+        return aborted + paused
 
     async def _until_stopped(self, by: str, aborts: int) -> None:
         """Stopping until no unit is left on the line; then every machine stopped, and Stopped once every

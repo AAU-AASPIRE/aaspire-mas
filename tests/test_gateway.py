@@ -115,6 +115,31 @@ def test_abort_aborts_every_module_and_reset_recovers_them_with_the_units_in_qua
     assert sum(u.complete for u in batch.units) == 1           # the fourth, admitted after start
 
 
+def test_an_abort_reaches_the_modules_without_waiting_for_a_unit_that_does_not_answer():
+    from aaspire_mas.baby import order
+    from aaspire_mas.protocols.modules import ABORTED as MODULE_ABORTED
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            clock = runtime.clock
+            planned = await planned_line.start_planned("lab", 3)
+            batch = await order(planned.line, 4, wip=3, steps=planned.steps, settings=planned.settings)
+            gateway = Gateway(runtime.transport)
+            await clock.sleep(30)
+
+            async def silent(action, arguments):
+                await asyncio.Event().wait()
+            batch.units[0].control = silent
+            abort = asyncio.ensure_future(gateway.command("abort", "test", "a person in the cell"))
+            await clock.sleep(0.5)                             # (a unit has 3 s to answer an order)
+            states = {n: r.module.state for n, r in planned.line.resources.items() if r.module is not None}
+            waiting = not abort.done()
+            return states, planned.transport.table_state, waiting, await abort
+    states, table, waiting, answer = run(main(), SimClock())
+    assert states and set(states.values()) == {MODULE_ABORTED} and table == "Aborted"
+    assert waiting and answer["accepted"]
+
+
 def test_the_line_stops_its_modules_and_changes_mode_only_while_stopped_and_runs_only_in_production():
     """Stop: once no unit is left, every module stopped (its Stopping procedure). Mode: only while Stopped,
     every module stopped and put in it, released outside Production (the operators'); start and reset
