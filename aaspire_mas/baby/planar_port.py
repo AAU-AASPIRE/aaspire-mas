@@ -528,6 +528,7 @@ class CoordinatedTablePort:
                 self.out.add(x)
                 self.serving.discard(x)
                 self.moving.pop(x, None)
+                self.coord.cancel(x)                        # (back in service, it does not go on there)
                 self.docked.pop(x, None)
                 self.legs[x] = []
                 self.at[x] = (self._where(r.x, r.y) if r is not None else None) or f"lost:{x}"
@@ -586,9 +587,13 @@ class CoordinatedTablePort:
 
     def cleared(self, shuttle: int, now: float, hands_off: float = 0.0) -> str | None:
         """A person took off what stood on this shuttle, which waits at a waiting place: home, after ``hands_off``
-        seconds in which it does not move at all; None, or why not."""
+        seconds in which it does not move at all; None, or why not. One that was to go to a place and has found no
+        way there stands, too: it goes there no more."""
         if shuttle in self.moving:
-            return f"shuttle {shuttle} still moves: clear it once it stands"
+            track = self.coord.executor.tracks.get(shuttle)
+            if self.coord.way(shuttle) or (track is not None and track.running):
+                return f"shuttle {shuttle} still moves: clear it once it stands"
+            self._cancel(shuttle)
         self.legs[shuttle], self.waiting[shuttle] = [], False
         if hands_off > 0:
             self.resting[shuttle] = now - self.t0 + hands_off

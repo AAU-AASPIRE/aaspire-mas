@@ -44,6 +44,7 @@ stop is what stops at once).
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import json
 import math
 from typing import Protocol
@@ -76,6 +77,7 @@ QUOTE_SECONDS = 60.0
 TRAVEL_SECONDS = 10.0             # how long the travel times quoted hold (they change as it learns)
 DECISION_SECONDS = 60.0
 PERIOD_S = 0.02                   # between two looks at the table (a read of Planar Motor's controller takes 16 ms)
+AT_WORK_SECONDS = 0.5             # between two looks at a module still at work on a unit that was released
 RESUME_SECONDS = 10.0             # how long a recovery waits for the shuttles to stand
 
 
@@ -167,6 +169,12 @@ class TransportAgent(Agent):
         self.served: set[int] = set()                # out of service there, for a person to take off
         self.to_clear: dict[int, str] = {}           # shuttles with a released unit still on them, for a person: the unit
         self.docked_once: set[str] = set()           # units whose shuttle has been at a dock
+        self.letting_go: dict[int, bool] = {}        # shuttles whose unit was released, until the table has let them go
+                                                     # (its unit still on it: to a waiting place, else home)
+        self._letting = asyncio.Lock()
+        self._let_go_at = 0.0                        # when to look again (a module still at work on one of them)
+        self.aborts = 0                              # how often the table was aborted (an order under way sees it)
+        self._seen: deque[tuple] = deque()           # what the table saw, not told yet
         self.hands_off = hands_off
         self.resting: dict[int, float] = {}          # back in service: still until then (the person's hands)
         self.blocked: set[str] = set()               # docks blocked for good
@@ -178,7 +186,8 @@ class TransportAgent(Agent):
         if previous is not None:                                      # restarted: as the line had left it
             self.table_state = getattr(previous, "table_state", self.table_state)
             self.unit_mode = getattr(previous, "unit_mode", self.unit_mode)
-            for kept in ("out", "serving", "served", "blocked", "resting", "to_clear", "docked_once"):   # (the table has them so still)
+            for kept in ("out", "serving", "served", "blocked", "resting", "to_clear", "docked_once", "letting_go",
+                         "_seen"):                                    # (the table has them so still)
                 setattr(self, kept, getattr(previous, kept, getattr(self, kept)))
         self.on_layout = None                              # told once a new route layout is taken (or not): ``lay_out``
         self.last_dock: dict[str, str | None] = {}     # unit -> the dock its shuttle left (its leg's start)
@@ -205,7 +214,8 @@ class TransportAgent(Agent):
         for behaviour in (Calls(), Awards(), Tick(self.period), Released()):
             self.add_behaviour(behaviour)
         await serve_calls(self, self.key())
-        self._released = await self.events.subscribe(RELEASED, history=False)
+        # (with those kept from before: units released while it was away; one it does not carry is passed over)
+        self._released = await self.events.subscribe(RELEASED, history=True)
         self.publishes(f"events/{SHUTTLE_FAULT}/{self.address}", f"events/{DOCK_BLOCKED}/{self.address}",
                        f"events/{LEG_HELD_UP}/{self.address}")
         line = await kept_line(self)                      # started while the line is stopped or not in Production
@@ -319,6 +329,8 @@ class TransportAgent(Agent):
                                                  f"{self.resting[shuttle]:.0f}", busy=True), b.PROVIDER)
         if shuttle is None and dock == OUTFEED:     # never loaded: nothing to carry off
             return call.answer(b.REFUSE, _reason("it is on no shuttle"), b.PROVIDER)
+        if shuttle is not None and (module := await self._at_work(shuttle)):
+            return call.answer(b.REFUSE, _reason(f"{module} is still at work on it", busy=True), b.PROVIDER)
         async with self._choosing:
             # Chosen and promised (proposed) in one go: on the wall clock the table answers on its thread,
             # and another call coming meanwhile must not be given the same free shuttle.
@@ -370,7 +382,11 @@ class TransportAgent(Agent):
         elif action == RECOVER:
             if self.unit_mode != PRODUCTION:
                 return f"the line is in {self.unit_mode}: the table takes legs again only in Production"
-            if why := await self._sent_on():
+            aborts = self.aborts
+            why = await self._sent_on()
+            if self.aborts != aborts:
+                return "the line aborted while the table was put back to work"
+            if why:
                 return why
             self.table_state = "Execute"
         elif action == SET_MODE:
@@ -395,6 +411,7 @@ class TransportAgent(Agent):
         """The table aborted: no leg taken from here on, whatever its driver does next; the shuttles sent
         nowhere any more, the legs under way ended."""
         self.table_state = "Aborted"
+        self.aborts += 1
         self.proposed.clear()
         try:
             if hasattr(self.port, "abort"):
@@ -438,7 +455,7 @@ class TransportAgent(Agent):
 
     async def _empty_to_service(self) -> None:
         """The shuttles ordered to service that carry no unit, and are promised to none, sent there."""
-        promised = {p[1] for p in self.proposed.values()} | set(self.units.values())
+        promised = {p[1] for p in self.proposed.values()} | set(self.units.values()) | set(self.letting_go)
         for shuttle in self.serving - promised - self.port.serving:
             if shuttle in self.to_clear:                      # it waits where it is until the place is free
                 if self.served or self.port.serving:
@@ -468,6 +485,8 @@ class TransportAgent(Agent):
             await self.publish_state()
             return None
         if shuttle in self.to_clear and shuttle not in self.out:       # a person took its unit off
+            if shuttle in self.letting_go:
+                return f"shuttle {shuttle} is not off its dock yet"
             if why := await self._table(self.port.cleared, shuttle, self.clock.now(), self.hands_off):
                 return why
             unit = self.to_clear.pop(shuttle)
@@ -507,7 +526,7 @@ class TransportAgent(Agent):
             unit, shuttle = self.proposed.pop(conversation)[:2]
             self.trace("decision", what="proposal lapsed", chosen=str(shuttle), unit=unit)
         return ({p[1] for p in self.proposed.values()} | set(self.units.values()) | self.out | self.serving
-                | set(self.to_clear) | self._resting())
+                | set(self.to_clear) | set(self.letting_go) | self._resting())
 
     def _resting(self) -> set[int]:
         """The shuttles back in service whose hands-off time has not passed: they take no leg yet."""
@@ -582,10 +601,20 @@ class TransportAgent(Agent):
             legs.append((f"{unit}:{to}", dock, start, duration, True))
         self.performing[unit] = (accept, dock)
         self.was_held.discard(unit)
-        await self._table(self.port.go, shuttle, self.clock.now())          # held at a dock: it leaves now
-        await self._table(self.port.submit, shuttle, priority_key, legs, INFEED, self.clock.now())
+        ended = self._leg(unit, dock)                      # (before the table is told: an abort meanwhile ends it)
+        try:
+            await self._table(self.port.go, shuttle, self.clock.now())      # held at a dock: it leaves now
+            if not ended.done():
+                await self._table(self.port.submit, shuttle, priority_key, legs, INFEED, self.clock.now())
+        except Exception:                                  # the table did not take it: no leg
+            ended.cancel()
+            self._no_leg(unit)
+            raise
+        except asyncio.CancelledError:                     # (the agent stopped: its next incarnation answers)
+            self.legs.pop(unit, None)
+            raise
         self.trace("table", event="leg", unit=unit, shuttle=shuttle, to=to, dock=dock)
-        return await self._there(unit, dock)
+        return await self._there(unit, dock, ended)
 
     async def cancelled(self, message: I40Message) -> None:
         """A leg under way its unit no longer wants (it chose another dock while its shuttle waited): stopped."""
@@ -603,10 +632,19 @@ class TransportAgent(Agent):
         self.trace("table", event="given back", shuttle=shuttle, dock=target, unit=unit)
         self._end(unit, error="its unit cancelled the leg (it chose again)")
 
-    async def _there(self, unit: str, dock: str) -> list[dict]:
-        """Until the unit's leg has ended: its result (raises if it failed)."""
+    def _leg(self, unit: str, dock: str) -> asyncio.Future:
+        """The unit has a leg to ``dock`` from now on: its end (``_end``)."""
         ended = asyncio.get_running_loop().create_future()
         self.legs[unit] = (dock, ended)
+        return ended
+
+    def _no_leg(self, unit: str) -> None:
+        self.legs.pop(unit, None)
+        self.performing.pop(unit, None)
+        self.unloading.discard(unit)
+
+    async def _there(self, unit: str, dock: str, ended: asyncio.Future) -> list[dict]:
+        """Until the unit's leg has ended: its result (raises if it failed)."""
         started = self.clock.now()
         try:
             await ended
@@ -614,9 +652,7 @@ class TransportAgent(Agent):
             self.legs.pop(unit, None)
             raise
         except Exception:
-            self.legs.pop(unit, None)
-            self.performing.pop(unit, None)
-            self.unloading.discard(unit)
+            self._no_leg(unit)
             raise
         self.legs.pop(unit, None)
         self.performing.pop(unit, None)
@@ -658,7 +694,7 @@ class TransportAgent(Agent):
         """A leg its last incarnation accepted: answered on the same conversation when it ends."""
         self.performing[unit] = (accept, dock)
         try:
-            answer = accept.answer(b.DONE, await self._there(unit, dock), b.PROVIDER)
+            answer = accept.answer(b.DONE, await self._there(unit, dock, self._leg(unit, dock)), b.PROVIDER)
         except Exception as e:  # noqa: BLE001 (the unit is told why)
             answer = accept.answer(b.FAILED, _reason(f"{type(e).__name__}: {e}"), b.PROVIDER)
         await self.send(answer)
@@ -680,7 +716,9 @@ class TransportAgent(Agent):
     async def tick(self) -> None:
         if self.threaded and self._lock.locked():
             return                                        # the table busy (a plan): this tick passed over
-        for when, shuttle, what, dock in await self._table(self.port.tick, self.clock.now()):
+        self._seen.extend(await self._table(self.port.tick, self.clock.now()))
+        while self._seen:                                 # (one that cannot be told stops the tick, not the others)
+            when, shuttle, what, dock = self._seen.popleft()
             unit = self._owner(shuttle)
             if what in ("laid out", "layout refused"):
                 await self._laid_out(what == "laid out", str(dock))
@@ -723,10 +761,44 @@ class TransportAgent(Agent):
                     await self.events.publish(SHUTTLE_FAULT, unit=unit, shuttle=shuttle, detail=str(dock))
             elif what in ("late", "planned", "unplanned", "fault", "refused", "abandoned"):
                 self.trace("table", event=what, shuttle=shuttle, detail=str(dock), unit=unit)
+        if self.letting_go and not self._letting.locked() and self.clock.monotonic() >= self._let_go_at:
+            await self._let_go()
         if self.serving:
             await self._empty_to_service()
         await self._held_up()
         await self._in_order()
+
+    async def _at_work(self, shuttle: int) -> str | None:
+        """The module whose dock this shuttle is held at, while it says (``resource/<agent>/state``) that it is carrying out
+        a step: the shuttle stays, whatever its unit wants or has become of it (its agent crashed, say: the needle may
+        be down). A module's agent says it is done before the unit is told."""
+        held = getattr(self.port, "docked", {}).get(shuttle)
+        agent = self.agents.get(held[1][1]) if held else None
+        if agent is None:
+            return None
+        try:
+            kept = await self.runtime.transport.latest(f"resource/{agent}/state")
+            state = json.loads(kept[0].payload) if kept else {}
+            return agent if state.get("busy") or state.get("doing") else None
+        except (ValueError, AttributeError, OSError, RuntimeError) as e:
+            self.trace("error", where="at work", error=f"{agent}'s state was not read: {type(e).__name__}: {e}")
+            return None
+
+    async def _let_go(self) -> None:
+        """The shuttles whose unit was released sent off; one a module is still at work on, or that the table does not take
+        now, again at a later tick."""
+        async with self._letting:
+            for shuttle, on_it in list(self.letting_go.items()):
+                if shuttle not in self.out:
+                    if await self._at_work(shuttle):
+                        self._let_go_at = self.clock.monotonic() + AT_WORK_SECONDS
+                        continue
+                    if on_it:
+                        await self._park(shuttle)
+                    else:                                 # held somewhere: let go, home
+                        await self._table(self.port.go, shuttle, self.clock.now())
+                        await self._table(self.port.reroute, shuttle, [], INFEED, self.clock.now())
+                self.letting_go.pop(shuttle, None)
 
     async def _held_up(self) -> None:
         """A unit's shuttle waiting to get into the dock of its leg (``port.held_up``): said once each time
@@ -776,8 +848,14 @@ class TransportAgent(Agent):
             if mine == s:
                 continue
             other = self._owner(s)
-            await self._table(self.port.swap, mine, s)
-            self.units[u], self.units[other] = s, mine
+            if other is None:                             # released meanwhile: another time
+                return
+            self.units[u], self.units[other] = s, mine    # (before the table: one released meanwhile has the right one)
+            try:
+                await self._table(self.port.swap, mine, s)
+            except Exception:
+                self.units.update({k: v for k, v in ((u, mine), (other, s)) if k in self.units})
+                raise
             self.decide("shuttle", s, alternatives=[mine, s], unit=u, swapped_with=other,
                         criteria="the Infeed's queue in the order of the units' booked starts")
 
@@ -811,8 +889,7 @@ class Released(Cyclic):
         if event is None:
             return
         unit = str(event.data.get("unit") or "")
-        if unit in agent.legs:                            # released on its way (its agent gone): the leg ends here
-            await agent._give_back(unit)
+        agent._end(unit, error="its unit was released")   # on its way (its agent gone): the leg ends here
         if unit in agent.units:
             shuttle = agent.units.pop(unit)
             agent.loaded.discard(unit)
@@ -820,12 +897,10 @@ class Released(Cyclic):
             on_it = (unit in agent.docked_once and not event.data.get("unloaded")
                      and (agent.loads or event.data.get("begun") is not False))
             agent.docked_once.discard(unit)
+            agent.letting_go[shuttle] = on_it
             if on_it:
                 agent.to_clear[shuttle] = unit
                 agent.trace("table", event="to clear", shuttle=shuttle, unit=unit)
-                if shuttle not in agent.out:
-                    await agent._park(shuttle)
+            await agent._let_go()
+            if on_it:
                 await agent.publish_state()
-            elif shuttle not in agent.out:                # held somewhere: let go, home
-                await agent._table(agent.port.go, shuttle, agent.clock.now())
-                await agent._table(agent.port.reroute, shuttle, [], INFEED, agent.clock.now())

@@ -78,11 +78,11 @@ class Stream:
         async for sample in subscription:
             try:
                 event = Event(**json.loads(sample.payload))
+                key = (event.kind, event.source, event.run)
+                if not isinstance(event.data, dict) or event.seq <= self._seen.get(key, 0):
+                    continue                                 # no event, or seen, or older than one seen
             except (ValueError, TypeError):
                 continue
-            key = (event.kind, event.source, event.run)
-            if event.seq <= self._seen.get(key, 0):
-                continue                                     # seen, or older than one seen
             self._seen[key] = event.seq
             self._queue.put_nowait(event)
 
