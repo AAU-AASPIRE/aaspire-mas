@@ -91,7 +91,7 @@ class Settings:
     switch_share: float = 0.05            # its shuttle held up: another dock taken if it finishes the step this
                                           # share of the time left sooner (12.5: 5 % of the cost; the user, 3 Dec)
     answer_seconds: float = 1.0           # a call's and a quote request's deadline
-    step_seconds: float = 600.0           # a step's result awaited; a step waited for
+    step_seconds: float = 600.0           # a step's result awaited; how long nobody can do its next step (not on hold)
     again_seconds: float = 1.0            # asked again while busy
     held_seconds: float = 5.0             # its shuttle still held up: its dock chosen again this often
     late_seconds: float = 2.0             # later than booked by more: Late
@@ -269,9 +269,12 @@ class RecipeProduct(Agent):
 
     async def go(self) -> None:
         clock, settings = self.clock, self.settings
-        plans, again, since = 0, 0, clock.monotonic()     # again: plans that got nowhere (not the waits)
-        while not self.graph.finished and not self.quarantined:
+        again, since = 0, None                             # again: plans that got nowhere (not the waits); since when
+        while not self.graph.finished and not self.quarantined:        # nobody can do its next step (None: somebody can)
+            asked = clock.monotonic()
             await self.unpaused()
+            if since is not None:
+                since += clock.monotonic() - asked         # (the line on hold: not counted)
             self._advance()
             if not self.graph.ready():                     # its graph ended without every step carried out
                 self._unfinished()
@@ -279,7 +282,6 @@ class RecipeProduct(Agent):
             self._replan.clear()
             await self._fresh_travel()
             plan = await self.planner.make(self.graph, self.priority)
-            plans += 1
             if plan.signature() != self.signature:
                 self.signature = plan.signature()
                 await self.events.publish(PLAN_CHANGED, next=plan.head.task.id if plan.head else "",
@@ -288,11 +290,13 @@ class RecipeProduct(Agent):
             if head is None:
                 if settings.transport and self.docked_at is not None:
                     await self.carry(WAIT)                 # nothing to do next: off the dock meanwhile
-                if plan.waiting and clock.monotonic() - since < settings.step_seconds and plans < settings.replans * 10:
+                since = clock.monotonic() if since is None else since
+                if plan.waiting and clock.monotonic() - since < settings.step_seconds:
                     await self._wait(clock.now() + settings.again_seconds)
                     continue
                 self.history.append(Done(self.graph.ready()[0].id if self.graph.ready() else "", "nobody", detail=plan.why))
                 return
+            since = None
             if settings.transport:
                 if not await self.carry(head.agent, head) or self.paused or self.quarantined:
                     self.trace("plan", event="again", why=self.replan_why or ("paused" if self.paused else "quarantine"))
@@ -318,7 +322,7 @@ class RecipeProduct(Agent):
                     return
                 continue
             self.history.append(done)
-            plans, again, since = 0, 0, clock.monotonic()
+            again = 0
             if done.outcome == "done":
                 for taken in self.graph.complete(head.task.id, done.results) or ():
                     with self.correlated(step=head.task.id):

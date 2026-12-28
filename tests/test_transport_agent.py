@@ -111,6 +111,34 @@ def test_a_module_aborted_and_never_recovered_leaves_the_batch_to_the_other_modu
     assert {u["stopper"] for u in found["units"] if u["end"] > 40.0} == {"stopper-2"}
 
 
+@pytest.mark.parametrize("hold, away, complete", [(0, 400, True), (700, 60, True), (0, 900, False)])
+def test_a_unit_waits_for_the_only_module_as_long_as_its_settings_say_and_a_hold_does_not_count(hold, away, complete):
+    """The only capping module taken out for ``away`` s (600 s: ``step_seconds``), after the line was on hold for
+    ``hold`` s. (28 Dec: the units gave up after some 200 s, and at once after a long hold.)"""
+    import asyncio
+    from aaspire_mas.gateway import Gateway
+    from aaspire_mas.governance import PUT_BACK, TAKE_OUT, order as give_order
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            planned = await start_planned("lab", 2)
+            batch = await order(planned.line, 2, wip=2, steps=planned.steps, settings=planned.settings)
+            gateway = Gateway(runtime.transport)
+            await runtime.clock.sleep(20)
+            if hold:
+                assert (await gateway.command("hold", "test", "a look at the line"))["accepted"]
+                await runtime.clock.sleep(hold)
+            assert (await give_order(runtime.transport, "capper", TAKE_OUT, by="test", why="cleaned"))["accepted"]
+            if hold:
+                assert (await gateway.command("unhold", "test", "go on"))["accepted"]
+            await runtime.clock.sleep(away)
+            assert (await give_order(runtime.transport, "capper", PUT_BACK, by="test", why="clean"))["accepted"]
+            await asyncio.wait_for(batch.done.wait(), 900.0)
+            return batch
+    batch = run(main(), SimClock())
+    assert [u.complete for u in batch.units] == [complete] * 2, [u.history[-1] for u in batch.units]
+
+
 def test_a_step_failing_at_a_stoppering_module_sends_the_unit_to_the_other_on_the_same_shuttle():
     planned, batch, t0, tracer, failed = line_run(units=2, shuttles=2, fail_stop=1)
     assert failed and all(u.complete for u in batch.units)
