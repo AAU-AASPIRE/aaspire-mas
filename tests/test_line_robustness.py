@@ -277,3 +277,38 @@ def test_a_gap_is_passed_though_the_store_was_away_when_it_was_first_tried():
 
 # The live view -----------------------------------------------------------------------------------------
 
+def test_the_table_s_live_view_goes_on_after_a_reading_failed_and_follows_the_agent_restarted():
+    from aaspire_mas.line.table import stream_table
+
+    class Client:
+        def __init__(self):
+            self.sent = []
+
+        def publish(self, topic, payload, **options):
+            self.sent.append((topic, json.loads(payload)))
+
+    async def main(runtime):
+        planned = await start_planned("lab", 1)
+        client, now = Client(), {"agent": planned.transport}
+        streaming = asyncio.get_running_loop().create_task(
+            stream_table(lambda: now["agent"], "mqtt://x", "table", client=client, heartbeat=0.0))
+        await runtime.clock.sleep(1.0)
+        read, failed = planned.port.driver.read, []
+
+        def once():
+            failed.append(1)
+            planned.port.driver.read = read
+            raise ConnectionError("the controller does not answer")
+        planned.port.driver.read = once
+        await runtime.clock.sleep(5.0)
+        before = len(client.sent)
+        child = planned.line.supervisor.children["transport"]
+        child.agent._crash("a test")
+        await runtime.clock.sleep(1.0)
+        now["agent"] = child.agent
+        child.agent.table_state = "Stopped"
+        await runtime.clock.sleep(5.0)
+        alive = not streaming.done()
+        streaming.cancel()
+        return bool(failed), alive, len(client.sent) > before, "Stopped" in json.dumps(client.sent[-1])
+    assert in_time(main) == (True, True, True, True)

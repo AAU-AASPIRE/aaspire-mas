@@ -19,6 +19,7 @@ modules the AAS server holds:
 from __future__ import annotations
 
 from dataclasses import replace
+import logging
 import math
 import re
 
@@ -333,35 +334,44 @@ def layout_message(table: str | dict, remarks: list[str] = ()) -> dict:
             "waiting": spec.get("buffers", []), **({"service": spec["service"]} if spec.get("service") else {}), **({"remarks": list(remarks)} if remarks else {})}
 
 
-async def stream_table(transport, url: str, topic: str, period: float = 0.2, heartbeat: float = 5.0,
+async def stream_table(agent, url: str, topic: str, period: float = 0.2, heartbeat: float = 5.0,
                        client=None, remarks=list) -> None:
     """The table on MQTT (retained, as planar-controller's publisher: ``topic`` and ``<topic>/layout``) while the
     agents drive it themselves (no planar controller runs), until cancelled: when it changed, at most every
     ``period`` s, at least every ``heartbeat`` s; its layout once, and when it is laid out anew or
-    what is said of it (``remarks()``) changed. The shuttles' motion goes to ``<topic>/motion`` as fast as the agents read the
+    what is said of it (``remarks()``) changed. ``agent``: the transport agent, or a function that gives the one running now
+    (a restarted one replaces it). What cannot be read or sent now is, the next time. The shuttles' motion goes to ``<topic>/motion`` as fast as the agents read the
     table (planar's ``motion``)."""
     import asyncio
     import json
     import time
+    running = agent if not hasattr(agent, "port") else lambda: agent
     if client is None:
         from planar.mqtt_publisher import connect
-        client = connect(url, client_id=f"aaspire-mas-{transport.address}")
+        client = connect(url, client_id=f"aaspire-mas-{running().address}")
     from planar.motion import MotionStream
-    last, sent, laid, followed = None, -math.inf, None, None
+    last, sent, laid, followed, trouble = None, -math.inf, None, None, None
     while True:
-        port = transport.port
-        driver = getattr(port.driver, "_driver", port.driver)          # the table itself: within a tick the port gives one reading again
-        if driver is not followed:
-            followed = MotionStream(client, f"{topic}/motion").follow(driver)
-        if (now_laid := (port.graph, list(remarks()))) != laid:
-            laid = now_laid
-            client.publish(f"{topic}/layout", json.dumps(layout_message(port.graph.spec, laid[1]), separators=(",", ":")), qos=1, retain=True)
-        readings = await transport._table(port.driver.read)
-        found = table_message(transport, readings)
-        now = time.monotonic()
-        if found != last or now - sent >= heartbeat:
-            last, sent = found, now
-            client.publish(topic, json.dumps({"at": time.time(), **found}, separators=(",", ":")), qos=0, retain=True)
+        try:
+            transport = running()
+            port = transport.port
+            driver = getattr(port.driver, "_driver", port.driver)      # the table itself: within a tick the port gives one reading again
+            if driver is not followed:
+                followed = MotionStream(client, f"{topic}/motion").follow(driver)
+            if (now_laid := (port.graph, list(remarks()))) != laid:
+                client.publish(f"{topic}/layout", json.dumps(layout_message(port.graph.spec, now_laid[1]), separators=(",", ":")), qos=1, retain=True)
+                laid = now_laid
+            readings = await transport._table(port.driver.read)
+            found = table_message(transport, readings)
+            now = time.monotonic()
+            if found != last or now - sent >= heartbeat:
+                client.publish(topic, json.dumps({"at": time.time(), **found}, separators=(",", ":")), qos=0, retain=True)
+                last, sent = found, now
+            trouble = None
+        except Exception as e:  # noqa: BLE001 (the controller away for a moment: said once, read again)
+            if (what := f"{type(e).__name__}: {e}") != trouble:
+                trouble = what
+                logging.getLogger("aaspire_mas").warning("the table's live view waits: %s", what)
         await asyncio.sleep(period)
 
 
