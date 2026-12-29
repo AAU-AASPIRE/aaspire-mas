@@ -50,6 +50,7 @@ class BatchAgent(Agent):
         self.units: list[ProductAgent] = []
         self.done = asyncio.Event()
         self.on_line: set[asyncio.Task] = set()                  # each unit let in, until its end (they outlive the agent)
+        self.waiting: set[str] = set()                           # of them, the ones whose agent has not started yet
         self.admitting = asyncio.Lock()                          # held while a unit is let in
         self.events = Events(self)
         self.context.update(batch=address, product=product["assetAdministrationShells"][0]["idShort"]
@@ -67,6 +68,7 @@ class BatchAgent(Agent):
 
     async def setup(self) -> None:
         self.publishes(f"events/{ADMITTED}/{self.address}", f"events/{BATCH_DONE}/{self.address}")
+        await self.serve(f"batch/{self.address}/on_line", self._on_line)
         await follow_line(self, NOT_PRODUCING)     # placed while the line does not: its start resumes it
         self.add_behaviour(Admit())
 
@@ -77,7 +79,14 @@ class BatchAgent(Agent):
         if action == PAUSE and arguments.get("settle"):
             async with self.admitting:
                 pass
+            while any(c.starting for n in self.waiting if (c := self.supervisor.children.get(n)) is not None):
+                await self.clock.sleep(0.1)                  # one tried again just now: it is let in, or waits
         return found
+
+    async def _on_line(self, request) -> bytes:
+        """How many of its units are on the line, also one whose agent is away and tried again (the line's stop waits for
+        them); not one whose agent never started: while the batch is paused it does not (``may_start``)."""
+        return str(sum(not t.done() for t in self.on_line) - len(self.waiting)).encode()
 
     def make(self, n: int, name: str) -> Callable[[Agent | None], Agent]:
         def make(previous: Agent | None) -> Agent:
@@ -115,8 +124,11 @@ class Admit(OneShot):
                 batch.decide("admission", name, alternatives=[name, "wait"],
                              criteria=f"fewer than {batch.wip} of the batch's units on the line", number=n,
                              on_line=len(batch.on_line))
-                agent = await batch.supervisor.supervise(Child(name, batch.make(n, name), restart=TRANSIENT))
+                agent = await batch.supervisor.supervise(Child(
+                    name, batch.make(n, name), restart=TRANSIENT,
+                    may_start=lambda name=name: not batch.paused or name not in batch.waiting))
                 if agent is None:                                    # not ready yet: the supervisor tries it again
+                    batch.waiting.add(name)
                     batch.on_line.add(asyncio.ensure_future(self._once_started(n, name)))
                     continue
                 await self._admitted(agent, n, name)
@@ -136,11 +148,17 @@ class Admit(OneShot):
         """A unit whose agent did not start at the first try: it counts on the line, and is admitted once its
         supervisor has started it."""
         batch: BatchAgent = self.agent
-        while (child := batch.supervisor.children.get(name)) is not None and not child.gave_up:
-            if child.agent is not None and child.agent.running:
-                await self._admitted(child.agent, n, name)
-                return await self._until_released(child.agent, name)
-            await batch.clock.sleep(1.0)
+        try:
+            while (child := batch.supervisor.children.get(name)) is not None and not child.gave_up:
+                if child.agent is not None and child.agent.running:
+                    break
+                await batch.clock.sleep(1.0)
+            else:
+                return
+        finally:
+            batch.waiting.discard(name)
+        await self._admitted(child.agent, n, name)
+        await self._until_released(child.agent, name)
 
     async def _until_released(self, agent: ProductAgent, name: str) -> None:
         """Until its unit is released, or its agent given up (it crashed time and again) or stopped by a person: the unit

@@ -45,6 +45,8 @@ class Child:
     restarts: list[float] = field(default_factory=list)
     ended: bool = False
     gave_up: str = ""
+    may_start: Callable[[], bool] | None = None      # asked before it is tried again: not while this says no
+    starting: bool = False
 
 
 class Supervisor(Agent):
@@ -77,6 +79,13 @@ class Supervisor(Agent):
         return await self._start(child, previous=None)
 
     async def _start(self, child: Child, previous: Agent | None) -> Agent | None:
+        child.starting = True
+        try:
+            return await self._started(child, previous)
+        finally:
+            child.starting = False
+
+    async def _started(self, child: Child, previous: Agent | None) -> Agent | None:
         agent = child.make(None) if previous is None else None      # the first time, whoever starts it is told why not
         try:
             if agent is None:                         # made anew: what it needs may be away now (its AAS)
@@ -114,6 +123,8 @@ class Supervisor(Agent):
 
     async def _retry(self, child: Child, wait: float) -> None:
         await self.clock.sleep(wait)
+        while not child.ended and child.may_start is not None and not child.may_start():
+            await self.clock.sleep(1.0)
         if child.ended or (child.agent and child.agent.running):
             return
         await self._start(child, previous=child.agent)

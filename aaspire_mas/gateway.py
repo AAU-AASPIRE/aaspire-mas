@@ -484,8 +484,12 @@ class Gateway:
     async def _stopped(self, by: str, aborts: int) -> bool:
         """Whether the line's stop has ended: Stopped or Aborted (False: a unit is left on it)."""
         found = await self.interfaces()
-        if (await self.agents(found)).get(PRODUCT):
+        agents = await self.agents(found)
+        if agents.get(PRODUCT):
             return False
+        for batch in agents.get(BATCH, ()):          # a unit whose agent is away and started again: its vial is on the line
+            if any(int(s.payload) > 0 for s in await self.transport.query(f"batch/{batch}/on_line", None, 1.0)):
+                return False
         why = "the line stopped: no unit left on it"
         orders = await self._orders(MACHINES, STOP_MODULE, by, why, found, only_taking=True, seconds=self.module_seconds)
         if self.state != STOPPING or self._aborts != aborts:             # aborted meanwhile

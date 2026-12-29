@@ -12,9 +12,10 @@ pytest.importorskip("aaspire_mas.baby.planar_port", reason="planar-controller is
 from aaspire_mas import Agent, Runtime, SimClock, baby, run                    # noqa: E402
 from aaspire_mas.baby import order                                             # noqa: E402
 from aaspire_mas.baby.planned_line import start_planned                        # noqa: E402
-from aaspire_mas.baby.product import Step                                      # noqa: E402
+from aaspire_mas.agent import NotReady                                         # noqa: E402
+from aaspire_mas.baby.product import RecipeProduct, Step                       # noqa: E402
 from aaspire_mas.baby.resource import Skill                                    # noqa: E402
-from aaspire_mas.gateway import ABORTED, IDLE, STOPPED, Gateway                # noqa: E402
+from aaspire_mas.gateway import ABORTED, IDLE, STOPPED, STOPPING, Gateway      # noqa: E402
 from aaspire_mas.governance import order as give_order                         # noqa: E402
 from aaspire_mas.trace import MemoryTracer                                     # noqa: E402
 
@@ -312,3 +313,57 @@ def test_the_table_s_live_view_goes_on_after_a_reading_failed_and_follows_the_ag
         streaming.cancel()
         return bool(failed), alive, len(client.sent) > before, "Stopped" in json.dumps(client.sent[-1])
     assert in_time(main) == (True, True, True, True)
+
+
+# A unit whose agent is not there while the line stops -----------------------------------------------------------
+
+def not_ready(monkeypatch, says):
+    prepare = RecipeProduct.prepare
+
+    async def maybe(self):
+        if says(self):
+            raise NotReady("its AAS is away")
+        await prepare(self)
+    monkeypatch.setattr(RecipeProduct, "prepare", maybe)
+
+
+def test_a_unit_that_never_started_does_not_start_in_a_stopped_line(monkeypatch):
+    away = [True]
+    not_ready(monkeypatch, lambda unit: away[0])
+
+    async def main(runtime):
+        line = await baby.start(resources={"filler": [Skill("Fill", 5.0)]})
+        gateway = Gateway(runtime.transport)
+        batch = await order(line, 1, steps=FILL)
+        await runtime.clock.sleep(0.5)
+        assert (await gateway.command("stop", "test", "the end of the day"))["accepted"]
+        away[0] = False
+        await until(runtime.clock, lambda: gateway.state == STOPPED)
+        await runtime.clock.sleep(60.0)
+        while_stopped = len(batch.units)
+        assert (await gateway.command("reset", "test", "the next morning"))["accepted"] and gateway.state == IDLE
+        await gateway.command("start", "test", "the next morning")
+        await asyncio.wait_for(batch.done.wait(), 300)
+        return while_stopped, batch.units[0].complete
+    assert in_time(main) == (0, True)
+
+
+def test_the_line_waits_with_its_stop_for_a_unit_whose_agent_is_being_started_again(monkeypatch):
+    away = [False]
+    not_ready(monkeypatch, lambda unit: away[0])
+
+    async def main(runtime):
+        line = await baby.start(resources={"filler": [Skill("Fill", 5.0)]})
+        gateway = Gateway(runtime.transport)
+        batch = await order(line, 1, steps=FILL + [Step("again", "Fill", 5.0, ("fill",))])
+        await until(runtime.clock, lambda: line.resources["filler"].doing)
+        away[0] = True
+        batch.units[0]._crash("a test")
+        await runtime.clock.sleep(1.0)
+        await gateway.command("stop", "test", "the end of the day")
+        await runtime.clock.sleep(20.0)
+        meanwhile = gateway.state
+        away[0] = False
+        await until(runtime.clock, lambda: gateway.state == STOPPED)
+        return meanwhile, batch.units[0].finished.is_set()
+    assert in_time(main) == (STOPPING, True)
