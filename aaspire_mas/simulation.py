@@ -2,7 +2,7 @@
 A program of its own, for any computer that has aaspire-mas and planar-controller: it does not join the line's router, and
 without ``--aas`` it reads no AAS and reaches no module, so it can run beside the line, or without one.
 
-    GET  /simulate          {"service": "aaspire-mas", "workers": 8, "live": true, "field": false, "commands": false}
+    GET  /simulate          {"service": "aaspire-mas", "workers": 8, "live": true, "stocks": true, "field": false, "commands": false}
     POST /simulate/runs     {"line": {...}, "seeds": [1, 2, 3], "log": [1]}: a JSON line per run as it ends (what a line
                             and a run are: ``baby.simulate``); ``log``: the seeds whose runs come with all that happened.
                             "follow": true asks for those as they are computed too; the lab's scheduler's service
@@ -134,7 +134,7 @@ def _not_linked(runs: Runs, line: dict, linked: dict, real: set) -> str:
 
 def application(runs: Runs) -> web.Application:
     async def about(_request):
-        return web.json_response({"service": "aaspire-mas", "workers": runs.workers, "live": True,
+        return web.json_response({"service": "aaspire-mas", "workers": runs.workers, "live": True, "stocks": True,
                                   "field": runs.field is not None, "commands": runs.field is not None and runs.field.commands})
 
     async def run(request):
