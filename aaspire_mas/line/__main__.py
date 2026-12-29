@@ -31,7 +31,8 @@ priority, travel: ``aaspire_mas.line.planned``).
 
 Skills run over the module's OPC UA (``--executor opcua``), through the AAS server and the DMP
 (``dmp``), or simulated (``simulated``). ``--no-reconfigure``: no resource agent creates a skill online. ``--stock``: what
-each module's skills use up or fill (stoppers, a robot's nest), counted by its resource agent. ``--without``: modules
+each module's skills use up or fill (stoppers, a robot's nest), counted by its resource agent. ``--refillers``: the
+people who refill them: a module that runs low asks who comes, and when, before it is empty. ``--without``: modules
 left out though they are connected (one under repair, say, whose program answers that a step is done with nothing
 wired to it).
 """
@@ -48,6 +49,7 @@ import sys
 from aaspire_mas import Runtime, run
 from aaspire_mas.journal import JournalTracer, MongoJournal, Recorder
 from aaspire_mas.policy import Policy
+from aaspire_mas.protocols.refill import load as load_refillers
 from aaspire_mas.protocols.stock import load as load_stock
 from aaspire_mas.supervisor import Child, Supervisor
 from aaspire_mas.trace import JsonLinesTracer
@@ -168,7 +170,8 @@ async def _main(args, driver) -> int:
                           at=dict(a.split("=", 1) for a in args.at), threaded=driver is not None,
                           hands_off=args.hands_off if driver is not None else 0.0, layout=args.layout,
                           reject_every=args.reject_every, journal=MongoJournal(args.mongo) if args.mongo else None,
-                          records=args.records, without=args.without)
+                          records=args.records, without=args.without,
+                          refillers=load_refillers(args.refillers) if args.refillers else None)
         await manager.start()                                         # 4. resource agents, the order agent
         streaming = None
         if args.table_mqtt and manager.transport is not None:         # the table for the web UI's live view
@@ -221,6 +224,8 @@ def main(argv=None) -> int:
     parser.add_argument("--no-reconfigure", action="store_true", help="never create a skill on a module")
     parser.add_argument("--stock", help="what the modules' skills use up or fill, a YAML or JSON file "
                                         "(aaspire_mas.protocols.stock): {Module: {Stock: {capacity, low, nest, collect}}}")
+    parser.add_argument("--refillers", help="the people who refill the modules, a YAML or JSON file (aaspire_mas.protocols.refill): "
+                                            "{Name: {reach, service, price}}, in s; a module that runs low then asks who comes, and when")
     parser.add_argument("--order", nargs="*", default=[], help="products to order once the agents run: AAS idShort[:quantity]")
     parser.add_argument("--http", type=int, help="take orders over HTTP on this port as well (POST /orders, GET /orders)")
     parser.add_argument("--mongo", help="run the recorder here, the journal in this MongoDB (e.g. mongodb://localhost:27017)")

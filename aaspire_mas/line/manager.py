@@ -52,6 +52,7 @@ import math
 import os
 
 from aaspire_mas.protocols.modules import kept_line
+from aaspire_mas.protocols.refill import Asks, Refiller
 from aaspire_mas.protocols.stock import Stock
 from aaspire_mas.runtime import Runtime
 from aaspire_mas.supervisor import PERMANENT, TEMPORARY, Child, Supervisor
@@ -110,7 +111,8 @@ class Manager:
                  supervisor: Supervisor | None = None, stocks: dict[str, dict[str, Stock]] | None = None,
                  table: str | None = None, shuttles: int = 3, driver=None, at: dict[str, str] | None = None,
                  threaded: bool = False, hands_off: float = 0.0, layout: dict | None = None,
-                 reject_every: int = 0, journal=None, records=None, without: tuple[str, ...] = ()):
+                 reject_every: int = 0, journal=None, records=None, without: tuple[str, ...] = (),
+                 refillers: dict[str, dict] | None = None):
         """``stocks``: what each module's skills use up or fill, by its AAS's idShort (``--stock``). ``table``: the
         planar table's route layout (planar-controller's): one transport agent carries the units on its shuttles
         (``driver``: the PMC, connected; else planar's simulated table with ``shuttles``), the modules at the
@@ -120,8 +122,11 @@ class Manager:
         nth unit does not pass its inspection. ``journal``: the journal's store (``JournalStore``), asked how much of an
         order that was interrupted is made. ``records``: the folder each order's batch record is written to as it
         ends, with its images (``batch_record``; it needs the journal). ``without``: the modules the run does without
-        (``--without``): they get no agent and no dock, so nothing of the line reads, resets or stops them."""
+        (``--without``): they get no agent and no dock, so nothing of the line reads, resets or stops them.
+        ``refillers``: the people who refill the modules, by name (``--refillers``): with them a module that runs low asks
+        who comes, and when (``protocols.refill``)."""
         self.without = tuple(without)
+        self.refillers = refillers or {}
         self.server, self.runtime, self.supervisor = AasServer(server), runtime, supervisor
         self.table, self.shuttle_count, self.driver, self.at, self.threaded = table, shuttles, driver, dict(at or {}), threaded
         self.hands_off = hands_off
@@ -175,6 +180,10 @@ class Manager:
         if not self.supervisor.running:
             await self.supervisor.start()
         self._poke = asyncio.Event()
+        for name, given in self.refillers.items():              # (before the modules: one may run low already)
+            address = self.address(name).replace(" ", "-")
+            await self.supervisor.supervise(Child(address, lambda previous, a=address, given=given: Refiller(
+                a, person=True, runtime=self.runtime, **given)))
         await self.sync()
         if self.table:
             await self._start_table()
@@ -547,6 +556,7 @@ class Manager:
             else:
                 agent.stocks = {k: replace(v) for k, v in self.stocks.get(agent.name, {}).items()}
                 agent.connected, agent.waits_for_reset = here, here is False or new_to_the_line
+            agent.asks = Asks() if self.refillers else None
             return agent
         return make
 

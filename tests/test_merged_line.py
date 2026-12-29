@@ -563,3 +563,27 @@ def test_while_the_other_orchestrator_is_in_charge_the_agents_take_no_order(line
     said, left, again, batches = run(main(), SimClock())
     assert left == ([], []) and any("left to the orchestrator bt" in line for line in said)
     assert len(batches) == 1 and any("taken again" in line for line in again)
+
+
+def test_on_the_aas_line_a_refill_is_a_persons_and_done_when_they_say_so(line):
+    from aaspire_mas.governance import order
+    from aaspire_mas.protocols.refill import Asks, Refiller
+    from aaspire_mas.protocols.stock import REFILL, Stock
+    env = line[0]["StopperingModule"]
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()) as runtime:
+            operator = Refiller("operator", 100, 20, person=True)
+            await operator.start()
+            module = ResourceAgent("stoppering", env, lambda env: SimulatedExecutor(1.0))
+            module.stocks, module.asks = {"Stoppers": Stock("Stoppers", 7, low=2, level=2)}, Asks()
+            await module.start()
+            await module.clock.sleep(300)                      # (longer than they said: nobody pretends that it is done)
+            before = module.stock_state()["Stoppers"]
+            answer = await order(runtime.transport, "stoppering", REFILL, "the operator", "a fresh bag", stock="Stoppers", count=7)
+            await module.clock.sleep(2)
+            return before, answer, module.stock_state()["Stoppers"], operator
+    before, answer, after, operator = run(main(), SimClock())
+    assert (before["left"], before["coming"]["by"]) == (2, "operator")
+    assert answer["accepted"] and after["left"] == 7 and "coming" not in after
+    assert operator.trip is None and operator.reach > 100      # what it learned for its next bid

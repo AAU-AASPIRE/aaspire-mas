@@ -35,7 +35,8 @@ from aaspire_mas.protocols.events import RECONFIGURED, RELEASED, RELOCATED, STEP
 from aaspire_mas.protocols.planning import timing_of
 from aaspire_mas.protocols.modules import (ABORT, EXECUTE, MODULE_FAULT, MODULE_STATE, RECOVER, SET_MODE, STOP_MODULE,
                                            ModuleWatch, Moduled, SimulatedModule, name as state_name)
-from aaspire_mas.protocols.stock import REFILL, RESTOCKED, SET_STOCK, Stock, Stocked
+from aaspire_mas.protocols.refill import REFILLING, Refilled
+from aaspire_mas.protocols.stock import REFILL, RESTOCKED, SET_STOCK, Stock
 from aaspire_mas.protocols.travel import Docked
 from aaspire_mas.protocols.quotes import AFTER_RECONFIGURATION, BUSY, CANNOT_DO, QUOTE, QUOTING, READY, REQUEST, UNAVAILABLE, Quote
 
@@ -132,10 +133,10 @@ def reasons(why: str, busy: bool = False) -> list[dict]:
     return found
 
 
-class SkillResource(Stocked, Moduled, Docked, Agent):
+class SkillResource(Refilled, Moduled, Docked, Agent):
     kind = "resource"
     protocols = ((b.BIDDING, b.PROVIDER), (QUOTING, quotes.PROVIDER), (BOOKING, bookings.PROVIDER))
-    controls = Agent.controls + (TAKE_OUT, PUT_BACK, RECOVER, ABORT, STOP_MODULE, SET_MODE, REFILL, SET_STOCK)
+    controls = Agent.controls + (TAKE_OUT, PUT_BACK, RECOVER, ABORT, STOP_MODULE, SET_MODE, REFILL, SET_STOCK, REFILLING)
 
     def __init__(self, address: str, skills: list[Skill], dock: tuple[float, float, float] | None = None,
                  module: SimulatedModule | None = None, changeover: float = 0.0, runtime=None,
@@ -185,6 +186,13 @@ class SkillResource(Stocked, Moduled, Docked, Agent):
         await self.resume_stock()
         await self.publish_state()
         self.rest_awaited()
+        await self.start_asking()
+
+    def at_work(self) -> bool:
+        return bool(self.doing or self.unconfirmed)
+
+    def hold(self, what: tuple[str, str] | None, until: float = 0.0) -> None:
+        self.doing, self.free_at = what, until
 
     def describe(self) -> dict:
         return {"skills": [{"name": s.name, "built": s.built, "duration": s.duration, "setup": s.setup}
@@ -268,7 +276,8 @@ class SkillResource(Stocked, Moduled, Docked, Agent):
         kind, skill, why = self.assess(required_of(call.elements))
         if skill is None:
             return call.answer(b.REFUSE, reasons(why), b.PROVIDER)
-        if self.doing or self.unconfirmed or self.reserved():
+        if self.doing or self.unconfirmed or self.reserved() or self.helper_first(
+                str(call.context.get("unit") or call.sender)):
             return call.answer(b.REFUSE, reasons(f"{self.address} is busy", busy=True), b.PROVIDER)
         self.proposed[call.conversation] = (skill, self.clock.now() + DECISION_SECONDS)
         self.volumes[call.conversation] = volume_of(call.elements)
@@ -381,9 +390,15 @@ class SkillResource(Stocked, Moduled, Docked, Agent):
         if action in (REFILL, SET_STOCK):
             if refused := self.stock_order(action, arguments):
                 return refused
+            if action == REFILL:
+                await self.was_refilled(arguments.get("stock"), arguments.get("helper"))
             await self.events.publish(RESTOCKED, stocks=self.stock_state())
             await self.publish_state()
+            self.look_ahead()
             return None
+        if action == REFILLING:
+            return await self.make_room(str(arguments.get("stock", "")), float(arguments.get("takes") or 0.0),
+                                        str(arguments.get("helper") or "a person"))
         found = await super().control(action, arguments)
         await self.publish_state()
         return found

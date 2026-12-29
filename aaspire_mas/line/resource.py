@@ -60,7 +60,8 @@ from aaspire_mas.governance import PAUSE, PUT_BACK, TAKE_OUT
 from aaspire_mas.protocols.planning import timing_of
 from aaspire_mas.protocols.modules import (ABORT, MODULE_FAULT, MODULE_STATE, RECOVER, RELEASE_MODULE, SET_MODE, STOP_MODULE, ModuleWatch,
                                            Moduled, SimulatedModule, name as state_name)
-from aaspire_mas.protocols.stock import REFILL, RESTOCKED, SET_STOCK, Stocked
+from aaspire_mas.protocols.refill import REFILLING, Refilled
+from aaspire_mas.protocols.stock import REFILL, RESTOCKED, SET_STOCK
 from aaspire_mas.protocols.timing import SkillTiming
 from aaspire_mas.protocols.travel import Docked
 from aaspire_mas.protocols.quotes import (AFTER_RECONFIGURATION, BUSY, CANNOT_DO, QUOTE, QUOTING, READY,
@@ -137,11 +138,11 @@ class Assessment:
         self.kind, self.offer, self.reasons, self.setup, self.planned, self.busy = kind, offer, list(reasons), setup, planned, busy
 
 
-class ResourceAgent(Stocked, Moduled, Docked, Agent):
+class ResourceAgent(Refilled, Moduled, Docked, Agent):
     kind = "resource"
     protocols = ((i40.BIDDING, ROLE), (QUOTING, quotes.PROVIDER), (BOOKING, bookings.PROVIDER))
     controls = Agent.controls + (TAKE_OUT, PUT_BACK, RECOVER, ABORT, STOP_MODULE, SET_MODE, REFILL, SET_STOCK,
-                                 RUN_SKILL, RELEASE_MODULE)
+                                 REFILLING, RUN_SKILL, RELEASE_MODULE)
 
     def __init__(self, address: str, module: dict, executor_for: Callable[[dict], Executor],
                  server: str | None = None, management_host: str | None = None,
@@ -250,6 +251,13 @@ class ResourceAgent(Stocked, Moduled, Docked, Agent):
         await self.resume_stock()
         await self.publish_state()
         self.rest_awaited()
+        await self.start_asking()
+
+    def at_work(self) -> bool:
+        return bool(self.busy or self.unconfirmed)
+
+    def hold(self, what: tuple[str, str] | None, until: float = 0.0) -> None:
+        self.busy, self.free_at = what is not None, until
 
     @property
     def can_plan(self) -> bool:
@@ -392,7 +400,8 @@ class ResourceAgent(Stocked, Moduled, Docked, Agent):
         if not call.elements:
             return call.answer(i40.NOT_UNDERSTOOD, [], ROLE)
         found = await self.assess(call.elements[0], call.sender, state_of(call.elements[1:]))
-        if found.offer is not None and (self.busy or self.unconfirmed or self.reserved()):
+        if found.offer is not None and (self.busy or self.unconfirmed or self.reserved() or self.helper_first(
+                str(call.context.get("unit") or call.sender))):
             return call.answer(i40.REFUSE, refusal([f"{self.name} is busy with another step"], busy=True), ROLE)
         if found.offer is None:
             return call.answer(i40.REFUSE, refusal(found.reasons, found.busy), ROLE)
@@ -573,7 +582,13 @@ class ResourceAgent(Stocked, Moduled, Docked, Agent):
         elif action in (REFILL, SET_STOCK):
             if refused := self.stock_order(action, arguments):
                 return refused
+            if action == REFILL:
+                await self.was_refilled(arguments.get("stock"), arguments.get("helper"))
             await self.events.publish(RESTOCKED, stocks=self.stock_state())
+            self.look_ahead()
+        elif action == REFILLING:
+            return await self.make_room(str(arguments.get("stock", "")), float(arguments.get("takes") or 0.0),
+                                        str(arguments.get("helper") or "a person"))
         elif action == RUN_SKILL:
             return await self.on_demand(str(arguments.get("skill", "")), dict(arguments.get("arguments") or {}))
         else:
