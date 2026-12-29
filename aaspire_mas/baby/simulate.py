@@ -65,8 +65,9 @@ def wall_for(line: dict) -> float:
     return 45.0 + 2.0 * line["vials"]
 
 
-def problem(line) -> str:
-    """Why a line cannot be run; empty when it can."""
+def problem(line, repeats: bool = False) -> str:
+    """Why a line cannot be run; empty when it can. ``repeats``: a vial may have a step more than once (not on these agents, who
+    know a step by its kind; the lab's scheduler goes by the product's process graph)."""
     def number(value, least, most) -> bool:
         return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and least <= value <= most
 
@@ -93,8 +94,10 @@ def problem(line) -> str:
             return f"{m['id']}: times: up to 200 of 0.1 to 600 s"
     if len({_agent(m["id"]) for m in modules} | {"infeed", "outfeed", "reject", "transport"}) < len(modules) + 4:
         return "two modules have the same id, or one that of a part of the table"
-    if not isinstance(recipe, list) or not recipe or not all(isinstance(k, str) for k in recipe) or len(set(recipe)) < len(recipe):
-        return "the vial has no steps, or one twice"
+    if not isinstance(recipe, list) or not recipe or not all(isinstance(k, str) for k in recipe) or len(recipe) > 20:
+        return "the vial has no steps, or more than 20"
+    if not repeats and (twice := sorted({k for k in recipe if recipe.count(k) > 1})):
+        return f"the vial has a step twice ({', '.join(twice)}), which the simulated agents do not make yet"
     if missing := [str(k) for k in recipe if k not in {m["kind"] for m in modules}]:
         return f"no module does {', '.join(missing)}"
     for name, least, most in (("shuttles", 1, 7), ("vials", 1, 200), ("lookAhead", 0, 3)):

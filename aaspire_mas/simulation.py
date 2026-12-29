@@ -54,6 +54,8 @@ def workers_here() -> int:
 
 
 class Runs:
+    repeats = False                                   # whether a vial may have a step more than once (``simulate.problem``)
+
     def __init__(self, workers: int | None = None, wall: float | None = None, field: Field | None = None):
         """``wall``: the computing a run may take, s (None: as its line needs, ``simulate.wall_for``)."""
         self.workers, self.wall = workers or workers_here(), wall
@@ -95,12 +97,12 @@ class Runs:
             await asyncio.gather(*tasks, return_exceptions=True)
 
 
-def asked_for(data) -> tuple[dict, list[int], list[int]]:
+def asked_for(data, repeats: bool = False) -> tuple[dict, list[int], list[int]]:
     """The line, the seeds and those to log; ValueError: why not."""
     if not isinstance(data, dict):
         raise ValueError("a request is an object with a line and seeds")
     line, seeds, log = data.get("line"), data.get("seeds", [1]), data.get("log", [])
-    if why := simulate.problem(line):
+    if why := simulate.problem(line, repeats):
         raise ValueError(why)
     whole = lambda found: isinstance(found, list) and all(type(s) is int and 0 <= s < 2 ** 31 for s in found)     # noqa: E731
     if not whole(seeds) or not whole(log) or not 1 <= len(seeds) <= SEEDS or len(set(seeds)) < len(seeds):
@@ -139,7 +141,7 @@ def application(runs: Runs) -> web.Application:
 
     async def run(request):
         try:
-            line, seeds, log = asked_for(data := await request.json())
+            line, seeds, log = asked_for(data := await request.json(), runs.repeats)
         except ValueError as e:                       # (JSON's own errors are ValueErrors too)
             return web.json_response({"error": str(e)}, status=400)
         if runs.asked + len(seeds) > WAITING:

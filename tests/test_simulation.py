@@ -38,6 +38,8 @@ def test_what_cannot_be_run_is_said():
     assert "one to six modules" in simulate.problem({**LINE, "modules": []})
     assert "no module does mixing" in simulate.problem({**LINE, "recipe": ["filling", "mixing"]})
     assert "shuttles" in simulate.problem({**LINE, "shuttles": 40})
+    twice = {**LINE, "recipe": ["filling", "stoppering", "filling", "stoppering"]}
+    assert "a step twice (filling, stoppering)" in simulate.problem(twice) and simulate.problem(twice, repeats=True) == ""
     first, *others = LINE["modules"]
     assert "not on the table" in simulate.problem({**LINE, "modules": [{**first, "dock": [5000, 0, 0]}, *others]})
     assert "same id" in simulate.problem({**LINE, "modules": [{**first, "id": "capping"}, *others]})
