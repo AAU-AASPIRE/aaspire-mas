@@ -5,7 +5,7 @@ The multi-agent orchestrator of the line: product, order and resource agents tha
 
 | Agent | What it does |
 | --- | --- |
-| Order agent | Takes an order (an `order` message, or `POST /orders`) and starts a product agent per unit |
+| Order agent | Takes an order (an `order` message, or `POST /orders`; from the line's order manager, aaspire-tools' `modorder`, with the order's and its Process AAS's ids, which then asks `GET /orders/state` and may `POST /orders/end`) and starts a product agent per unit |
 | Product agent | Follows its product's recipe: a call for proposals per step to the resource agents, chooses, has the product carried there (the shuttles bid too), accepts, waits for the result |
 | Resource agent | One per module and shuttle, from its AAS: proposes for the capabilities it offers, and where a skill is missing plans one (modplan) and creates it online (modsync) before it runs the step |
 

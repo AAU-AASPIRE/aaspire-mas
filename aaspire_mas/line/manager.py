@@ -23,8 +23,9 @@ runs (``TransportAgent.lay_out``); until then that module stands at no dock. A m
 dock is taken off when the layout is next made.
 
 Orders come to the order agent (``orders``, aaspire_mas.line.orders) as messages, over HTTP with
-``http`` (a port: ``POST /orders``, ``GET /orders``), or as Order AASs on the AAS server (the web UI's order
-manager: ``OrderInformation`` of schema ``production-order/1.0``) once released (its ``Status`` ``Released``):
+``http`` (a port: ``POST /orders``, ``GET /orders``; the line's order manager, aaspire-tools ``modorder``, gives its orders there,
+each with the Process AAS it is made by, and asks how far it is: it keeps the order's AAS), or as Order AASs on the AAS server (of
+before the order manager: ``OrderInformation`` of schema ``production-order/1.0``) once released (its ``Status`` ``Released``):
 the manager writes ``InProduction`` when it places one and ``Completed`` or ``Failed`` when its batch is done
 (a batch placed while the line is not in Execute waits for the line's start). One it finds ``InProduction`` at its start
 was interrupted: it writes ``Interrupted``, and once a person has released it again it makes what the journal has no end
@@ -61,7 +62,7 @@ from aaspire_mas.units import IN_PROCESS, OK
 from .aas import (PROCESS_TYPE, PRODUCT_TYPE, AasServer, connected, excluded, is_module, is_module_type, is_shuttle_type,
                   is_system_type, is_type, dock_point, module_name, submodel)
 from .batch import BatchAgent
-from .execute import DmpExecutor, OpcUaExecutor, SimulatedExecutor, SimulatedInspection, simulated_reconfigure
+from .execute import DmpExecutor, OpcUaExecutor, SimulatedExecutor, SimulatedInspection, simulated_fill, simulated_reconfigure
 from .held import HeldExecutor
 from .graph import left_out
 from .orders import OrderAgent
@@ -74,6 +75,7 @@ ORDERS = "orders"                     # the order agent's name
 ORDER_TYPE = "ProductionOrder"        # an Order AAS's asset type (the web UI's order manager)
 ORDER_SCHEMA = "production-order/1.0"
 RELEASED, IN_PRODUCTION, COMPLETED, FAILED = "Released", "InProduction", "Completed", "Failed"
+WITHDRAWN = "Withdrawn"               # a Process AAS that no new order is made by (the order manager's, a person's wish)
 INTERRUPTED = "Interrupted"           # the agents stopped in the middle of it: released again by a person, its rest is made
 MAS = "mas"                           # the line's orchestrator, as the gateway names this one
 
@@ -93,7 +95,7 @@ def executor_kind(kind: str, server: str | None = None, reject_every: int = 0):
     if kind == "dmp":
         return lambda env: DmpExecutor(env, server)
     if kind == "simulated":
-        return lambda env: SimulatedExecutor(results=SimulatedInspection(reject_every).results)
+        return lambda env: SimulatedExecutor(results={"Filling": simulated_fill, **SimulatedInspection(reject_every).results})
     raise ValueError(f"no executor {kind!r}: opcua, opcua-step, dmp or simulated")
 
 
@@ -156,6 +158,7 @@ class Manager:
         self.batches: list[BatchAgent] = []
         self._counted = 0                                 # units ordered while the manager runs
         self.taken_orders: dict[str, BatchAgent | None] = {}   # Order AASs placed, by their id
+        self._recording: set[asyncio.Task] = set()        # the batch records of the order manager's orders, to be written as they end
         self._settled: set[str] = set()                   # Order AASs that no batch is made for, and none will be
         self._said: dict[str, str] = {}                   # by order (or AAS): what was said last of it
         self._read: dict[str, dict] = {}                  # by AAS id: each AAS of the line as it was last read
@@ -197,7 +200,11 @@ class Manager:
 
     async def _serve(self, port: int):
         """Orders over HTTP: POST /orders {"product", "quantity"} starts the product agents; GET /orders
-        is every product agent's steps so far. The batch records written so far (``records``): GET /records."""
+        is every product agent's steps so far. The batch records written so far (``records``): GET /records.
+
+        An order that somebody keeps (the order manager) is named by its AAS: POST /orders with "order" (its id) and "process" (the
+        Process AAS its units are made by; none: the product's, as found here); GET /orders/state?order=<id>: ``progress``, 404 where no
+        batch of it is known (these agents were started since); POST /orders/end {"order"}: no more of its units are let in."""
         from aiohttp import web
 
         from ..batch_record import served
@@ -205,7 +212,15 @@ class Manager:
         async def post(request):
             try:
                 body = await request.json()
-                agents = await self.place(str(body["product"]), int(body.get("quantity", 1)))
+                order = str(body.get("order") or "")
+                if order and self.batch_of(order) is not None:
+                    return web.json_response({"error": f"{order} was placed already"}, status=409)
+                agents = await self.place(str(body["product"]), int(body.get("quantity", 1)), batch_id=order,
+                                          process_id=str(body.get("process") or ""))
+                if order and self.records is not None and self.journal is not None:
+                    recording = asyncio.get_running_loop().create_task(self._record_when_done(self.batch_of(order)))
+                    self._recording.add(recording)
+                    recording.add_done_callback(self._recording.discard)
             except KeyError as e:
                 return web.json_response({"error": str(e).strip("'\"")}, status=404 if "holds no" in str(e) else 400)
             except (ValueError, TypeError) as e:
@@ -224,8 +239,27 @@ class Manager:
                                                                   "detail": d.detail, "results": d.results}
                                                                  for d in a.history]} for a in self.orders])
 
+        async def state(request):
+            order = request.query.get("order", "")
+            batch = self.batch_of(order)
+            if batch is None:
+                return web.json_response({"error": f"the agents know no order {order}"}, status=404)
+            return web.json_response(self.progress(batch))
+
+        async def end(request):
+            try:
+                order = str((await request.json())["order"])
+            except (KeyError, ValueError, TypeError):
+                return web.json_response({"error": "order: its AAS's id"}, status=400)
+            batch = self.batch_of(order)
+            if batch is None:
+                return web.json_response({"error": f"the agents know no order {order}"}, status=404)
+            await self.supervisor.end(batch.address, "its order was ended")
+            return web.json_response(self.progress(batch))
+
         app = web.Application()
-        app.add_routes([web.post("/orders", post), web.get("/orders", get), *(served(self.records) if self.records is not None else [])])
+        app.add_routes([web.post("/orders", post), web.get("/orders", get), web.get("/orders/state", state),
+                        web.post("/orders/end", end), *(served(self.records) if self.records is not None else [])])
         runner = web.AppRunner(app)
         await runner.setup()
         await web.TCPSite(runner, "0.0.0.0", port).start()
@@ -587,10 +621,11 @@ class Manager:
         return found if found and found != MAS else None
 
     async def place(self, product: str, quantity: int = 1, report_to: tuple[str, str] | None = None,
-                    batch_id: str = "", made: int = 0) -> list[str]:
+                    batch_id: str = "", made: int = 0, process_id: str = "") -> list[str]:
         """A batch of ``quantity`` units of ``product`` (its AAS's idShort or id), reporting to
         ``report_to`` (whoever ordered, the order's conversation): the names its product agents get. ``batch_id``: the
-        order's AAS, which its units' AASs refer to; ``made``: its units admitted before, from which the numbers go on.
+        order's AAS, which its units' AASs refer to; ``made``: its units admitted before, from which the numbers go on;
+        ``process_id``: the Process AAS they are made by, else the product's as found (``process_for``).
         ``NotInCharge`` while the line is the other orchestrator's."""
         if quantity < 1:
             raise ValueError("an order is of at least one product")
@@ -602,7 +637,7 @@ class Manager:
         if shell is None:
             raise KeyError(f"the AAS server holds no product {product}")
         env = await asyncio.to_thread(self.server.environment, shell)
-        process = await self.process_for(shell["id"], shells)
+        process = await self.process_for(shell["id"], shells, process_id)
         if process is not None and (missing := left_out(process, env)):
             print(f"agent manager: {shell['idShort']} is made by {process['assetAdministrationShells'][0]['idShort']}, "
                   f"which leaves out {', '.join(missing)}: its units end without", flush=True)
@@ -621,6 +656,29 @@ class Manager:
         self.batches.append(batch)
         asyncio.get_running_loop().create_task(self._follow(batch))
         return names
+
+    def batch_of(self, order_id: str) -> BatchAgent | None:
+        """The batch that makes an order, or made it; None: none was placed since the manager started."""
+        return next((b for b in reversed(self.batches) if order_id and b.batch_id == order_id), None)
+
+    def progress(self, batch: BatchAgent) -> dict:
+        """How far a batch is: ``state`` (Running; Done: every unit ended; Ended: no more are let in, though some are missing),
+        whether something of it is still on the line, and each unit let in, in that order, with what became of it: Running,
+        Delivered, Rejected or Failed (given up, stopped or quarantined)."""
+        def status(unit) -> str:
+            if unit.finished.is_set():
+                return "Failed" if not unit.complete else "Rejected" if unit.rejected else "Delivered"
+            child = self.supervisor.children.get(unit.address)
+            return "Running" if child is not None and not child.gave_up and not batch.done.is_set() else "Failed"
+        child = self.supervisor.children.get(batch.address)
+        lives = child is not None and not child.ended and not batch.done.is_set()
+        state = "Running" if lives else "Done" if batch.done.is_set() and len(batch.units) == batch.quantity else "Ended"
+        return {"state": state, "quantity": batch.quantity, "on_line": any(not t.done() for t in batch.on_line),
+                "units": [{"unit": u.unit, "agent": u.address, "status": status(u)} for u in batch.units]}
+
+    async def _record_when_done(self, batch: BatchAgent) -> None:
+        await batch.done.wait()
+        await self._write_record(batch.batch_id)
 
     async def _take_order(self, shell: dict) -> list[str]:
         """An Order AAS released (``Status`` ``Released``): its product placed, ``InProduction`` written; when its
@@ -729,21 +787,23 @@ class Manager:
             print(f"agent manager: the order's status {status} not written: {type(e).__name__}: {e}", flush=True)
             return getattr(e, "code", 500) < 500              # (refused, the order deleted say: not tried again)
 
-    async def process_for(self, product_id: str, shells: list[dict] | None = None) -> dict | None:
+    async def process_for(self, product_id: str, shells: list[dict] | None = None, process_id: str = "") -> dict | None:
         """The product's Process AAS: one whose ProcessInformation names the product's AAS and that has a
         process graph (in ProcessStructures); one no longer a draft before a draft. One whose graph the agents
-        cannot take is said and passed over; a ``ValueError`` if no other is there. None: the product has no
-        process graph, the units walk its bill of processes."""
+        cannot take is said and passed over; a ``ValueError`` if no other is there. One that was withdrawn is not looked at. None: the
+        product has no process graph, the units walk its bill of processes. ``process_id``: that one alone, whatever its status;
+        an error where it is not there, not the product's, or without a graph."""
         from modreg.plancheck import at
         from .graph import structure
         found, refused = [], []
         for shell in shells if shells is not None else await asyncio.to_thread(self.server.shells):
-            if not _type(shell).endswith(PROCESS_TYPE):
+            if not _type(shell).endswith(PROCESS_TYPE) or (process_id and shell["id"] != process_id):
                 continue
             env = await asyncio.to_thread(self.server.environment, shell)
             information = submodel(env, "ProcessInformation")
             names = [k["value"] for k in ((at(information, "Product") or {}).get("value") or {}).get("keys") or []]
-            if product_id not in names:
+            status = (at(information, "Status") or {}).get("value", "")
+            if product_id not in names or (status == WITHDRAWN and not process_id):
                 continue
             try:
                 graph = structure(env)
@@ -752,10 +812,11 @@ class Manager:
                 refused.append(str(e))
                 continue
             if graph is not None:
-                status = (at(information, "Status") or {}).get("value", "")
                 found.append((status == "Draft", shell["idShort"], env))
         if refused and not found:                       # not the bill of processes instead: it has no guards
             raise ValueError("; ".join(refused))
+        if process_id and not found:
+            raise ValueError(f"the AAS server holds no process graph {process_id} of {product_id}")
         return min(found, key=lambda f: f[:2])[2] if found else None
 
     async def _follow(self, batch: BatchAgent) -> None:

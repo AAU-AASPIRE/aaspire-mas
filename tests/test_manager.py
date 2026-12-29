@@ -1,5 +1,6 @@
 """The manager (aaspire_mas.line.manager) places an order: the product found by its type, and its Process AAS
 (the process graph) found by the product it names and handed to the units."""
+import asyncio
 import copy
 import json
 from pathlib import Path
@@ -43,7 +44,7 @@ def renamed(env: dict, name: str, status: str | None = None, structure: bool = T
     return found
 
 
-def placed(envs: list[dict], product: str = "Vial2mL"):
+def placed(envs: list[dict], product: str = "Vial2mL", **options):
     async def main():
         async with Runtime(tracer=MemoryTracer()):
             supervisor = Supervisor()
@@ -51,7 +52,7 @@ def placed(envs: list[dict], product: str = "Vial2mL"):
             manager = Manager("http://aas.invalid", executor="simulated", reconfigure=False, supervisor=supervisor)
             manager.server = Server(envs)
             try:
-                await manager.place(product, 1)
+                await manager.place(product, 1, **options)
             except KeyError as e:
                 return e
             batch = manager.batches[0]
@@ -117,3 +118,62 @@ def test_the_wip_limit_is_the_shuttles_that_can_carry_now():
     manager.agents = {"filler": Agent(keys=["cap/Filling/filler"], available=True, paused=False, module_ok=True),
                       "s1": shuttle(), "s2": shuttle(module_ok=False), "s3": shuttle(available=False), "s4": shuttle()}
     assert count() == 2                                                    # read anew: the two that can carry
+
+
+def test_a_withdrawn_process_aas_is_not_found_but_an_order_may_name_the_one_it_was_given():
+    draft, gone = renamed(PROCESS, "ADraft", status="Draft"), renamed(PROCESS, "Gone", status="Withdrawn")
+    batch, _ = placed([PRODUCT, gone, draft])
+    assert batch.product_options["process"]["assetAdministrationShells"][0]["idShort"] == "ADraft"
+    of = lambda env: env["assetAdministrationShells"][0]["id"]                                        # noqa: E731
+    batch, _ = placed([PRODUCT, gone, draft], process_id=of(gone))
+    assert batch.product_options["process"]["assetAdministrationShells"][0]["idShort"] == "Gone"
+    with pytest.raises(ValueError, match="holds no process graph"):
+        placed([PRODUCT, draft], process_id="https://example.com/none")
+
+
+def test_the_order_manager_places_an_order_follows_it_and_ends_it():
+    """Over HTTP: the order and its Process AAS named; how far it is; ended, no more units are let in."""
+    import socket
+
+    import aiohttp
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    process = renamed(PROCESS, "Shared", status="Draft")
+    order = {"product": PRODUCT["assetAdministrationShells"][0]["id"], "quantity": 2, "order": "urn:order:7",
+             "process": process["assetAdministrationShells"][0]["id"]}
+
+    async def main():
+        async with Runtime(tracer=MemoryTracer()):
+            supervisor = Supervisor()
+            await supervisor.start()
+            manager = Manager("http://aas.invalid", executor="simulated", reconfigure=False, supervisor=supervisor)
+            manager.server = Server([PRODUCT, process])
+            manager.carriers = lambda quantity: lambda: 0                 # no shuttle yet: the order waits
+            web = await manager._serve(port)
+            url, state = f"http://127.0.0.1:{port}/orders", {"order": "urn:order:7"}
+            try:
+                async with aiohttp.ClientSession() as http:
+                    async def ask(method, path="", **kw):
+                        async with http.request(method, url + path, **kw) as answer:
+                            return answer.status, await answer.json()
+                    before = await ask("GET", "/state", params=state)
+                    placed = await ask("POST", json=order)
+                    twice = await ask("POST", json=order)
+                    unknown = await ask("POST", json={**order, "order": "urn:order:8", "process": "urn:none"})
+                    running = await ask("GET", "/state", params=state)
+                    batch = manager.batches[0]
+                    unit = batch.make(1, "vial-1")(None)
+                    batch.units.append(unit)
+                    given_up = manager.progress(batch)["units"][0]["status"]
+                    unit.finished.set()
+                    failed = manager.progress(batch)["units"][0]
+                    ended = await ask("POST", "/end", json=state)
+                    return before, placed, twice, unknown, running, given_up, failed, ended, unit.unit
+            finally:
+                await web.cleanup()
+    before, placed_, twice, unknown, running, given_up, failed, ended, unit = asyncio.run(main())
+    assert before[0] == 404 and placed_[0] == 201 and twice[0] == 409 and unknown[0] == 400
+    assert running[0] == 200 and running[1]["state"] == "Running" and running[1]["quantity"] == 2
+    assert given_up == "Failed" and failed == {"unit": unit, "agent": "vial-1", "status": "Failed"}
+    assert ended[0] == 200 and ended[1]["state"] == "Ended"
