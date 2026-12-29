@@ -5,14 +5,15 @@ time. Nothing real moves, and nothing reaches the line's router. ``aaspire_mas.s
     {"modules": [{"id": "Filling", "kind": "filling", "dock": [360, 900, 0], "seconds": 10.8, "spread": 0.6,
                   "faultEvery": 0, "repair": 60}, ...],
      "recipe": ["filling", "stoppering", "capping", "inspection"], "shuttles": 3, "vials": 12, "load": 2, "unload": 2,
-     "reject": 0, "policy": "earliest-finish", "rule": "state", "lookAhead": 0,
+     "reject": 0, "short": 0, "policy": "earliest-finish", "rule": "state", "lookAhead": 0,
      "motion": {"speed": 500, "accel": 2000, "turnSpeed": 3, "turnAccel": 10, "overhead": 0.1},
      "network": {"answers": [0.0135, 0.076], "orders": [0.0004, 0.0013], "think": [0.012, 0.03], "loss": 0}}
 
 ``dock``: where a shuttle stands at the module, mm and degrees of the 3 by 4 table; ``seconds``, ``spread``: its step's
 mean and standard deviation; ``faultEvery``: its module aborts before a step once in so many (0: never) and is recovered
 by a person after ``repair`` s; ``times``: a measured run's step times, taken in turn instead; ``reject``: the share of
-vials the inspection does not pass. ``motion``: mm and rad; ``overhead``: what a move takes on the table beyond its
+vials the inspection does not pass; ``short``: the share of fills (top-ups too) that come out 7 to 40 % short: the vial is
+topped up, twice at most, then rejected (``line.judged``). ``motion``: mm and rad; ``overhead``: what a move takes on the table beyond its
 motion (0.1 s: fitted to the real run of 22 Dec 2026). ``network``: how long messages take, [median, 95th percentile] in
 s (``answers``: a question to every agent, and each answer; ``orders``: one agent to another; ``think``: a plan made),
 and the share lost. Simulated time stands still while the agents compute, so their thinking is in ``think`` only.
@@ -37,6 +38,10 @@ import sys
 import time
 from types import SimpleNamespace
 
+from ..protocols.fill import TOP_UP, WEIGHT, Fill, of_product
+
+FILL = Fill(2.0, 1.9, 2.1)            # what the simulated product asks of its fill: 2 mL, 0.1 g off at most (aas-model's Vial2mL)
+FLOW = 1.0                            # mL/s (aseptic-line's filling.yaml)
 SKILLS = {"filling": "Fill", "stoppering": "Stopper", "capping": "Cap", "inspection": "Inspect"}
 COLUMNS, ROWS, TILE = 3, 4, 240
 ENDS = {"Infeed": (120, 120, None), "Outfeed": (600, 120, None)}
@@ -92,8 +97,8 @@ def problem(line) -> str:
             return f"{name}: {least} to {most}"
     if not all(number(line.get(name, 2), 0, 60) for name in ("load", "unload")):
         return "loading and unloading take 0 to 60 s"
-    if not number(line.get("reject", 0), 0, 1):
-        return "reject: a share, 0 to 1"
+    if not number(line.get("reject", 0), 0, 1) or not number(line.get("short", 0), 0, 1):
+        return "reject and short: a share, 0 to 1"
     if line.get("policy", POLICIES[0]) not in POLICIES or line.get("rule", RULES[0]) not in RULES:
         return f"policy: {', '.join(POLICIES)}; rule: {', '.join(RULES)}"
     motion, network = line.get("motion", {}), line.get("network", {})
@@ -113,6 +118,13 @@ def problem(line) -> str:
 
 def _agent(module_id: str) -> str:
     return module_id.lower().replace(" ", "-")
+
+
+def skill_of(m: dict):
+    """What a module of the line does, for its agent."""
+    from .resource import Skill
+    dose = {"volume": FILL.volume, "flow": FLOW} if m["kind"] == "filling" else {}
+    return Skill(SKILLS[m["kind"]], m["seconds"], **dose)
 
 
 def delay(rng: random.Random, spec) -> float:
@@ -242,7 +254,7 @@ def one(line: dict, seed: int, log: bool = False, wall: float | None = None, liv
 
     from aaspire_mas import Runtime, SimClock, run
     from aaspire_mas.governance import order as give_order
-    from aaspire_mas.line.planned import PlannedProduct
+    from aaspire_mas.line.judged import Judged
     from aaspire_mas.protocols.modules import ABORTED, RECOVER
     from aaspire_mas.trace import Chain, MemoryTracer
 
@@ -259,10 +271,11 @@ def one(line: dict, seed: int, log: bool = False, wall: float | None = None, liv
     # run's computing).
     Chain.link = lambda chain, entry: entry
     modules, shuttles, vials = line["modules"], line["shuttles"], line["vials"]
-    load, unload, reject = line.get("load", 2), line.get("unload", 2), line.get("reject", 0)
+    load, unload, reject, short = line.get("load", 2), line.get("unload", 2), line.get("reject", 0), line.get("short", 0)
+    bin_ = bool(reject or short)                        # a vial may have to go to the reject box
     motion = {**MOTION, **line.get("motion", {})}
     network = {**NETWORK, **line.get("network", {})}
-    ends = {**ENDS, **({"Reject": REJECT} if reject else {})}
+    ends = {**ENDS, **({"Reject": REJECT} if bin_ else {})}
     try:
         laid = lay_out(Layout(COLUMNS, ROWS, frozenset()), {**ends, **{m["id"]: tuple(m["dock"]) for m in modules}}, shuttles)
     except ValueError as e:                             # (planar's LineError: no room for so many, say)
@@ -274,9 +287,9 @@ def one(line: dict, seed: int, log: bool = False, wall: float | None = None, liv
     names = {**{a: m["id"] for a, m in module_of.items()}, "infeed": "Loading", "outfeed": "Unloading", "reject": "Rejecting",
              "transport": "Table"}
     planned_line.routes = lambda table: laid.spec
-    planned_line.AGENTS = {**{a: m["id"] for a, m in module_of.items()}, **({"reject": "Reject"} if reject else {})}
-    planned_line.LAB_SKILLS = {**{a: [Skill(SKILLS[m["kind"]], m["seconds"])] for a, m in module_of.items()},
-                               **({"reject": [Skill("Rejecting", unload)]} if reject else {})}
+    planned_line.AGENTS = {**{a: m["id"] for a, m in module_of.items()}, **({"reject": "Reject"} if bin_ else {})}
+    planned_line.LAB_SKILLS = {**{a: [skill_of(m)] for a, m in module_of.items()},
+                               **({"reject": [Skill("Rejecting", unload)]} if bin_ else {})}
     planned_line.MODULES = {**{a: a for a in module_of}, "infeed": "Loading", "outfeed": "Unloading", "reject": "Rejecting"}
     stand = standing(laid.spec)[:shuttles]
     driver = _driver(planned_line.layout("simulated"), {k + 1: (x / 1000, y / 1000, 0.0) for k, (x, y) in enumerate(stand)}, motion)
@@ -284,9 +297,8 @@ def one(line: dict, seed: int, log: bool = False, wall: float | None = None, liv
     faults: list[dict] = []
     thinking = streams("think")
 
-    class Vial(RecipeProduct):
-        """The line's product agent, with the AAS line's way of taking a verdict, and time to think."""
-        judged = PlannedProduct.judged
+    class Vial(Judged, RecipeProduct):
+        """The line's product agent, with the AAS line's way of taking its results, and time to think."""
 
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
@@ -309,12 +321,13 @@ def one(line: dict, seed: int, log: bool = False, wall: float | None = None, liv
             stage = SimpleNamespace(
                 line=line, seed=seed, log=log, clock=clock, planned=planned, runtime=runtime, driver=driver, transport=transport,
                 faults=faults, away=[], cut=[], names=names, motion=motion, laid=laid, stand=stand, module_of=module_of,
-                tasks=tasks, behave=None, batch=None, began=None)
+                tasks=tasks, behave=None, batch=None, began=None, short_next=set())
 
             def behave(name: str, agent) -> None:
                 """The module's steps vary, fail and judge as the line says; what the agent quotes stays the mean."""
                 m, plain = module_of[name], agent.execute if live is None else live.watched(name, agent)
                 times, failing, verdicts = streams(f"{name} time"), streams(f"{name} fault"), streams(f"{name} verdict")
+                lights = streams(f"{name} fill")
 
                 async def repaired():
                     await clock.sleep(m.get("repair", 60))
@@ -330,7 +343,14 @@ def one(line: dict, seed: int, log: bool = False, wall: float | None = None, liv
                         raise StepFailed(f"{m['id']} stopped for a fault")
                     seconds = m["times"][len(agent.runs) % len(m["times"])] if m.get("times") else \
                         max(0.3 * m["seconds"], times.gauss(m["seconds"], m.get("spread", 0)))
+                    if skill.flow and skill.volume != FILL.volume:       # a top-up
+                        seconds = max(0.3, seconds + skill.duration - m["seconds"])
                     results = await plain(dataclasses.replace(skill, duration=seconds))
+                    if m["kind"] == "filling" and WEIGHT not in results:          # (a real module says its own)
+                        light = lights.random() < short or name in stage.short_next
+                        stage.short_next.discard(name)
+                        share = 1 - lights.uniform(0.07, 0.4) if light else lights.uniform(0.99, 1.01)
+                        results = {**results, WEIGHT: round(FILL.density * skill.volume * share, 3)}
                     if m["kind"] == "inspection" and reject:
                         results = {**results, "Passed": verdicts.random() >= reject}
                     return results
@@ -349,7 +369,8 @@ def one(line: dict, seed: int, log: bool = False, wall: float | None = None, liv
             quickest = {k: min(m["seconds"] for m in modules if m["kind"] == k) for k in line["recipe"]}
             order_of = ["load", *line["recipe"], "unload"]
             does = {"load": ("Load", load), "unload": ("Unload", unload), **{k: (SKILLS[k], s) for k, s in quickest.items()}}
-            steps = [Step(name, *does[name], tuple(order_of[max(0, i - 1):i])) for i, name in enumerate(order_of)]
+            steps = [Step(name, *does[name], tuple(order_of[max(0, i - 1):i]),
+                          tuple(of_product(FILL)) if name == "filling" else ()) for i, name in enumerate(order_of)]
 
             transport.on = True
             stage.began = began = clock.now()
@@ -431,8 +452,9 @@ class Told:
         end = done.get("Rejecting") or done.get("unload")
         span = lambda d: [at(d.start), at(d.end)] if d else None                 # noqa: E731
         unit = {"n": n, "shuttle": u.shuttle or 0, "t0": at(u.released_at or self.run.began), "t1": at(end.end) if end else None,
-                "steps": [{"kind": k, "at": names[done[k].resource], "t0": at(done[k].start), "t1": at(done[k].end)}
-                          for k in self.run.line["recipe"] if k in done],
+                "steps": [{"kind": d.step, "at": names[d.resource], "t0": at(d.start), "t1": at(d.end),
+                           **({"topUp": int(d.results[TOP_UP])} if TOP_UP in d.results else {})}
+                          for d in u.history if d.outcome == "done" and d.step in self.run.line["recipe"]],
                 "givenUp": u.finished.is_set() and not u.complete,
                 "loads": span(done.get("load")), "unloads": span(end), "rejected": bool(u.rejected)}
         if unit["givenUp"]:                              # taken off where its last leg ended

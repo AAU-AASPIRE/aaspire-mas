@@ -12,6 +12,7 @@ order:
     {"do": "speed", "speed": 4}                              {"do": "pause"}      {"do": "go"}
     {"do": "unplug", "id": "Stoppering"}                     {"do": "reset", "id": "Stoppering"}
     {"do": "plug", "id": "Stoppering", "dock": [660, 600, -90]}
+    {"do": "short", "id": "Filling"}                         (its next fill comes out short)
     {"do": "add", "module": {"id": "Capping 2", "kind": "capping", "dock": ..., "seconds": 9.4, "spread": 0.45}}
 
 It says a JSON line at a time what is new up to ``t`` (s since the batch began), some five a second: ``units`` (the vials
@@ -188,7 +189,7 @@ class Live:
             self._anchor(min(self.from_sim + passed, due))
             self.speed, self.paused = speed if what == "speed" else self.speed, {"pause": True, "go": False}.get(what, self.paused)
             return False
-        acts = {"unplug": self.unplug, "plug": self.plug, "reset": self.reset, "add": self.add, "field": self.follow,
+        acts = {"unplug": self.unplug, "plug": self.plug, "reset": self.reset, "add": self.add, "short": self.short, "field": self.follow,
                 "answer": self._answered}
         if what not in acts:
             self.say(f"no such order: {what!r}", wrong=True)
@@ -329,13 +330,18 @@ class Live:
             self._up(name)
         self._note(name)
 
+    async def short(self, order: dict) -> None:
+        name = self._of(order)
+        if self.stage.module_of[name]["kind"] != "filling" or self.stage.module_of[name].get("source") == REAL:
+            raise ValueError(f"{order['id']} is no simulated filling module")
+        self.stage.short_next.add(name)
+
     async def add(self, order: dict) -> None:
         """A module the line did not have: its agent starts, and it goes on as one plugged in."""
         from aaspire_mas.supervisor import PERMANENT, Child
 
         from . import SkillResource, planned_line, speaking_as
-        from .resource import Skill
-        from .simulate import SKILLS, _agent, problem
+        from .simulate import SKILLS, _agent, problem, skill_of
         stage, m = self.stage, order.get("module")
         there = [m2 for a, m2 in stage.module_of.items() if self._here(a) or a in self.starting]
         if why := problem({**stage.line, "recipe": [k for k in SKILLS if k in {x.get("kind") for x in [*there, m]
@@ -347,7 +353,7 @@ class Live:
         dock = self._dock(name, m, m["dock"])
 
         def make(previous):
-            agent = SkillResource(name, [Skill(SKILLS[m["kind"]], m["seconds"])], None if previous is None else previous.dock,
+            agent = SkillResource(name, [skill_of(m)], None if previous is None else previous.dock,
                                   None if previous is None else previous.module, changeover=planned_line.CHANGEOVER_S)
             agent.connected = False if previous is None else previous.connected
             agent.waits_for_reset = True if previous is None else previous.waits_for_reset
