@@ -100,16 +100,15 @@ def refusal(reasons: list[str], busy: bool = False) -> list[dict]:
 
 
 def plan_skill(module: dict, components: list[dict], required: dict) -> tuple[dict, str]:
-    """modplan: the skill the module lacks for ``required``, planned and described, the module's
-    capabilities derived anew (as the skill service's plan with ``write``). NoPlan if there is none."""
-    from modplan.compose import compose
-    from modreg.match import local, read, values
-    from modreg.offer import capabilities
+    """The skill the module lacks for ``required``, planned and described, the module's capabilities derived anew, the
+    way the central order manager does it (``modreg.adapt``): the capability states the product's values the skill was
+    planned for, so a product with others is not run with it. NoSkill if there is none, with why."""
+    from modreg import adapt
+    from modreg.match import read
     requirement = read(required)
-    if requirement is None or not requirement.meanings:
+    if requirement is None:
         raise ValueError("the requirement names no capability")
-    composed = compose(module, components, local(requirement.meanings[0]), values(requirement))
-    return capabilities(composed.module, components), composed.name
+    return adapt.plan_skill(module, components, requirement)
 
 
 def capability_keys(module: dict, address: str) -> list[str]:
@@ -375,7 +374,7 @@ class ResourceAgent(Stocked, Moduled, Docked, Agent):
                 self.note(f"planned {found[1]}")
             except OSError as e:                         # the AAS server away, say: no answer yet, planned when asked again
                 self.note(f"not planned: {type(e).__name__}: {e}")
-            except Exception as e:                       # noqa: BLE001 (NoPlan and the planner's errors: why)
+            except Exception as e:                       # noqa: BLE001 (NoSkill and the planner's errors: why)
                 self._plans[key] = f"{type(e).__name__}: {e}"
             finally:
                 self._planning.pop(key, None)

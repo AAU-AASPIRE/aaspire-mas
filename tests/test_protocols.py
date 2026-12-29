@@ -296,8 +296,29 @@ def test_modplan_plans_the_missing_skill_or_says_why_not(line):
     bounded, bare = found["bounded"][0], found["bare"][0]
     assert "planned PlannedBottomUpFilling" in log
     assert bounded.kind == "AfterReconfiguration" and not bounded.reasons, bounded.reasons
-    assert bare.kind == "CannotDo" and any("no skill planned: NoPlan" in r for r in bare.reasons), bare.reasons
+    assert bare.kind == "CannotDo" and any("no skill planned: NoSkill" in r for r in bare.reasons), bare.reasons
     assert unchanged                                                     # a quote created nothing
+
+
+def test_a_skill_planned_for_one_syringe_is_not_offered_for_another(line):
+    """What an agent plans rests on the product's sizes. Its capability states them, as when the central control plans it,
+    so the same module gets another skill for a syringe with another rim, and keeps the first for the first."""
+    from modsync.aasjson import parts, submodel
+    from aaspire_mas.line.aas import Refusal, offer, request
+    from aaspire_mas.line.resource import plan_skill
+    module = line[0]["FillingModule"]
+    mine = {n.get("globalAssetId") for n in parts(submodel(module, "HierarchicalStructures"))}
+    components = [e for e in example_line.components().values()
+                  if e["assetAdministrationShells"][0]["assetInformation"].get("globalAssetId") in mine]
+    lower = {**SYRINGE, "RimHeight": (65.0, "mm")}
+    planned, first = plan_skill(module, components, request("BottomUpFilling", SYRINGE))
+    assert offer(planned, request("BottomUpFilling", SYRINGE)).skill == first
+    refused = offer(planned, request("BottomUpFilling", lower))
+    assert isinstance(refused, Refusal) and any("RimHeight" in reason for reason in refused), refused
+    both, second = plan_skill(planned, components, request("BottomUpFilling", lower))
+    assert second != first
+    assert offer(both, request("BottomUpFilling", SYRINGE)).skill == first
+    assert offer(both, request("BottomUpFilling", lower)).skill == second
 
 
 def test_a_resource_serving_two_keys_of_one_call_answers_it_once(line):
