@@ -13,7 +13,11 @@ time. Nothing real moves, and nothing reaches the line's router. ``aaspire_mas.s
 mean and standard deviation; ``faultEvery``: its module aborts before a step once in so many (0: never) and is recovered
 by a person after ``repair`` s; ``times``: a measured run's step times, taken in turn instead; ``reject``: the share of
 vials the inspection does not pass; ``short``: the share of fills (top-ups too) that come out 7 to 40 % short: the vial is
-topped up, twice at most, then rejected (``line.judged``). ``motion``: mm and rad; ``overhead``: what a move takes on the table beyond its
+topped up, twice at most, then rejected (``line.judged``). ``stock``: what the modules of a kind keep of what their steps
+use up, by kind, {"capacity": 7, "low": 2} (none given: it never runs out), and ``refill``: who refills it, bidding for each
+refill (``protocols.refill``): {"by": [{"id": "Operator", "reach": 120, "service": 20, "price": 60}], "ahead": true} (``reach``:
+the median s until they are at the line; ``price``: of a trip, in s of a module standing still; ``ahead`` false: called at the
+low mark only). ``motion``: mm and rad; ``overhead``: what a move takes on the table beyond its
 motion (0.1 s: fitted to the real run of 22 Dec 2026). ``network``: how long messages take, [median, 95th percentile] in
 s (``answers``: a question to every agent, and each answer; ``orders``: one agent to another; ``think``: a plan made),
 and the share lost. Simulated time stands still while the agents compute, so their thinking is in ``think`` only.
@@ -43,11 +47,13 @@ from ..protocols.fill import TOP_UP, WEIGHT, Fill, of_product
 FILL = Fill(2.0, 1.9, 2.1)            # what the simulated product asks of its fill: 2 mL, 0.1 g off at most (aas-model's Vial2mL)
 FLOW = 1.0                            # mL/s (aseptic-line's filling.yaml)
 SKILLS = {"filling": "Fill", "stoppering": "Stopper", "capping": "Cap", "inspection": "Inspect"}
+STOCK = {"filling": "Doses", "stoppering": "Stoppers", "capping": "Caps", "inspection": "Images"}
 COLUMNS, ROWS, TILE = 3, 4, 240
 ENDS = {"Infeed": (120, 120, None), "Outfeed": (600, 120, None)}
 REJECT = (600, 840, None)              # KUKA5's corner: where a vial that did not pass goes
 MOTION = {"speed": 500, "accel": 2000, "turnSpeed": 3, "turnAccel": 10, "overhead": 0.1}
 NETWORK = {"answers": [0.0, 0.0], "orders": [0.0, 0.0], "think": [0.0, 0.0], "loss": 0.0}
+REFILLER = {"reach": 120.0, "service": 20.0, "price": 60.0}
 POLICIES = ("earliest-finish", "nearest", "fastest", "least-loaded")
 RULES = ("state", "fifo")
 STILL_S = 180.0                       # simulated seconds in which no vial gets on (repairs aside): the line is stuck
@@ -101,6 +107,24 @@ def problem(line) -> str:
         return "reject and short: a share, 0 to 1"
     if line.get("policy", POLICIES[0]) not in POLICIES or line.get("rule", RULES[0]) not in RULES:
         return f"policy: {', '.join(POLICIES)}; rule: {', '.join(RULES)}"
+    stock, refill = line.get("stock", {}), line.get("refill", {})
+    if not isinstance(stock, dict) or any(k not in SKILLS or not isinstance(s, dict) for k, s in stock.items()):
+        return "stock: by the modules' kind, {capacity, low}"
+    for kind, s in stock.items():
+        if not all(isinstance(s.get(k, 0), int) for k in ("capacity", "low")) or not number(s.get("capacity"), 1, 1000) or \
+                not number(s.get("low", 0), 0, s["capacity"] - 1):
+            return f"the stock of {kind}: a capacity of 1 to 1000, and a low mark below it"
+    if not isinstance(refill, dict) or not isinstance(refill.get("by", []), list) or not isinstance(refill.get("ahead", True), bool):
+        return "refill: {by, ahead}"
+    helpers = refill.get("by", [])
+    if len(helpers) > 4 or not all(isinstance(h, dict) and isinstance(h.get("id"), str) and 0 < len(h["id"]) <= 40 for h in helpers):
+        return "up to four who refill, each with an id"
+    if len({_agent(h["id"]) for h in helpers} | {_agent(m["id"]) for m in modules} | {"infeed", "outfeed", "reject", "transport"}) < \
+            len(helpers) + len(modules) + 4:
+        return "one who refills has the id of another, or of a part of the line"
+    for h in helpers:
+        if not number(h.get("reach", 120), 1, 3600) or not number(h.get("service", 20), 1, 600) or not number(h.get("price", 60), 0, 3600):
+            return f"{h['id']}: there in 1 to 3600 s, 1 to 600 s at a module, at a price of 0 to 3600"
     motion, network = line.get("motion", {}), line.get("network", {})
     if not isinstance(motion, dict) or not isinstance(network, dict):
         return "motion and network are objects"
@@ -125,6 +149,16 @@ def skill_of(m: dict):
     from .resource import Skill
     dose = {"volume": FILL.volume, "flow": FLOW} if m["kind"] == "filling" else {}
     return Skill(SKILLS[m["kind"]], m["seconds"], **dose)
+
+
+def keep(agent, m: dict, line: dict) -> None:
+    """A module's stock, and how it asks for refills, as the line says."""
+    from ..protocols.refill import Asks
+    from ..protocols.stock import Stock
+    if (kept := line.get("stock", {}).get(m["kind"])) is not None:
+        agent.stocks = {STOCK[m["kind"]]: Stock(STOCK[m["kind"]], kept["capacity"], low=kept.get("low", 0))}
+        if line.get("refill", {}).get("by"):
+            agent.asks = Asks(ahead=line["refill"].get("ahead", True))
 
 
 def delay(rng: random.Random, spec) -> float:
@@ -256,9 +290,11 @@ def one(line: dict, seed: int, log: bool = False, wall: float | None = None, liv
     from aaspire_mas.governance import order as give_order
     from aaspire_mas.line.judged import Judged
     from aaspire_mas.protocols.modules import ABORTED, RECOVER
+    from aaspire_mas.protocols.refill import Refiller
+    from aaspire_mas.supervisor import PERMANENT, Child
     from aaspire_mas.trace import Chain, MemoryTracer
 
-    from . import RecipeProduct, Settings, Skill, Step, order, planar_port, planned_line  # noqa: F401  (planar_port finds planar)
+    from . import RecipeProduct, Settings, Skill, Step, order, planar_port, planned_line, speaking_as  # noqa: F401  (planar_port finds planar)
     from .resource import StepFailed
     from planar.autolayout import lay_out, standing
     from planar.layout import Layout
@@ -284,8 +320,9 @@ def one(line: dict, seed: int, log: bool = False, wall: float | None = None, liv
         return failed(seed, "; ".join(f"{name}: {why}" for name, why in laid.left_out.items()))
 
     module_of = {_agent(m["id"]): m for m in modules}
-    names = {**{a: m["id"] for a, m in module_of.items()}, "infeed": "Loading", "outfeed": "Unloading", "reject": "Rejecting",
-             "transport": "Table"}
+    helpers = {_agent(h["id"]): {**REFILLER, **h} for h in line.get("refill", {}).get("by", [])}
+    names = {**{a: h["id"] for a, h in helpers.items()}, **{a: m["id"] for a, m in module_of.items()},
+             "infeed": "Loading", "outfeed": "Unloading", "reject": "Rejecting", "transport": "Table"}
     planned_line.routes = lambda table: laid.spec
     planned_line.AGENTS = {**{a: m["id"] for a, m in module_of.items()}, **({"reject": "Reject"} if bin_ else {})}
     planned_line.LAB_SKILLS = {**{a: [skill_of(m)] for a, m in module_of.items()},
@@ -321,7 +358,8 @@ def one(line: dict, seed: int, log: bool = False, wall: float | None = None, liv
             stage = SimpleNamespace(
                 line=line, seed=seed, log=log, clock=clock, planned=planned, runtime=runtime, driver=driver, transport=transport,
                 faults=faults, away=[], cut=[], names=names, motion=motion, laid=laid, stand=stand, module_of=module_of,
-                tasks=tasks, behave=None, batch=None, began=None, short_next=set())
+                tasks=tasks, behave=None, batch=None, began=None, short_next=set(),
+                helpers={})
 
             def behave(name: str, agent) -> None:
                 """The module's steps vary, fail and judge as the line says; what the agent quotes stays the mean."""
@@ -356,6 +394,13 @@ def one(line: dict, seed: int, log: bool = False, wall: float | None = None, liv
                     return results
                 agent.execute = execute
 
+            for name, m in module_of.items():
+                keep(planned.line.resources[name], m, line)
+                await planned.line.resources[name].start_asking()
+            for name, h in helpers.items():
+                stage.helpers[name] = await planned.line.supervisor.supervise(Child(name, lambda _, n=name, h=h: speaking_as(
+                    Refiller(n, h["reach"], h["service"], h["price"], varies=lambda s, r=streams(f"{n} refills"):
+                             s * math.exp(r.gauss(0, 1) * math.log(1.6) / 1.645)), planned_line.aas_id(n)), PERMANENT))
             if live is not None:
                 await live.prepare(stage)
             for name, agent in planned.line.resources.items():
@@ -387,7 +432,7 @@ def one(line: dict, seed: int, log: bool = False, wall: float | None = None, liv
                 except asyncio.TimeoutError:
                     pass
                 now, on = clock.now(), [(len(u.history), u.docked_at) for u in batch.units]
-                if on != seen or any(f["t1"] > now for f in faults):
+                if on != seen or any(f["t1"] > now for f in faults) or any(a.trip for a in stage.helpers.values()):
                     seen, since = on, now
                 if live is not None:
                     live.still(now - since)
@@ -475,6 +520,28 @@ class Told:
                for c in run.cut if c["at"] == agent],
             key=lambda s: s["t0"])
 
+    def refills(self) -> dict:
+        """Who refilled what: the trips to the line, each stay at a module (which stands still for it), and how long each module
+        that keeps a stock stood without."""
+        at, run = self.at, self.run
+        kept = {a: run.planned.line.resources[a] for a in run.module_of}
+        return {"trips": sum(bool(t["modules"]) for h in run.helpers.values() for t in h.trips),
+                "stays": sorted(({"at": run.names[a], "stock": r["stock"], "by": run.names.get(r["by"], r["by"]), "t0": at(r["t0"]),
+                                  "t1": at(r["t1"])} for a, agent in kept.items() for r in agent.refills), key=lambda r: r["t0"]),
+                "empty": {run.names[a]: round(sum((b or run.clock.now()) - t for spans in agent.stood_empty.values() for t, b in spans), 1)
+                          for a, agent in kept.items() if agent.stocks}}
+
+    def stocks(self) -> list[dict]:
+        """What each module has left now, and who comes to refill it."""
+        found = []
+        for agent, m in self.run.module_of.items():
+            for s in self.run.planned.line.resources[agent].stock_state().values():
+                coming = s.get("coming")
+                found.append({"id": m["id"], "stock": s["name"], "left": s["left"], "capacity": s["capacity"], "low": s["low"],
+                              **({"coming": {"by": self.run.names.get(coming["by"], coming["by"]), "at": self.at(coming["at"])}}
+                                 if coming else {})})
+        return found
+
     def n_of(self) -> dict:
         return {u.unit: n for n, u in enumerate(self.run.batch.units, 1)}
 
@@ -533,6 +600,8 @@ class Told:
             "parts": {k: mean(k) for k in ("work", "handling", "move", "wait", "talk")},
             "modules": used, "messages": self.messages, "problems": list(laid.problems),
             "agents": {**self.decided, "collisions": len(run.driver.collisions)}}
+        if line.get("stock"):
+            found["refills"] = self.refills()
         if run.log:
             found["log"] = {
                 "docks": self.docks(), "units": units,

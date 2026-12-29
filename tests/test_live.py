@@ -194,3 +194,15 @@ def test_the_service_runs_one_for_each_that_watches_and_ends_it_with_the_connect
         finally:
             await runner.cleanup()
     asyncio.run(main())
+
+
+def test_the_stocks_and_who_comes_are_told_and_a_person_may_be_there_first():
+    line = {**LINE, "stock": {"capping": {"capacity": 3, "low": 2}}, "refill": {"by": [{"id": "Operator", "reach": 400}]}}
+    comes = lambda row: any("coming" in s for s in row.get("stocks", []))       # noqa: E731
+    rows = live_run(line, [(comes, {"do": "refill", "id": "Capping"})], speed=20)
+    result = rows[-1]["result"]
+    assert result["ok"] and result["refills"]["empty"] == {"Capping": 0} and result["refills"]["stays"] == []
+    told = [s for row in rows for s in row.get("stocks", []) if s["id"] == "Capping"]
+    assert told[0]["left"] == 3 and {s["coming"]["by"] for s in told if "coming" in s} == {"Operator"}
+    at = next(i for i, s in enumerate(told) if "coming" in s)
+    assert any(s["left"] == 3 and "coming" not in s for s in told[at:])

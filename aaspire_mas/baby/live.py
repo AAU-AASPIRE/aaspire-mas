@@ -13,12 +13,14 @@ order:
     {"do": "unplug", "id": "Stoppering"}                     {"do": "reset", "id": "Stoppering"}
     {"do": "plug", "id": "Stoppering", "dock": [660, 600, -90]}
     {"do": "short", "id": "Filling"}                         (its next fill comes out short)
+    {"do": "refill", "id": "Capping"}                        (by the person, at once; whoever was coming is told)
     {"do": "add", "module": {"id": "Capping 2", "kind": "capping", "dock": ..., "seconds": 9.4, "spread": 0.45}}
 
 It says a JSON line at a time what is new up to ``t`` (s since the batch began), some five a second: ``units`` (the vials
 that changed, whole), ``moduleSteps`` (the modules whose steps changed, with all their steps), ``moves`` ([shuttle, which one of
 its moves, the move]: the last one is given again when it is stopped), ``messages``, ``modules`` (each change of a module:
-``t``, ``id``, ``state``, ``dock``), ``docks`` (the layout's, once it is another), ``counts``, ``said`` (to the person). What is
+``t``, ``id``, ``state``, ``dock``), ``stocks`` (what each module that keeps a stock has left, and who ``coming``: all of them,
+when one changed), ``refills`` (each stay at a module to refill it, all of them), ``docks`` (the layout's, once it is another), ``counts``, ``said`` (to the person). What is
 under way is told with the end it will have if nothing comes between (``open``). The first line is {"began": ...}, the last
 {"result": ...}: the run as ``simulate.one`` gives one, with ``log.modules`` beside it. Undisturbed it is the run that the
 same line and seed give without anybody watching.
@@ -189,7 +191,8 @@ class Live:
             self._anchor(min(self.from_sim + passed, due))
             self.speed, self.paused = speed if what == "speed" else self.speed, {"pause": True, "go": False}.get(what, self.paused)
             return False
-        acts = {"unplug": self.unplug, "plug": self.plug, "reset": self.reset, "add": self.add, "short": self.short, "field": self.follow,
+        acts = {"unplug": self.unplug, "plug": self.plug, "reset": self.reset, "add": self.add, "short": self.short, "refill": self.refill,
+                "field": self.follow,
                 "answer": self._answered}
         if what not in acts:
             self.say(f"no such order: {what!r}", wrong=True)
@@ -336,12 +339,20 @@ class Live:
             raise ValueError(f"{order['id']} is no simulated filling module")
         self.stage.short_next.add(name)
 
+    async def refill(self, order: dict) -> None:
+        """The person watching refills the module, whoever was coming."""
+        from aaspire_mas.governance import order as give_order
+        from aaspire_mas.protocols.stock import REFILL
+        name = self._of(order)
+        for stock in list(self._agent(name).stocks):
+            await give_order(self.stage.transport, name, REFILL, by="operator", why="refilled by hand", stock=stock)
+
     async def add(self, order: dict) -> None:
         """A module the line did not have: its agent starts, and it goes on as one plugged in."""
         from aaspire_mas.supervisor import PERMANENT, Child
 
         from . import SkillResource, planned_line, speaking_as
-        from .simulate import SKILLS, _agent, problem, skill_of
+        from .simulate import SKILLS, _agent, keep, problem, skill_of
         stage, m = self.stage, order.get("module")
         there = [m2 for a, m2 in stage.module_of.items() if self._here(a) or a in self.starting]
         if why := problem({**stage.line, "recipe": [k for k in SKILLS if k in {x.get("kind") for x in [*there, m]
@@ -357,6 +368,9 @@ class Live:
                                   None if previous is None else previous.module, changeover=planned_line.CHANGEOVER_S)
             agent.connected = False if previous is None else previous.connected
             agent.waits_for_reset = True if previous is None else previous.waits_for_reset
+            keep(agent, m, stage.line)
+            if previous is not None:
+                agent.stocks = previous.stocks
             return speaking_as(agent, planned_line.aas_id(f"{name}Module"))
         agent = await stage.planned.line.supervisor.supervise(Child(name, make, PERMANENT))
         if agent is None:
@@ -613,14 +627,18 @@ class Live:
         modules = self.modules[before["modules"]:]
         before["modules"] = len(self.modules)
         docks, counts = told.docks(), {**told.decided, "messages": told.messages}
+        stocks, stays = (told.stocks(), told.refills()["stays"]) if stage.line.get("stock") else ([], [])
         for name, found in (("units", units), ("moduleSteps", module_steps), ("moves", moves), ("messages", messages),
                             ("modules", modules), ("docks", docks if docks != before["docks"] else None),
+                            ("stocks", stocks if stocks != before.get("stocks", []) else None),
+                            ("refills", stays if stays != before.get("refills", []) else None),
                             ("counts", counts if counts != before["counts"] else None), ("said", self.said), ("real", self.news)):
             if found:
                 row[name] = found
         if "docks" in row:
             row["problems"] = list(stage.laid.problems)
         before["docks"], before["counts"], self.said, self.news = docks, counts, [], []
+        before["stocks"], before["refills"] = stocks, stays
         self.tell(row)
 
     def _on_table(self, found: list) -> tuple:
