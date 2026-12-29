@@ -98,7 +98,7 @@ def test_a_fault_while_running_is_broadcast_the_units_go_elsewhere_and_a_person_
     assert [e["by"] for e in tracer.where(agent="filler-1", kind="control", accepted=True)] == ["operator"]
 
 
-def test_a_module_that_leaves_execute_during_a_step_fails_the_step_and_the_unit_goes_elsewhere():
+def test_a_module_that_leaves_execute_during_a_step_sends_the_unit_to_quarantine_not_to_be_filled_again():
     async def main():
         async with Runtime(tracer=MemoryTracer()):
             modules = {"filler-1": [Skill("Fill", 4.0)], "filler-2": [Skill("Fill", 6.0)]}
@@ -109,8 +109,8 @@ def test_a_module_that_leaves_execute_during_a_step_fails_the_step_and_the_unit_
             await batch.done.wait()
             return batch.units[0], line
     unit, line = run(main(), SimClock())
-    assert [(d.resource, d.outcome) for d in unit.history] == [("filler-1", "failed"), ("filler-2", "done")]
-    assert "left Execute" in unit.history[0].detail
+    assert [(d.resource, d.outcome) for d in unit.history] == [("filler-1", "quarantine")]
+    assert "left Execute" in unit.history[0].detail and unit.quarantined and not line.resources["filler-2"].runs
     assert line.resources["filler-1"].module_state == STOPPED and not line.resources["filler-1"].module_ok
 
 

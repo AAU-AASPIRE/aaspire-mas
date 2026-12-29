@@ -54,7 +54,7 @@ from aaspire_mas.agent import NOTHING
 from aaspire_mas.message import I40Message
 from aaspire_mas.protocols import bidding as b
 from aaspire_mas.protocols import quotes
-from aaspire_mas.protocols.cnp import Awards, Calls, serve_calls
+from aaspire_mas.protocols.cnp import Awards, Calls, serve_calls, serve_work, under_way
 from aaspire_mas.protocols.events import RELEASED, Events
 from aaspire_mas.protocols.modules import (ABORT, LINE_HALTED, PRODUCTION, RECOVER, SET_MODE, STOP_MODULE, UNIT_MODES,
                                            kept_line)
@@ -214,6 +214,7 @@ class TransportAgent(Agent):
         for behaviour in (Calls(), Awards(), Tick(self.period), Released()):
             self.add_behaviour(behaviour)
         await serve_calls(self, self.key())
+        await serve_work(self)
         # (with those kept from before: units released while it was away; one it does not carry is passed over)
         self._released = await self.events.subscribe(RELEASED, history=True)
         self.publishes(f"events/{SHUTTLE_FAULT}/{self.address}", f"events/{DOCK_BLOCKED}/{self.address}",
@@ -487,7 +488,8 @@ class TransportAgent(Agent):
         if shuttle in self.to_clear and shuttle not in self.out:       # a person took its unit off
             if shuttle in self.letting_go:                    # still at the dock where its unit was released
                 module = await self._at_work(shuttle)
-                if module and module in await self.runtime.transport.alive_names():
+                if module and module in await self.runtime.transport.alive_names() \
+                        and not (await self._state_of(module) or {}).get("unconfirmed"):    # (that a person says)
                     return f"{module} is still at work on shuttle {shuttle}"
                 await self._park(shuttle)                     # (nobody there to say it is done: the person has looked)
                 self.letting_go.pop(shuttle, None)
@@ -607,16 +609,23 @@ class TransportAgent(Agent):
         self.performing[unit] = (accept, dock)
         self.was_held.discard(unit)
         ended = self._leg(unit, dock)                      # (before the table is told: an abort meanwhile ends it)
-        try:
+
+        async def hand_over() -> None:
             await self._table(self.port.go, shuttle, self.clock.now())      # held at a dock: it leaves now
             if not ended.done():
                 await self._table(self.port.submit, shuttle, priority_key, legs, INFEED, self.clock.now())
+        handing = asyncio.ensure_future(hand_over())
+        try:
+            await asyncio.shield(handing)
+        except asyncio.CancelledError:                     # the agent stopped: handed over all the same, or no leg at all
+            await asyncio.wait({handing})
+            self.legs.pop(unit, None)
+            if handing.exception() is not None:            # (its unit hears that nobody knows of it, and asks again)
+                self._no_leg(unit)
+            raise                                          # (its next incarnation answers)
         except Exception:                                  # the table did not take it: no leg
             ended.cancel()
             self._no_leg(unit)
-            raise
-        except asyncio.CancelledError:                     # (the agent stopped: its next incarnation answers)
-            self.legs.pop(unit, None)
             raise
         self.trace("table", event="leg", unit=unit, shuttle=shuttle, to=to, dock=dock)
         return await self._there(unit, dock, ended)
@@ -698,11 +707,15 @@ class TransportAgent(Agent):
     async def _answer_when_there(self, unit: str, accept: I40Message, dock: str) -> None:
         """A leg its last incarnation accepted: answered on the same conversation when it ends."""
         self.performing[unit] = (accept, dock)
+        under_way(self).add(accept.conversation)
         try:
             answer = accept.answer(b.DONE, await self._there(unit, dock, self._leg(unit, dock)), b.PROVIDER)
         except Exception as e:  # noqa: BLE001 (the unit is told why)
             answer = accept.answer(b.FAILED, _reason(f"{type(e).__name__}: {e}"), b.PROVIDER)
-        await self.send(answer)
+        try:
+            await self.send(answer)
+        finally:
+            under_way(self).discard(accept.conversation)
 
     def _end(self, unit: str | None, dock: str | None = None, error: str | None = None) -> None:
         """A unit's leg ended: there (its dock reached), or failed."""
@@ -775,19 +788,25 @@ class TransportAgent(Agent):
 
     async def _at_work(self, shuttle: int) -> str | None:
         """The module whose dock this shuttle is held at, while it says (``resource/<agent>/state``) that it is carrying out
-        a step: the shuttle stays, whatever its unit wants or has become of it (its agent crashed, say: the needle may
-        be down). A module's agent says it is done before the unit is told."""
+        a step, or that one was cut off and the module is not seen at rest yet (its own agent crashed, or lost it), or
+        while nothing is known of it: the shuttle stays, whatever its unit wants or has become of it (its agent crashed,
+        say: the needle may be down). A module's agent says it is done before the unit is told."""
         held = getattr(self.port, "docked", {}).get(shuttle)
         agent = self.agents.get(held[1][1]) if held else None
         if agent is None:
             return None
+        state = await self._state_of(agent)
+        return agent if state is None or state.get("busy") or state.get("doing") or state.get("unconfirmed") else None
+
+    async def _state_of(self, agent: str) -> dict | None:
+        """What a module's agent said last of its module; None: not known."""
         try:
             kept = await self.runtime.transport.latest(f"resource/{agent}/state")
-            state = json.loads(kept[0].payload) if kept else {}
-            return agent if state.get("busy") or state.get("doing") else None
-        except (ValueError, AttributeError, OSError, RuntimeError) as e:
+            state = json.loads(kept[0].payload) if kept else None
+        except (ValueError, OSError, RuntimeError) as e:
             self.trace("error", where="at work", error=f"{agent}'s state was not read: {type(e).__name__}: {e}")
             return None
+        return state if isinstance(state, dict) else None
 
     async def _let_go(self) -> None:
         """The shuttles whose unit was released sent off; one a module is still at work on, or that the table does not take

@@ -44,7 +44,7 @@ from aaspire_mas.agent import NOTHING
 from aaspire_mas.governance import PAUSE, QUARANTINE
 from aaspire_mas.protocols import bidding as b
 from aaspire_mas.protocols.bookings import BOOKING, REQUESTER as BOOKING_REQUESTER
-from aaspire_mas.protocols.cnp import Initiator, LateProposals, Round
+from aaspire_mas.protocols.cnp import Initiator, LateProposals, Round, in_question
 from aaspire_mas.protocols.events import (DOWN, LATE, PLAN_CHANGED, RECONFIGURED, RELEASED, RELOCATED, STEP_FAILED,
                                           SUSPECTED, Events)
 from aaspire_mas.protocols.modules import MODULE_FAULT, MODULE_STATE, follow_line
@@ -333,6 +333,13 @@ class RecipeProduct(Agent):
                                  detail=f"done with {head.task.id}")
                     self.trace("step", event="covered", step=step, resource=head.agent, by=head.task.id)
                 await self.judged(head.task, done)
+            elif done.outcome == "quarantine":             # begun, and how it ended nobody knows: not done again (D17)
+                self.quarantined = f"{done.step} in question: {done.detail}"
+                self.decide("quarantine", done.step, alternatives=["do it again", "quarantine"], resource=done.resource,
+                            criteria="a step begun whose end is not known: the unit's state is unconfirmed (D17)",
+                            why=done.detail)
+                self.planner.done()
+                return
             else:
                 left_out = self.planner.left_out.setdefault(head.task.id, set())
                 left_out.add(head.agent)
@@ -407,7 +414,7 @@ class RecipeProduct(Agent):
             result = await round_.result(settings.step_seconds)
             done = Done(task.id, "failed", slot.agent, start)
             if result is None:
-                done.detail = "no result in time"
+                done.outcome, done.detail = "quarantine", f"{slot.agent} gave no result"
                 await self.events.publish(SUSPECTED, resource=slot.agent, step=task.id)
             elif result.type == b.DONE:
                 done.outcome = "done"
@@ -416,6 +423,8 @@ class RecipeProduct(Agent):
                                         for r in result.elements for c in r.get("value", []))
             else:
                 done.detail = "; ".join(t["text"] for e in result.elements for t in e.get("value", []) if isinstance(t, dict))
+                if in_question(result):
+                    done.outcome = "quarantine"
             done.end = clock.now()
             self.trace("step", event=done.outcome, node=task.id, resource=slot.agent,
                        **({"detail": done.detail} if done.detail else {}))
@@ -451,7 +460,8 @@ class RecipeProduct(Agent):
     @property
     def begun(self) -> bool:
         """Whether a module began a step on it (its loading, say), however that ended."""
-        return bool(self.current or self.in_question or any(d.outcome in ("done", "failed") for d in self.history))
+        return bool(self.current or self.in_question or any(d.outcome in ("done", "failed") or (d.outcome == "quarantine" and d.resource)
+                                                             for d in self.history))
 
     @property
     def unloaded(self) -> bool:
@@ -473,7 +483,7 @@ class RecipeProduct(Agent):
         outcome = "quarantine" if self.quarantined and not self.complete else "rejected" if self.rejected \
             else "done" if self.complete else "failed"
         for d in self.history:                            # what kept it from its steps: deviations of its own
-            if d.outcome in ("nobody", "quarantine"):
+            if d.outcome == "nobody" or (d.outcome == "quarantine" and not d.resource):    # (else its step says it)
                 units.record(self, units.DEVIATION, what=d.outcome, node=d.step, detail=d.detail)
         units.record(self, units.RELEASED, outcome=outcome)    # its own AAS sealed
         await self.events.publish(RELEASED, unit=self.unit, outcome=outcome,

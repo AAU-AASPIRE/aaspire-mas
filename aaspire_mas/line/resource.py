@@ -54,11 +54,11 @@ from aaspire_mas.protocols import bidding as i40
 from aaspire_mas.protocols import bookings, quotes
 from aaspire_mas.protocols.bookings import (BOOKING, DONE as BOOKING_DONE, FAILED as BOOKING_FAILED, STARTED, fit,
                                             BookingList, Bookings, answer as answer_booking)
-from aaspire_mas.protocols.cnp import Awards, Calls, serve_calls
+from aaspire_mas.protocols.cnp import Awards, Calls, InQuestion, serve_calls, serve_work
 from aaspire_mas.protocols.events import RECONFIGURED, RELOCATED, STEP_FAILED, Events
-from aaspire_mas.governance import PUT_BACK, TAKE_OUT
+from aaspire_mas.governance import PAUSE, PUT_BACK, TAKE_OUT
 from aaspire_mas.protocols.planning import timing_of
-from aaspire_mas.protocols.modules import (ABORT, MODULE_FAULT, MODULE_STATE, RECOVER, SET_MODE, STOP_MODULE, ModuleWatch,
+from aaspire_mas.protocols.modules import (ABORT, MODULE_FAULT, MODULE_STATE, RECOVER, RELEASE_MODULE, SET_MODE, STOP_MODULE, ModuleWatch,
                                            Moduled, SimulatedModule, name as state_name)
 from aaspire_mas.protocols.stock import REFILL, RESTOCKED, SET_STOCK, Stocked
 from aaspire_mas.protocols.timing import SkillTiming
@@ -142,7 +142,7 @@ class ResourceAgent(Stocked, Moduled, Docked, Agent):
     kind = "resource"
     protocols = ((i40.BIDDING, ROLE), (QUOTING, quotes.PROVIDER), (BOOKING, bookings.PROVIDER))
     controls = Agent.controls + (TAKE_OUT, PUT_BACK, RECOVER, ABORT, STOP_MODULE, SET_MODE, REFILL, SET_STOCK,
-                                 RUN_SKILL)
+                                 RUN_SKILL, RELEASE_MODULE)
 
     def __init__(self, address: str, module: dict, executor_for: Callable[[dict], Executor],
                  server: str | None = None, management_host: str | None = None,
@@ -192,11 +192,34 @@ class ResourceAgent(Stocked, Moduled, Docked, Agent):
             self.note(f"no executor: {type(e).__name__}: {e}")
         self._port = self.executor if self.executor is not None and hasattr(self.executor, "bring_up") else None
         self.publishes(f"events/{MODULE_STATE}/{self.address}", f"events/{MODULE_FAULT}/{self.address}")
+        await self.cut_off_before()
         await self.start_module()
         self.keys = capability_keys(self.module, self.address)
 
     def module_port(self):
         return getattr(self, "_port", None)
+
+    def module_session(self, when: str) -> str:
+        return self.address if getattr(self.module_port(), "holds", False) else super().module_session(when)
+
+    def same_module(self, previous: "ResourceAgent") -> None:
+        """Started in the place of ``previous``: a simulated module goes on as it is, as a real one does."""
+        port = previous.module_port()
+        if isinstance(getattr(port, "module", None), SimulatedModule):
+            self._port = port
+
+    async def _let_go(self) -> None:
+        """A module it holds given free (occupied again with its next step), once no step runs."""
+        port = self.module_port()
+        if port is not None and hasattr(port, "let_go"):
+            async with self._skill:
+                await port.let_go()
+
+    async def stop(self) -> None:
+        await super().stop()
+        port = self.module_port()
+        if port is not None and hasattr(port, "close"):
+            await port.close()
 
     @property
     def executor(self) -> Executor | None:
@@ -209,6 +232,9 @@ class ResourceAgent(Stocked, Moduled, Docked, Agent):
         port = getattr(self, "_port", None)
         if new is not None and isinstance(getattr(new, "module", None), SimulatedModule)                 and isinstance(getattr(port, "module", None), SimulatedModule):
             new.module = port.module
+        elif new is not None and new is not port and getattr(port, "holds", False) and getattr(new, "holds", False):
+            port.take_over(self.module)                       # the link that holds it stays
+            new = port
         self.__dict__["_executor"] = new
 
     async def setup(self) -> None:
@@ -218,11 +244,13 @@ class ResourceAgent(Stocked, Moduled, Docked, Agent):
             await serve_calls(self, key)
         if self.can_plan:
             await serve_calls(self, f"planning/{self.address}")
+        await serve_work(self)
         await self.serve(f"resource/{self.address}/bookings", self._bookings)
         self.publishes(f"resource/{self.address}/state", f"events/{RECONFIGURED}/{self.address}",
                        f"events/{STEP_FAILED}/{self.address}", f"events/{RELOCATED}/{self.address}")
         await self.resume_stock()
         await self.publish_state()
+        self.rest_awaited()
 
     @property
     def can_plan(self) -> bool:
@@ -242,6 +270,7 @@ class ResourceAgent(Stocked, Moduled, Docked, Agent):
     async def publish_state(self) -> None:
         now = self.clock.now()
         state = {"resource": self.name, "available": self.available, "busy": self.busy, "time": now,
+                 "unconfirmed": list(self.unconfirmed) if self.unconfirmed else None,
                  "module": state_name(self.module_state) if self.module_port() else None,
                  "mode": self.unit_mode, "taken_out": self.taken_out,
                  "connected": self.connected, "waits_for_reset": self.waits_for_reset,
@@ -364,7 +393,7 @@ class ResourceAgent(Stocked, Moduled, Docked, Agent):
         if not call.elements:
             return call.answer(i40.NOT_UNDERSTOOD, [], ROLE)
         found = await self.assess(call.elements[0], call.sender, state_of(call.elements[1:]))
-        if found.offer is not None and (self.busy or self.reserved()):
+        if found.offer is not None and (self.busy or self.unconfirmed or self.reserved()):
             return call.answer(i40.REFUSE, refusal([f"{self.name} is busy with another step"], busy=True), ROLE)
         if found.offer is None:
             return call.answer(i40.REFUSE, refusal(found.reasons, found.busy), ROLE)
@@ -402,10 +431,12 @@ class ResourceAgent(Stocked, Moduled, Docked, Agent):
             quote.duration, quote.setup = own if own is not None else duration, found.setup
             # each window with the changeover on either side, so the unit's own fits between them with it
             quote.busy = [self.bookings.window(b) for b in self.bookings.blocking(now, unit, priority)]
+            if self.unconfirmed and not self.busy:           # not known when it is free: asked again soon
+                quote.busy.append((now, now + OVERRUN_SECONDS + self.bookings.changeover))
             if self.busy:                                    # the step running, longer than it was booked for too
                 quote.busy.append((now, max(self.free_at, now + OVERRUN_SECONDS) + self.bookings.changeover))
             quote.earliest = fit(quote.busy, quote.setup + quote.duration, max(after, now))
-            if self.busy or quote.earliest > max(after, now):
+            if self.busy or self.unconfirmed or quote.earliest > max(after, now):
                 quote.kind = BUSY if found.kind == READY else found.kind
         return quote
 
@@ -423,6 +454,7 @@ class ResourceAgent(Stocked, Moduled, Docked, Agent):
         aborts = self._aborts
         unit, step = accept.context.get("unit", accept.sender), accept.context.get("step", "")
         done: list[str] = []
+        begun = False
         own = self.timing.seconds(proposed.skill, expected_duration(self.module, proposed.skill, proposed.arguments)) \
             if proposed.skill else None
         self.free_at = self.clock.now() + (own or 0.0) + (0.0 if proposed.built else self.setup_seconds)
@@ -440,7 +472,9 @@ class ResourceAgent(Stocked, Moduled, Docked, Agent):
                 proposed.arguments.update(self.stock_arguments(proposed.skill, start_inputs(self.module, proposed.skill)))
                 began = self.clock.monotonic()
                 async with self._skill:
+                    begun = True
                     results = (await self.executor.run(proposed, session=accept.conversation)).results
+                    begun = False
                 took = self.clock.monotonic() - began
                 try:                                         # (the step is done: what fails from here on does not fail it)
                     results = {**results, **images(self.module, results)}    # and where the image it judged by is read
@@ -469,7 +503,14 @@ class ResourceAgent(Stocked, Moduled, Docked, Agent):
             self.bookings.mark(unit, step, BOOKING_DONE)
             self.note(f"carried out {proposed.skill or proposed.capability} for {accept.conversation}")
             return elements
+        except asyncio.CancelledError:                           # stopped or crashed: the module may go on without it
+            if begun:
+                self.unconfirmed = (str(unit), str(step))
+            raise
         except Exception as e:
+            if isinstance(e, InQuestion):
+                self.unconfirmed = (str(unit), str(step))
+                self.rest_awaited()
             self.bookings.mark(unit, step, BOOKING_FAILED)
             self.note(f"failed {proposed.skill} for {accept.conversation}: {e}")
             await self.events.publish(STEP_FAILED, skill=proposed.skill, unit=str(unit), error=f"{type(e).__name__}: {e}"[:300])
@@ -517,6 +558,11 @@ class ResourceAgent(Stocked, Moduled, Docked, Agent):
     async def control(self, action: str, arguments: dict) -> str | None:
         if action in (TAKE_OUT, PUT_BACK):
             self.available = action == PUT_BACK
+            if action == TAKE_OUT:
+                self.spawn(self._let_go(), "let go")            # (after the step under way: the order is answered now)
+        elif action == RELEASE_MODULE:
+            await self._let_go()
+            return None
         elif action == RECOVER:
             return await self.recover()
         elif action == ABORT:
@@ -532,7 +578,10 @@ class ResourceAgent(Stocked, Moduled, Docked, Agent):
         elif action == RUN_SKILL:
             return await self.on_demand(str(arguments.get("skill", "")), dict(arguments.get("arguments") or {}))
         else:
-            return await super().control(action, arguments)
+            found = await super().control(action, arguments)
+            if action == PAUSE and found is None:
+                self.spawn(self._let_go(), "let go")
+            return found
         await self._announce(self.lifecycle)
         await self.publish_state()
         return None

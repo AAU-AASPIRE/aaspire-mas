@@ -296,20 +296,20 @@ def unplugged_batch(units: int = 9, into: float = 3.0, plug_in: float = 30.0, re
     return run(main(), SimClock())
 
 
-def test_a_batch_goes_on_with_the_other_module_while_one_is_unplugged():
+def test_a_batch_goes_on_with_the_other_module_while_one_is_unplugged_but_for_the_vial_that_stood_there():
     pytest.importorskip("aaspire_mas.baby.planar_port", reason="planar-controller is not beside aaspire-mas",
                         exc_type=ImportError)
     from aaspire_mas.baby.planned_line import _routes_dir
     if not (_routes_dir() / "lab-places.json").exists():
         pytest.skip("planar-controller has no lab-places.json")
     ran = unplugged_batch()
-    assert ran["complete"] == [True] * 9 and ran["collisions"] == []
+    assert ran["complete"].count(True) == 8 and ran["collisions"] == []
     assert ran["said"] == [("away", False, False), ("back", True, False, True), ("reset", True)] and ran["ok"]
     zero = ran["began"] + ran["wall"]
     second = [(s["outcome"], s["start"] - zero) for s in ran["steps"] if s["resource"] == "stoppering2module"]
-    assert [o for o, start in second if start < ran["unplug"]] == ["failed"]       # unplugged during its step
-    failed = next(s["unit"] for s in ran["steps"] if s["outcome"] == "failed")
-    assert [s["resource"] for s in ran["steps"] if s["unit"] == failed and s["step"] == "Stoppering"] == [
-        "stoppering2module", "stopperingmodule"]                             # done by the other one
+    assert [o for o, start in second if start < ran["unplug"]] == ["quarantine"]   # unplugged during its step
+    cut_off = next(s["unit"] for s in ran["steps"] if s["outcome"] == "quarantine")
+    assert [s["resource"] for s in ran["steps"] if s["unit"] == cut_off and s["step"] == "Stoppering"] == [
+        "stoppering2module"]                                                 # not done again: its stopper may be half in
     assert not any(ran["unplug"] < start < ran["reset"] for _, start in second)    # back, not yet reset: no step
     assert "done" in [o for o, start in second if start > ran["reset"]]            # reset: it has its share again

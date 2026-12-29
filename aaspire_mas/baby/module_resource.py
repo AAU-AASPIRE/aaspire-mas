@@ -23,14 +23,17 @@ from __future__ import annotations
 import asyncio
 
 from aaspire_mas.governance import PUT_BACK, TAKE_OUT
-from aaspire_mas.protocols.modules import ModuleError
+from aaspire_mas.line.execute import end_unknown
+from aaspire_mas.protocols.modules import RELEASE_MODULE, ModuleError
 
-from .resource import Skill, SkillResource, StepFailed
+from .resource import Skill, SkillResource, StepCutOff, StepFailed
 
 PAUSE, RESUME = "pause", "resume"
 
 
 class ModuleResource(SkillResource):
+    controls = SkillResource.controls + (RELEASE_MODULE,)
+
     def __init__(self, address: str, skills: list[Skill], dock: tuple[float, float, float] | None = None,
                  module=None, changeover: float = 0.0, runtime=None):
         """``module``: a ``HeldModule`` (or what behaves as one: tests)."""
@@ -58,12 +61,18 @@ class ModuleResource(SkillResource):
     async def execute(self, skill: Skill) -> dict:
         name, with_values = self.runs_as.get(skill.name, (self.target(skill), True))
         try:
+            if not self.module.held and self.module.lost is None:       # (let go for the line's other orchestrator)
+                await self.module.occupy(self.address)
+        except (ModuleError, OSError, asyncio.TimeoutError) as e:
+            raise StepFailed(f"{skill.name} on {self.address}: {e or type(e).__name__}") from e
+        try:
             run = await self.module.run(name, skill.values if with_values else None)
         except (ModuleError, KeyError, ValueError, RuntimeError, ConnectionError, asyncio.TimeoutError) as e:
-            raise StepFailed(f"{skill.name} on {self.address}: {type(e).__name__}: {e}") from e
+            raise (StepCutOff if end_unknown(e) else StepFailed)(
+                f"{skill.name} on {self.address}: {type(e).__name__}: {e}") from e
         if not run.succeeded:
             state = {4: "Failed", 5: "Aborted"}.get(int(run.state), str(run.state))
-            raise StepFailed(f"{skill.name} ({run.skill}) ended {state} on {self.address} (ErrorID {run.error_id})")
+            raise (StepCutOff if state == "Aborted" else StepFailed)(f"{skill.name} ({run.skill}) ended {state} on {self.address} (ErrorID {run.error_id})")
         return dict(run.results)
 
     async def build(self, skill: Skill) -> None:
@@ -93,6 +102,11 @@ class ModuleResource(SkillResource):
     # Orders and stopping -------------------------------------------------------------------------------
 
     async def control(self, action: str, arguments: dict) -> str | None:
+        if action == RELEASE_MODULE:
+            if self.doing:
+                return f"{self.address} is at work"
+            await self.module.let_go()
+            return None
         found = await super().control(action, arguments)
         if found is not None:
             return found

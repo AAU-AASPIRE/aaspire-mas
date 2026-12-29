@@ -41,6 +41,11 @@ stands at it, and Reset homes its axes. It waits for a person's reset, as after 
 does one that is new to a running line. One seen in Execute all the while (only its service was away) is usable at
 once; a port that cannot see the module go (``sees_loss`` False: the DMP's series keep the last state) never says so.
 
+**A step cut off** (``unconfirmed``): its agent crashed or was stopped in the middle of it, or lost the module. The module may
+still be at work (the needle down), so its agent says so in its state, also the one that is started in its place (it reads
+the state its last incarnation left), and takes no step until the module says that no skill of it runs any more
+(``at_rest``). The table keeps the shuttle at the dock meanwhile.
+
 What reads and commands the module is the agent's executor (``ModulePort``): over OPC UA with modlink,
 through the AAS server and the DMP, or simulated (``SimulatedModule``).
 """
@@ -63,6 +68,7 @@ MODULE_STATE, MODULE_FAULT = "ModuleState", "ModuleFault"
 RECOVER = "recover"                                          # a person's order: bring it to Execute again
 ABORT = "abort"                                              # a person's order (the line aborted): abort it now
 STOP_MODULE = "stop module"                                  # the line stopped: the module to Stopped
+RELEASE_MODULE = "release module"                             # let go of a module held, for the line's other orchestrator
 SET_MODE = "set mode"                                        # the line's unit mode: {"mode": "Manual"}
 # PackML unit modes, as the modules number them (modlink.codes.UnitMode).
 PRODUCTION, MAINTENANCE, MANUAL = "Production", "Maintenance", "Manual"
@@ -126,6 +132,8 @@ class ModulePort(Protocol):
     def watch(self) -> AsyncIterator[tuple[int, str]]:                  # pragma: no cover (an interface)
         """Its state now, then each change, with what is known of why (UNREACHABLE: out of reach)."""
 
+    # Optional: after a step cut off, until no skill of the module runs any more (raises while it cannot be seen).
+    # async def at_rest(self) -> None
     # Optional: a port that has them takes the line's stop and modes.
     # async def stop(self, session: str, timeout: float) -> int: the module to Stopped; its state, or ModuleError
     # async def set_mode(self, session: str, mode: int, timeout: float) -> int: stopped, the mode set; its state
@@ -139,7 +147,26 @@ class SimulatedModule:
         self.state, self.seconds, self.start_fails, self.reachable = state, seconds, start_fails, reachable
         self.mode = UNIT_MODES[PRODUCTION]
         self.occupied_by: str | None = None
+        self.working_until: float | None = None              # a skill runs until then, whoever started it and is gone
         self._watchers: list[asyncio.Queue] = []
+
+    async def work(self, seconds: float) -> None:
+        """A skill running on it for ``seconds``: it goes on though its caller goes away."""
+        from ..clock import current
+        self.working_until = current().now() + seconds
+        await current().sleep(seconds)
+        self.working_until = None
+
+    async def at_rest(self) -> None:
+        from ..clock import current
+        while True:
+            if not self.reachable:
+                raise ModuleError("the module is not reachable", UNREACHABLE)
+            left = (self.working_until or 0.0) - current().now()
+            if self.state != EXECUTE or left <= 0:           # (out of Execute its skill has ended with it)
+                self.working_until = None
+                return
+            await current().sleep(min(left, 0.5))
 
     def _set(self, state: int, why: str = "") -> None:
         if state != self.state:
@@ -244,6 +271,7 @@ class Moduled:
     unit_mode: str = PRODUCTION                       # the line's unit mode, as the last ``set mode`` gave it
     connected: bool | None = None                      # as the registration last found it; None: nobody registers it
     waits_for_reset = False                            # connected while the line runs: brought up by a person's reset
+    unconfirmed: tuple[str, str] | None = None         # (unit, step) cut off, the module perhaps still at work on it
     _bringing_up = False
     _stopped_by_order = False                          # Stopping, Stopped: the agent's order, not a fault
     _aborts = 0                                        # aborts ordered so far: one wins over what runs meanwhile
@@ -318,6 +346,45 @@ class Moduled:
         """Taken out of the line by a person's order (``take out``): the operator's, not the line's."""
         return getattr(self, "available", True) is False and self.module_port() is not None
 
+    # A step cut off ------------------------------------------------------------------------------------
+
+    async def cut_off_before(self) -> None:
+        """At its start: the step its last incarnation left in the middle, as its state still says (that one crashed, or
+        its process died)."""
+        try:
+            kept = await self.runtime.transport.latest(f"resource/{self.address}/state")
+            state = json.loads(kept[0].payload) if kept else {}
+        except (LookupError, ValueError, OSError, RuntimeError) as e:
+            self.trace("error", where="its last state", error=f"{type(e).__name__}: {e}")
+            return
+        state = state if isinstance(state, dict) else {}
+        left = state.get("unconfirmed") or state.get("doing") or (("", "") if state.get("busy") else None)
+        if left:
+            self.unconfirmed = (str(left[0]), str(left[1]))
+
+    def rest_awaited(self) -> None:
+        """Take no step until the module is seen at rest (``unconfirmed`` set)."""
+        if self.unconfirmed is not None and not getattr(self, "_awaiting_rest", False):
+            self._awaiting_rest = True
+            self.spawn(self._until_at_rest(), "at rest")
+
+    async def _until_at_rest(self) -> None:
+        unit, step = self.unconfirmed
+        self.trace("module", event="a step cut off", about_unit=unit, about_step=step)
+        try:
+            at_rest = getattr(self.module_port(), "at_rest", None)
+            while at_rest is not None:
+                try:
+                    await at_rest()
+                    break
+                except (ModuleError, OSError, RuntimeError, asyncio.TimeoutError):   # out of reach: not known yet
+                    await self.clock.sleep(1.0)
+            self.unconfirmed = None
+        finally:
+            self._awaiting_rest = False
+        self.trace("module", event="at rest", about_unit=unit, about_step=step)
+        await self.publish_state()
+
     async def start_module(self) -> None:
         """The start-up procedure's step: the module brought to Execute, or ModuleFault and NotReady. Not while
         the line is Stopped or Aborted (its reset brings it up), nor outside Production: then it is put in
@@ -360,6 +427,8 @@ class Moduled:
         except ModuleError as e:
             raise NotReady(f"its module did not reach Execute: {e}") from e
         await self._halted_meanwhile(port)
+        if line.get("orchestrator") not in (None, "mas") and hasattr(port, "let_go"):
+            await port.let_go()                           # the other orchestrator's to occupy
 
     async def _halted_meanwhile(self, port: ModulePort) -> None:
         """The line stopped or aborted while the module was brought up at the agent's start (its orders do not

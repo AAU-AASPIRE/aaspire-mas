@@ -7,8 +7,10 @@ run it.
   interface, and the changed submodels put back on the AAS server. FORTE's management port is on the
   host of the module's OPC UA endpoint.
 - **Running** a skill, one of two ways:
-  - ``OpcUaExecutor``: straight to the module's OPC UA server with ``modlink``, from the module's AAS
-    (occupy, bring the module to Execute, start the skill, wait for its end, release);
+  - ``HeldExecutor`` (``held``; the agents' default, ``--executor opcua``): straight to the module's OPC UA server with
+    ``modlink``, from the module's AAS, the module occupied by its agent from its start-up on;
+  - ``OpcUaExecutor``: the same, occupied for each step alone (occupy, bring the module to Execute, start the skill,
+    wait for its end, release: ``--executor opcua-step``);
   - ``DmpExecutor``: through the AAS server, the module's Operations invoked there and carried to its
     OPC UA methods by the DMP, the module's and the skill's state read from the time series the DMP
     writes (InfluxDB): one way in for every client, every call in the module's log, slower;
@@ -38,19 +40,40 @@ import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from typing import Callable
 
 from aaspire_mas import clock
+from aaspire_mas.protocols.cnp import InQuestion
 from aaspire_mas.protocols.modules import EXECUTE as MODULE_EXECUTE, UNREACHABLE, ModuleError, SimulatedModule
 
 from .aas import Offer
 
 MANAGEMENT_PORT = 61499
+RUNNING_STATES = (1, 2)           # a skill's states while it runs (modlink.codes.SkillState: Running, Stopping)
 OCCUPY_SECONDS = 10.0             # how long a step waits for a module somebody else occupies for a moment (the web UI)
 HMI = Path(__file__).resolve().parents[3] / "aaspire-tools"           # modlink, in aaspire-tools beside this repository
 
 
 class Failed(RuntimeError):
     """A step that could not be carried out."""
+
+
+class CutOff(Failed, InQuestion):
+    """A step that was begun and whose end is not known: it is not done again."""
+
+
+def end_unknown(error: BaseException) -> bool:
+    """Whether a skill's run ended without the module saying how: the link lost, or no end in time (not: refused, or not
+    in Execute, with nothing begun). A start that got no answer counts: it may have been carried out."""
+    if isinstance(error, (OSError, asyncio.TimeoutError)):
+        return True
+    return bool(getattr(getattr(error, "answer", None), "transport_error", None))
+
+
+async def until_no_skill_runs(states: Callable[[], dict[str, int]], every: float = 0.2) -> None:
+    """Until none of the module's skills (``states``: their states now) is Running or Stopping."""
+    while any(state in RUNNING_STATES for state in states().values()):
+        await clock.current().sleep(every)
 
 
 @dataclass
@@ -134,6 +157,9 @@ class SimulatedExecutor(Executor):
     async def set_mode(self, session: str, mode: int, timeout: float) -> int:
         return await self.module.set_mode(session, mode, timeout)
 
+    async def at_rest(self) -> None:
+        await self.module.at_rest()
+
     def connection(self, connected: bool) -> None:
         self.module.connection(connected)
 
@@ -143,9 +169,9 @@ class SimulatedExecutor(Executor):
     async def run(self, offer: Offer, session: str) -> Result:
         if self.module.state != MODULE_EXECUTE:
             raise Failed(f"the module is not in Execute ({self.module.state})")
-        await clock.current().sleep(self.seconds)
+        await self.module.work(self.seconds)
         if self.module.state != MODULE_EXECUTE:              # aborted or unplugged meanwhile, as over OPC UA
-            raise Failed(f"the module left Execute during {offer.skill} ({self.module.state})")
+            raise CutOff(f"the module left Execute during {offer.skill} ({self.module.state})")
         self.ran.append((offer.skill, dict(offer.arguments)))
         if offer.skill in self.fail:
             raise Failed(f"{offer.skill} failed (simulated)")
@@ -291,6 +317,20 @@ class OpcUaExecutor(Executor):
                 elif change.path == path:
                     yield as_int(change.value), ""
 
+    async def at_rest(self) -> None:
+        """Until none of the module's skills runs; raises while it does not answer."""
+        from modlink import Module
+        async with self.resource.connect() as link:
+            if not await link.wait_connected(10):
+                raise ModuleError(f"{self.resource.endpoint} does not answer", UNREACHABLE)
+            module = Module(link, self.resource.root, session="", resource=self.resource)
+
+            def states() -> dict[str, int]:
+                if not link.connected:
+                    raise ModuleError(f"{self.resource.endpoint}: the connection was lost", UNREACHABLE)
+                return {name: module.skill_state(name) for name in self.resource.skills}
+            await until_no_skill_runs(states)
+
     async def _occupy(self, module) -> None:
         """The module occupied for a step, waiting ``OCCUPY_SECONDS`` for whoever has it."""
         until = time.monotonic() + OCCUPY_SECONDS
@@ -314,13 +354,21 @@ class OpcUaExecutor(Executor):
                     if await module.wait_state(*ModuleState, timeout=10) in (ModuleState.ABORTING, ModuleState.ABORTED):
                         raise Failed(f"{self.resource.id_short} is Aborted: cleared only by a person's reset")
                     await module.bring_to_execute()
-                    run = await module.run(skill.name, *skill.arguments(offer.arguments), timeout=self.timeout)
+                    try:
+                        run = await module.run(skill.name, *skill.arguments(offer.arguments), timeout=self.timeout)
+                    except Exception as e:
+                        raise (CutOff if end_unknown(e) else Failed)(f"{offer.skill}: {type(e).__name__}: {e}") from e
             finally:
                 await module.release(check=False)
-        if not run.succeeded:
-            raise Failed(f"{offer.skill} ended {run.state.name if hasattr(run.state, 'name') else run.state}"
-                         f" (ErrorID {run.error_id})")
+        return ended(offer, run)
+
+
+def ended(offer: Offer, run) -> Result:
+    """A run's result (``modlink.module.Run``); Failed, or CutOff where it was aborted under way."""
+    if run.succeeded:
         return Result(offer.skill, dict(run.results))
+    raise (CutOff if int(run.state) == ABORTED else Failed)(
+        f"{offer.skill} ended {run.state.name if hasattr(run.state, 'name') else run.state} (ErrorID {run.error_id})")
 
 
 # The PackML module states and the skill states the module rules number (modgen.library).
@@ -534,6 +582,20 @@ class DmpExecutor(Executor):
                 raise Failed(f"SetMode refused (ErrorID {answer.get('ErrorID')})")
         return await asyncio.to_thread(self._occupied, session, act)
 
+    def _running(self) -> bool:
+        """Whether a skill of the module runs, as the DMP last wrote their states."""
+        since = datetime.now(timezone.utc) - timedelta(hours=1)
+        for skill in self.skills.get("submodelElements") or []:
+            if isinstance(skill.get("value"), list):
+                rows = self.rows(f"state_{skill['idShort'].lower()}", since, f"{skill['idShort']}_State")
+                if rows and rows[-1]["value"] in RUNNING_STATES:
+                    return True
+        return False
+
+    async def at_rest(self) -> None:
+        while await asyncio.to_thread(self._running):
+            await clock.current().sleep(max(self.poll, 0.5))
+
     async def watch(self):
         """The module's state from the DMP's series, polled; Unreachable while it cannot be read."""
         last = object()
@@ -558,13 +620,20 @@ class DmpExecutor(Executor):
                 raise Failed(f"{self.asset} is Aborted: cleared only by a person's reset")
             self._to_execute(session)
             started = datetime.now(timezone.utc) - timedelta(seconds=1)
-            answer = self.invoke(f"{offer.skill}.Start.Start", Session=session, **offer.arguments)
+            try:
+                answer = self.invoke(f"{offer.skill}.Start.Start", Session=session, **offer.arguments)
+            except OSError as e:                         # (it may have been carried to the module)
+                raise CutOff(f"{offer.skill}'s start got no answer: {e}") from e
             if not accepted(answer):
                 raise Failed(f"{offer.skill} was refused (ErrorID {answer.get('ErrorID')})")
             series = f"state_{offer.skill.lower()}"
-            ended = self.wait(series, f"{offer.skill}_State", lambda v: v in (SUCCEEDED, FAILED, ABORTED), started)
+            try:
+                ended = self.wait(series, f"{offer.skill}_State", lambda v: v in (SUCCEEDED, FAILED, ABORTED), started)
+            except (Failed, OSError) as e:
+                raise CutOff(f"{offer.skill}'s end was not seen: {e}") from e
             if ended != SUCCEEDED:
-                raise Failed(f"{offer.skill} ended {'Failed' if ended == FAILED else 'Aborted'}")
+                raise (Failed if ended == FAILED else CutOff)(
+                    f"{offer.skill} ended {'Failed' if ended == FAILED else 'Aborted'}")
             prefix = f"{offer.skill}_Result_"
             results = {r["field"][len(prefix):]: r["value"] for r in self.rows(series, started)
                        if r["field"].startswith(prefix)}

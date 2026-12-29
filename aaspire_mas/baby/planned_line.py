@@ -330,13 +330,15 @@ async def inject(planned, runtime, fault: Fault, t0: float, seen: dict) -> None:
 
 def fault_report(batch, fault: Fault, seen: dict, t0: float) -> dict:
     """What the fault cost: each step that failed at the module, where and when it was done again (seconds
-    after the fault), and when the module did a step again."""
-    report = {"module": fault.module, **{k: v for k, v in seen.items() if k != "answer"}, "failed": []}
+    after the fault), each cut off half way (its unit in quarantine), and when the module did a step again."""
+    report = {"module": fault.module, **{k: v for k, v in seen.items() if k != "answer"}, "failed": [], "quarantined": []}
     if "at" not in seen:
         return report
     at = t0 + seen["at"]
     for u in batch.units:
         for k, d in enumerate(u.history):
+            if d.resource == fault.module and d.outcome == "quarantine":         # cut off half way: not done again
+                report["quarantined"].append({"unit": u.address, "step": d.step})
             if d.resource == fault.module and d.outcome == "failed":
                 again = next((e for e in u.history[k + 1:] if e.step == d.step and e.outcome == "done"), None)
                 report["failed"].append({"unit": u.address, "step": d.step,
@@ -358,6 +360,8 @@ def print_fault(report: dict) -> None:
         return
     back = f", recovered at {report['recovered']:.1f} s" if "recovered" in report else ", not recovered"
     print(f"fault: {report['module']} aborted at {report['at']:.1f} s{back}")
+    for q in report["quarantined"]:
+        print(f"  {q['unit']}: {q['step']} cut off half way, in quarantine")
     for f in report["failed"]:
         where = (f"done again on {f['again']} {f['done after']:.1f} s after the fault" if f["again"]
                  else "not done again")

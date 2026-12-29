@@ -91,24 +91,25 @@ def test_without_agents_at_the_ends_the_transport_agent_loads_and_unloads_on_its
         assert carried[-1] == "Outfeed" and [d.step for d in u.history] == ["fill", "stopper", "cap", "inspect"]
 
 
-def test_a_module_aborting_in_the_middle_of_a_step_fails_it_and_production_goes_on_until_it_is_recovered():
-    """Demo D6: stopper-1's module aborts 30 s in, while a unit is being stoppered there; that unit is
-    stoppered on stopper-2, the batch completes, and a person's recover order 20 s later puts stopper-1
-    back to work."""
+def test_a_module_aborting_in_the_middle_of_a_step_costs_that_unit_and_production_goes_on_until_it_is_recovered():
+    """Demo D6: stopper-1's module aborts 30 s in, while a unit is being stoppered there; that unit goes to
+    quarantine (its stopper may be half in: not done again on a guess), the others go on at stopper-2, and a person's
+    recover order 20 s later puts stopper-1 back to work (four shuttles: the lost unit keeps its own, and the three
+    left need both modules)."""
     assert fault_of("stopper-1@30:20") == Fault("stopper-1", 30.0, 20.0)
     assert fault_of("stopper-1@30") == Fault("stopper-1", 30.0, None)
-    found = run(batch_run("lab", 6, 3, "state", "earliest-finish", fault=Fault("stopper-1", 30.0, 20.0)), SimClock())
-    assert found["complete"] == 6
+    found = run(batch_run("lab", 8, 4, "state", "earliest-finish", fault=Fault("stopper-1", 30.0, 20.0)), SimClock())
+    assert found["complete"] == 7
     report = found["fault"]
     assert report["at"] == 30.0 and 50.0 <= report["recovered"] < 53.0
-    assert report["failed"] and all(f["again"] == "stopper-2" for f in report["failed"])
+    assert report["failed"] == [] and [q["step"] for q in report["quarantined"]] == ["stopper"]
     assert report["used again after"] is not None and report["used again after"] >= 20.0     # only once recovered
 
 
 def test_a_module_aborted_and_never_recovered_leaves_the_batch_to_the_other_module():
     found = run(batch_run("lab", 6, 3, "state", "earliest-finish", fault=Fault("stopper-1", 30.0)), SimClock())
-    assert found["complete"] == 6 and found["fault"]["used again after"] is None
-    assert {u["stopper"] for u in found["units"] if u["end"] > 40.0} == {"stopper-2"}
+    assert found["complete"] == 5 and found["fault"]["used again after"] is None
+    assert {u["stopper"] for u in found["units"] if u["end"] and u["end"] > 40.0} == {"stopper-2"}
 
 
 @pytest.mark.parametrize("hold, away, complete", [(0, 400, True), (700, 60, True), (0, 900, False)])

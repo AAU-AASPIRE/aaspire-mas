@@ -547,7 +547,7 @@ def _move(row) -> dict:
 
 def _given_up(unit, names: dict) -> str:
     """Why a vial was given up, from its last attempts."""
-    failed = next((d for d in reversed(unit.history) if d.outcome == "failed" and d.resource), None)
+    failed = next((d for d in reversed(unit.history) if d.outcome in ("failed", "quarantine") and d.resource), None)
     if failed:
         return f"{names.get(failed.resource, failed.resource)} failed during its {failed.step}, and no other module could take it over"
     return next((d.detail for d in reversed(unit.history) if d.detail), "no reason said")

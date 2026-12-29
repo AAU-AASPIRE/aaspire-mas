@@ -28,7 +28,9 @@ import urllib.parse
 
 from aaspire_mas.protocols.modules import EXECUTE, TAKEN, UNREACHABLE, ModuleError
 
-from .execute import HMI, MANAGEMENT_PORT, rebuild
+from .aas import Offer
+from .execute import (HMI, MANAGEMENT_PORT, OCCUPY_SECONDS, CutOff, Executor, Failed, Result, end_unknown, ended, rebuild,
+                      until_no_skill_runs)
 
 
 def skills_of(module: dict) -> dict[str, str]:
@@ -204,7 +206,30 @@ class HeldModule:
         """Stopped, then in the unit mode ``mode``; still held (its agent lets it go outside Production)."""
         return await self._held(session, lambda module: module.put_in_mode(mode, timeout))
 
+    async def at_rest(self) -> None:
+        """Until none of the module's skills runs; raises while it does not answer."""
+        await self._open()
+
+        def states() -> dict[str, int]:
+            if self.link is None or not self.link.connected:
+                raise ModuleError(f"{self.resource.endpoint} is not connected", UNREACHABLE)
+            module = self._module()
+            return {name: module.skill_state(name) for name in self.resource.skills}
+        await until_no_skill_runs(states)
+
     # Occupation ----------------------------------------------------------------------------------------
+
+    async def occupy(self, session: str, seconds: float = OCCUPY_SECONDS) -> None:
+        """The module occupied (again) and kept, waiting ``seconds`` for whoever has it for a moment."""
+        await self._open()
+        self.session = session
+        until = asyncio.get_running_loop().time() + seconds
+        while not (answer := await self._module().occupy(check=False)).accepted:
+            if answer.transport_error or asyncio.get_running_loop().time() > until:
+                raise ModuleError(f"it is not free: Occupy refused ({answer.transport_error or f'ErrorID {answer.error_id}'})",
+                                  self.state)
+            await asyncio.sleep(0.2)
+        self.held, self.lost = True, None
 
     async def let_go(self) -> None:
         """Release the module (stopped, taken out, paused): others may occupy it."""
@@ -286,3 +311,80 @@ class HeldModule:
         if old is not None:
             await old.stop()
         self._put(self.state, f"{resource.id_short}'s interface read again")
+
+
+class HeldExecutor(Executor):
+    """The executor of an agent that holds its module (``HeldModule``) from its start-up on, and not for each step alone:
+    nobody else can command the module between two steps. Let go when the agent stops, is paused or taken out, outside
+    Production, and while the line is the other orchestrator's; occupied again with the next step (or ``recover``)."""
+
+    holds = True
+
+    def __init__(self, module: dict, components=(), timeout: float = 180.0, held: HeldModule | None = None):
+        self.held = held if held is not None else HeldModule(module, components, timeout)
+        self._changed: dict | None = None              # the module's AAS since it changed: taken with the next call
+
+    @property
+    def host(self) -> str:
+        return self.held.host
+
+    def take_over(self, module: dict) -> None:
+        """The module's AAS changed (a skill created, say): its interface read again with the next call, still held."""
+        self._changed = module
+
+    async def _up_to_date(self) -> None:
+        if self._changed is not None:
+            await self.held._switch(self._changed)
+            self._changed = None
+
+    async def bring_up(self, session: str, timeout: float) -> int:
+        await self._up_to_date()
+        return await self.held.bring_up(session, timeout)
+
+    async def stop(self, session: str, timeout: float) -> int:
+        return await self.held.stop(session, timeout)
+
+    async def set_mode(self, session: str, mode: int, timeout: float) -> int:
+        return await self.held.set_mode(session, mode, timeout)
+
+    async def abort(self, why: str = "") -> str | None:
+        held = self.held
+        if not held.held and held.link is not None and held.link.connected:     # let go: occupied for the call
+            try:
+                await held.occupy(held.session or "abort", seconds=0.0)
+            except ModuleError as e:
+                return str(e)
+            try:
+                return await held.abort(why)
+            finally:
+                await held.let_go()
+        return await held.abort(why)
+
+    async def at_rest(self) -> None:
+        await self.held.at_rest()
+
+    def watch(self):
+        return self.held.watch()
+
+    async def let_go(self) -> None:
+        await self.held.let_go()
+
+    async def close(self) -> None:
+        await self.held.close()
+
+    async def run(self, offer: Offer, session: str) -> Result:
+        """``session``: not used, the module is its agent's (``bring_up``'s session)."""
+        held = self.held
+        try:
+            await self._up_to_date()
+            if held.skill_for(offer.skill) is None:
+                raise Failed(f"{held.resource.id_short} has no skill {offer.skill} on its interface")
+            if not held.held and held.lost is None:
+                await held.occupy(held.session or session)
+        except (ModuleError, OSError, asyncio.TimeoutError) as e:                 # nothing begun
+            raise Failed(f"{offer.skill}: {e or type(e).__name__}") from e
+        try:
+            run = await held.run(offer.skill, offer.arguments)
+        except Exception as e:
+            raise (CutOff if end_unknown(e) else Failed)(f"{offer.skill}: {type(e).__name__}: {e}") from e
+        return ended(offer, run)

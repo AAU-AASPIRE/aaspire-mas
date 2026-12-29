@@ -20,7 +20,7 @@ from aaspire_mas.protocols import bidding as b                                 #
 from aaspire_mas.protocols.planning import timing_element                      # noqa: E402
 from aaspire_mas.supervisor import Supervisor                                 # noqa: E402
 from aaspire_mas.trace import MemoryTracer                                    # noqa: E402
-from test_merged_line import AT, GOOD, PROCESS, VIAL, Writable, example_line, line, order_aas, timed   # noqa: E402, F401
+from test_merged_line import AT, GOOD, PROCESS, STEPS, VIAL, Writable, example_line, line, order_aas, timed   # noqa: E402, F401
 
 RELEASED_ID = order_aas("x", 1)["assetAdministrationShells"][0]["id"]
 
@@ -265,3 +265,31 @@ def test_a_step_that_went_well_is_not_failed_by_what_comes_after_it(line, monkey
         return await agent.perform(proposal.answer(b.ACCEPT, proposal.elements))
     elements = at_the_filler(line, act, seconds=1.0)
     assert elements and "InTolerance" in str(elements)
+
+
+# The AAS line's agent (ResourceAgent) dead at work --------------------------------------------------------------
+
+def test_the_aas_line_s_agent_dead_at_work_keeps_the_shuttle_there_and_the_vial_goes_to_quarantine(line):
+    async def act(manager, server, runtime):
+        await manager.place("Vial2mL", 1)
+        supervisor, clock = manager.supervisor, runtime.clock
+        child = supervisor.children["fillingmodule"]
+        while not child.agent.busy or child.agent.module_port().module.working_until is None:
+            await clock.sleep(0.1)
+        await clock.sleep(1.0)
+        batch, port = manager.batches[0], manager.transport.port
+        first, module = child.agent, child.agent.module_port().module
+        ends, shuttle = module.working_until, batch.units[0].shuttle
+        first._crash("a test")
+        left_early = False
+        while clock.now() < ends:
+            left_early = left_early or shuttle not in port.docked
+            await clock.sleep(0.05)
+        await asyncio.wait_for(batch.done.wait(), 120)
+        await clock.sleep(10.0)
+        return (child.agent is not first, left_early, port.at[shuttle] in port.buffers, child.agent.unconfirmed,
+                [(d.step, d.outcome) for d in batch.units[0].history][-1])
+
+    def slowly(manager, server):
+        manager.executor_for = lambda env: SimulatedExecutor(12.0, results=GOOD)
+    assert managed(line[0], act, before=slowly) == (True, False, True, None, (STEPS[1], "quarantine"))

@@ -38,6 +38,9 @@ is about shuttles. Once the product is there it accepts the module's proposal (t
 binding, so the module waits for it) and waits for the result. A step that cannot be carried to its
 module fails.
 
+A step that was begun and whose end nobody knows (no result, the module lost or aborted in the middle of it) is not
+done again: the unit goes to quarantine (D17).
+
 A step that fails is asked for again of the other resource agents (``retries`` times); a step nobody
 proposes for, or that fails each time, ends the product (what was done, each attempt and each
 transport and each change of custody, is in ``history``). ``report_to`` (whoever ordered, the order's conversation) is informed
@@ -58,7 +61,7 @@ import uuid
 
 from aaspire_mas import Agent, OneShot, units
 from aaspire_mas.agent import NOTHING
-from aaspire_mas.protocols.cnp import Initiator, LateProposals, Round
+from aaspire_mas.protocols.cnp import Initiator, LateProposals, Round, in_question
 from aaspire_mas.protocols.modules import follow_line
 
 from ..protocols import bidding as i40
@@ -435,7 +438,7 @@ class Order(OneShot):
                 agent.history.append(moved)
             if moved.outcome != "done":
                 await round_.reject(only=[chosen[0]])
-                done.resource, done.outcome = chosen[1].resource, "failed"
+                done.resource, done.outcome = chosen[1].resource, "quarantine" if moved.outcome == "quarantine" else "failed"
                 done.detail = f"not carried to {chosen[1].resource}: {moved.detail or moved.outcome}"
                 done.seconds = agent.clock.monotonic() - started
                 return done
@@ -471,8 +474,8 @@ class Order(OneShot):
         await round_.accept(answer, [offer.element()])
         done.resource, done.skill, done.agent = offer.resource, offer.skill, answer.sender
         result = await round_.result(agent.step_seconds)
-        if result is None:
-            done.outcome, done.detail = "failed", "no result in time"
+        if result is None:                                       # begun, and how it ended nobody knows (D17)
+            done.outcome, done.detail = "quarantine", f"{answer.sender} gave no result"
         elif result.type == i40.DONE:
             done.outcome = "done"
             done.results = {e["idShort"]: e.get("value") for r in result.elements for c in r.get("value", [])
@@ -481,7 +484,7 @@ class Order(OneShot):
                                     for r in result.elements for c in r.get("value", []))
             agent.state.update(state_of(result.elements))          # who holds it now, if that changed
         else:
-            done.outcome = "failed"
+            done.outcome = "quarantine" if in_question(result) else "failed"
             done.detail = "; ".join(t["text"] for e in result.elements for t in e.get("value", []) if isinstance(t, dict))
         done.seconds = agent.clock.monotonic() - started
         agent.trace("step", event=done.outcome, node=done.step, resource=offer.resource, outputs=done.results,

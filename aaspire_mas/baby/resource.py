@@ -17,6 +17,7 @@ put back, recover (its module to Execute again after a fault), refill and stock 
 """
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 import json
 
@@ -28,7 +29,7 @@ from aaspire_mas.protocols import bidding as b
 from aaspire_mas.protocols import bookings, quotes
 from aaspire_mas.protocols.bookings import (BOOKING, DONE as BOOKED_DONE, FAILED as BOOKED_FAILED, STARTED, BookingList,
                                             Bookings, fit)
-from aaspire_mas.protocols.cnp import Awards, Calls, serve_calls
+from aaspire_mas.protocols.cnp import Awards, Calls, InQuestion, serve_calls, serve_work
 from aaspire_mas.protocols.events import RECONFIGURED, RELEASED, RELOCATED, STEP_FAILED, Events
 from aaspire_mas.protocols.planning import timing_of
 from aaspire_mas.protocols.modules import (ABORT, EXECUTE, MODULE_FAULT, MODULE_STATE, RECOVER, SET_MODE, STOP_MODULE,
@@ -39,10 +40,15 @@ from aaspire_mas.protocols.quotes import AFTER_RECONFIGURATION, BUSY, CANNOT_DO,
 
 DECISION_SECONDS = 60.0          # how long a proposal is held for its decision
 QUOTE_SECONDS = 60.0             # how long a quote is valid
+UNCONFIRMED_SECONDS = 1.0        # a step cut off, the module not seen at rest yet: not free for this long
 
 
 class StepFailed(Exception):
     pass
+
+
+class StepCutOff(StepFailed, InQuestion):
+    """The step was begun and how it ended is not known: it is not done again."""
 
 
 @dataclass
@@ -151,6 +157,7 @@ class SkillResource(Stocked, Moduled, Docked, Agent):
         if not self.skills:
             raise NotReady(f"{self.address} has no skills")
         self.publishes(f"events/{MODULE_STATE}/{self.address}", f"events/{MODULE_FAULT}/{self.address}")
+        await self.cut_off_before()
         await self.start_module()
 
     async def setup(self) -> None:
@@ -158,12 +165,14 @@ class SkillResource(Stocked, Moduled, Docked, Agent):
             self.add_behaviour(behaviour)
         for skill in self.skills:
             await serve_calls(self, self.key(skill))
+        await serve_work(self)
         await self.serve(f"resource/{self.address}/bookings", self._bookings)
         self._released = await self.events.subscribe(RELEASED, history=False)
         self.publishes(f"resource/{self.address}/state", f"events/{RECONFIGURED}/{self.address}",
                        f"events/{STEP_FAILED}/{self.address}", f"events/{RELOCATED}/{self.address}")
         await self.resume_stock()
         await self.publish_state()
+        self.rest_awaited()
 
     def describe(self) -> dict:
         return {"skills": [{"name": s.name, "built": s.built, "duration": s.duration, "setup": s.setup}
@@ -178,6 +187,7 @@ class SkillResource(Stocked, Moduled, Docked, Agent):
                  "mode": self.unit_mode, "taken_out": self.taken_out,
                  "dock": list(self.dock) if self.dock else None, "stock": self.stock_state(),
                  "doing": list(self.doing) if self.doing else None, "time": now,
+                 "unconfirmed": list(self.unconfirmed) if self.unconfirmed else None,
                  "bookings": [b.__dict__ for b in self.bookings.live(now)]}
         await self.runtime.transport.publish(f"resource/{self.address}/state", json.dumps(state).encode(), keep=True, history=1)
 
@@ -229,6 +239,8 @@ class SkillResource(Stocked, Moduled, Docked, Agent):
             quote.busy = [self.bookings.window(b) for b in self.bookings.blocking(now, unit, priority)]
             if self.doing:
                 quote.busy.append((now, self.free_at + self.bookings.changeover))
+            elif self.unconfirmed:                           # not known when: asked again soon
+                quote.busy.append((now, now + UNCONFIRMED_SECONDS + self.bookings.changeover))
             quote.earliest = fit(quote.busy, quote.setup + quote.duration, max(after, now))
             if kind == READY and quote.earliest > max(after, now) + 1e-9:
                 quote.kind = BUSY
@@ -242,7 +254,7 @@ class SkillResource(Stocked, Moduled, Docked, Agent):
         kind, skill, why = self.assess(required_of(call.elements))
         if skill is None:
             return call.answer(b.REFUSE, reasons(why), b.PROVIDER)
-        if self.doing or self.reserved():
+        if self.doing or self.unconfirmed or self.reserved():
             return call.answer(b.REFUSE, reasons(f"{self.address} is busy", busy=True), b.PROVIDER)
         self.proposed[call.conversation] = (skill, self.clock.now() + DECISION_SECONDS)
         return call.answer(b.PROPOSAL, [{"modelType": "SubmodelElementCollection", "idShort": "Offer", "value": [
@@ -265,7 +277,7 @@ class SkillResource(Stocked, Moduled, Docked, Agent):
         aborts = self._aborts
         unit, step = str(accept.context.get("unit") or accept.sender), str(accept.context.get("step") or "")
         clock = self.clock
-        started, reconfigured = clock.now(), False
+        started, reconfigured, begun = clock.now(), False, False
         self.doing = (unit, step)
         self.free_at = started + skill.duration + (0.0 if skill.built else skill.setup)
         try:
@@ -278,7 +290,9 @@ class SkillResource(Stocked, Moduled, Docked, Agent):
             if self._aborts != aborts:                           # aborted while the skill was built
                 raise StepFailed(f"{self.address}'s module was aborted")
             self.bookings.mark(unit, step, STARTED)
+            begun = True
             results = await self.execute(skill)
+            begun = False
             await self.stock_taken(skill.name)
             self.bookings.mark(unit, step, BOOKED_DONE)
             self.runs.append(Run(unit, step, skill.name, started, clock.now(), "done", reconfigured))
@@ -291,7 +305,14 @@ class SkillResource(Stocked, Moduled, Docked, Agent):
                       for k, v in results.items()),
                     {"modelType": "Property", "idShort": "Seconds", "valueType": "xs:double",
                      "value": str(round(clock.now() - started, 3))}]}]}]
+        except asyncio.CancelledError:                           # stopped or crashed: the module may go on without it
+            if begun:
+                self.unconfirmed = (unit, step)
+            raise
         except Exception as e:
+            if isinstance(e, InQuestion):
+                self.unconfirmed = (unit, step)
+                self.rest_awaited()
             self.bookings.mark(unit, step, BOOKED_FAILED)
             self.runs.append(Run(unit, step, skill.name, started, clock.now(), "failed", reconfigured))
             await self.events.publish(STEP_FAILED, skill=skill.name, unit=unit, step=step, error=f"{type(e).__name__}: {e}"[:300])
@@ -302,9 +323,9 @@ class SkillResource(Stocked, Moduled, Docked, Agent):
 
     async def execute(self, skill: Skill) -> dict:
         """Run the skill; its results. Simulated: its duration on the clock."""
-        await self.clock.sleep(skill.duration)
+        await self.module.work(skill.duration)
         if self.module.state != EXECUTE:
-            raise StepFailed(f"{self.address}'s module left Execute ({state_name(self.module.state)})")
+            raise StepCutOff(f"{self.address}'s module left Execute ({state_name(self.module.state)})")
         if skill.fails > 0:
             skill.fails -= 1
             raise StepFailed(f"{skill.name} failed on {self.address}")

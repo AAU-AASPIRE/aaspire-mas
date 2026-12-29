@@ -60,7 +60,7 @@ def test_the_batch_for_an_audience_has_a_choice_a_module_that_stops_and_a_vial_t
     chosen = {e["chosen"] for e in told("next step") if e["step"] == "Stoppering" and len(e["alternatives"]) > 1}
     assert chosen == {"Stoppering at stoppering", "Stoppering at stoppering-2"}                 # by when each would be done
     between = [e for e in told("accepted") if e.get("step") == "Stoppering" and fault["time"] < e["time"] < back]
-    assert stoppered.count("done") == 6 and len(stoppered) == 7       # the vial at it when it stopped went to the other
+    assert stoppered.count("done") == 5 and stoppered.count("quarantine") == 1       # the vial at it when it stopped
     assert between and {e["resource"] for e in between} == {"stoppering-2"}
-    assert sorted(e["outcome"] for e in told("released")) == ["done"] * 5 + ["rejected"] and len(told("reject")) == 1
+    assert sorted(e["outcome"] for e in told("released")) == ["done"] * 4 + ["quarantine", "rejected"] and len(told("reject")) == 1
     assert set(batch["shuttles"]) == {"1", "2", "3"} and batch["table"]["docks"]["Stoppering2"]

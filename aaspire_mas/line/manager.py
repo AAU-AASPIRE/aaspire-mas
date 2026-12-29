@@ -539,6 +539,7 @@ class Manager:
                 agent.custody, agent.bookings, agent.dock = previous.custody, previous.bookings, previous.dock
                 agent.stocks, agent.timing = previous.stocks, previous.timing
                 agent.connected, agent.waits_for_reset = previous.connected, previous.waits_for_reset
+                agent.same_module(previous)
             else:
                 agent.stocks = {k: replace(v) for k, v in self.stocks.get(agent.name, {}).items()}
                 agent.connected, agent.waits_for_reset = here, here is False or new_to_the_line
