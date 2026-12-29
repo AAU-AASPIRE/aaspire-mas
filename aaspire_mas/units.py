@@ -185,8 +185,10 @@ def passed(outputs: dict) -> bool | None:
 
 def step_record(entry: dict) -> dict:
     """A step carried out on the unit, from its ``step`` entry. NOK too when it went well and says the unit did not
-    pass (an inspection)."""
-    good = entry.get("outcome") == "done" and passed(entry.get("results") or {}) is not False
+    pass (an inspection), or that it is not filled as it should be."""
+    said = entry.get("results") or {}
+    good = entry.get("outcome") == "done" and passed(said) is not False and \
+        str(said.get("FillResult", "")).rsplit("/", 1)[-1] in ("", "InTolerance")
     found = [prop("Step", entry.get("node", "")), prop("Verdict", OK if good else NOK)]
     if entry.get("refines"):                       # the product step it carried out (a process of the process graph)
         found.append(prop("Refines", entry["refines"]))

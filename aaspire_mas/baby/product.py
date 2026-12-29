@@ -65,6 +65,7 @@ class Step:
     skill: str
     duration: float                       # expected
     after: tuple[str, ...] = ()
+    needs: tuple[dict, ...] = ()          # what is asked of the skill beside its name (``protocols.fill.of_product``)
 
 
 @dataclass
@@ -99,6 +100,7 @@ class Settings:
     held_seconds: float = 5.0             # its shuttle still held up: its dock chosen again this often
     late_seconds: float = 2.0             # later than booked by more: Late
     retries: int = 1                      # a failed step planned again without its resource
+    top_ups: int = 2                      # an underfilled unit topped up this often, then rejected (plan D77 (7))
     replans: int = 20                     # plans for one step before it is given up
     due: float | None = None              # the unit's due time (seconds since the epoch)
     policy: str = "earliest-finish"       # how it chooses its modules (planning.POLICIES)
@@ -130,13 +132,16 @@ class RecipeProduct(Agent):
         self.batch_id = self.settings.batch_id            # its batch's AAS ID (its unit's AAS refers to it)
         # Each step asked of every resource agent: each decides itself whether it can do it.
         self.graph = graph if graph is not None else Graph(
-            Task(s.id, [b.EVERY_RESOURCE], [required(s.skill)], s.duration, s.after, s.skill) for s in recipe)
+            Task(s.id, [b.EVERY_RESOURCE], [required(s.skill), *s.needs], s.duration, s.after, s.skill) for s in recipe)
         self.unit = f"urn:uuid:{uuid.uuid4()}"
         self.released_at: float | None = None             # admitted: the release order of the priority key
         self.history: list[Done] = []
         self.finished = asyncio.Event()
         self.quarantined = ""                             # why, if it goes to quarantine
         self.rejected = ""                                # why, if it did not pass (the AAS line's inspection)
+        self.doses: dict[str, list[float]] = {}           # by filling step: what each of its doses weighed, g
+        self.asked: dict[str, Task] = {}                  # and the step as its product asks for it, once it is topped up
+        self.short = ""                                   # why a fill cannot be put right
         self.current: str | None = None                   # the step accepted, its result not in
         self.in_question: str | None = None
         self.at: Pose | None = self.settings.enter      # where the unit is on the table
@@ -167,6 +172,7 @@ class RecipeProduct(Agent):
             self.planner.booked, self.planner.left_out = previous.planner.booked, previous.planner.left_out
             self.planner.blocked, self.rejected = previous.planner.blocked, previous.rejected
             self.quarantined, self.switched = previous.quarantined, previous.switched
+            self.doses, self.asked, self.short = previous.doses, previous.asked, previous.short
             self.shuttle, self.docked_at, self.shuttle_out = previous.shuttle, previous.docked_at, previous.shuttle_out
         self.context.update(unit=self.unit, product=address.rsplit("-", 1)[0])
 
@@ -292,7 +298,11 @@ class RecipeProduct(Agent):
                 if clock.monotonic() - since < (settings.step_seconds if plan.waiting else settings.gone_seconds):
                     await self._wait(clock.now() + settings.again_seconds)
                     continue
-                self.history.append(Done(self.graph.ready()[0].id if self.graph.ready() else "", "nobody", detail=plan.why))
+                if (ended := self.not_topped_up(self.graph.ready()[0], plan.why)) is not None:
+                    since = None
+                    await self._ended_step(self.graph.ready()[0], ended)
+                    continue
+                self.history.append(Done(self.graph.ready()[0].id, "nobody", detail=plan.why))
                 return
             since = None
             if settings.transport:
@@ -322,17 +332,10 @@ class RecipeProduct(Agent):
             self.history.append(done)
             again = 0
             if done.outcome == "done":
-                for taken in self.graph.complete(head.task.id, done.results) or ():
-                    with self.correlated(step=head.task.id):
-                        self.decide(**taken)
                 self.planner.done()
-                for step in self.graph.covered(head.quote.covers):     # done there too (built in)
-                    self.graph.complete(step, {"covered_by": head.agent, "with": head.task.id})
-                    units.record(self, units.STEP, node=step, outcome="done", resource=head.agent,
-                                 resource_id=self.runtime.directory.id_of(head.agent), start=done.start, end=done.end,
-                                 detail=f"done with {head.task.id}")
-                    self.trace("step", event="covered", step=step, resource=head.agent, by=head.task.id)
-                await self.judged(head.task, done)
+                if await self.topped_up(head.task, done):      # the step again, with what is missing
+                    continue
+                await self._ended_step(head.task, done, head.quote.covers)
             elif done.outcome == "quarantine":             # begun, and how it ended nobody knows: not done again (D17)
                 self.quarantined = f"{done.step} in question: {done.detail}"
                 self.decide("quarantine", done.step, alternatives=["do it again", "quarantine"], resource=done.resource,
@@ -349,8 +352,32 @@ class RecipeProduct(Agent):
                         self.graph.fail(head.task.id)
                     return
 
+    async def _ended_step(self, task: Task, done: Done, covers=()) -> None:
+        """A step carried out: its graph taken on by its results, the steps it covered done too, the unit judged."""
+        for taken in self.graph.complete(task.id, done.results) or ():
+            with self.correlated(step=task.id):
+                self.decide(**taken)
+        for step in self.graph.covered(covers):                # done there too (built in)
+            self.graph.complete(step, {"covered_by": done.resource, "with": task.id})
+            units.record(self, units.STEP, node=step, outcome="done", resource=done.resource,
+                         resource_id=self.runtime.directory.id_of(done.resource), start=done.start, end=done.end,
+                         detail=f"done with {task.id}")
+            self.trace("step", event="covered", step=step, resource=done.resource, by=task.id)
+        await self.judged(task, done)
+
+    # What its steps' results say of the unit (``aaspire_mas.line.judged``; the baby line's say nothing) -----------------
+
+    def weighed(self, task: Task, results: dict) -> dict:
+        return results
+
+    async def topped_up(self, task: Task, done: Done) -> bool:
+        return False
+
+    def not_topped_up(self, task: Task, why: str) -> Done | None:
+        return None
+
     async def judged(self, task: Task, done: Done) -> None:
-        """A step done: what its results say of the unit (the AAS line's: whether it passed)."""
+        pass
 
     def _advance(self) -> None:
         """Its graph taken on as far as it goes by itself (a process graph's handling, a bill of processes'
@@ -418,7 +445,7 @@ class RecipeProduct(Agent):
                 await self.events.publish(SUSPECTED, resource=slot.agent, step=task.id)
             elif result.type == b.DONE:
                 done.outcome = "done"
-                done.results = units.results_of(result.elements)
+                done.results = self.weighed(task, units.results_of(result.elements))
                 done.reconfigured = any(c.get("idShort") == "Reconfigured" and c.get("value") == "true"
                                         for r in result.elements for c in r.get("value", []))
             else:

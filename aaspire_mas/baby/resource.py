@@ -18,7 +18,7 @@ put back, recover (its module to Execute again after a fault), refill and stock 
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 
 from aaspire_mas import Agent, Cyclic
@@ -30,6 +30,7 @@ from aaspire_mas.protocols import bookings, quotes
 from aaspire_mas.protocols.bookings import (BOOKING, DONE as BOOKED_DONE, FAILED as BOOKED_FAILED, STARTED, BookingList,
                                             Bookings, fit)
 from aaspire_mas.protocols.cnp import Awards, Calls, InQuestion, serve_calls, serve_work
+from aaspire_mas.protocols.fill import volume_of
 from aaspire_mas.protocols.events import RECONFIGURED, RELEASED, RELOCATED, STEP_FAILED, Events
 from aaspire_mas.protocols.planning import timing_of
 from aaspire_mas.protocols.modules import (ABORT, EXECUTE, MODULE_FAULT, MODULE_STATE, RECOVER, SET_MODE, STOP_MODULE,
@@ -66,6 +67,16 @@ class Skill:
     values: dict = field(default_factory=dict)
     plan_for: str = ""
     results: tuple[str, ...] = ()
+    # A dose: the volume (mL) its duration is for, and how fast it flows (mL/s); asked for another, it takes that much longer
+    # or shorter.
+    volume: float = 0.0
+    flow: float = 0.0
+
+    def dosing(self, volume: float | None) -> "Skill":
+        """The skill as it does ``volume`` (None, or not a dose: as it is)."""
+        if volume is None or not self.flow or volume == self.volume:
+            return self
+        return replace(self, volume=volume, duration=max(0.1, self.duration + (volume - self.volume) / self.flow))
 
 
 @dataclass
@@ -139,6 +150,7 @@ class SkillResource(Stocked, Moduled, Docked, Agent):
         self.bookings = BookingList(changeover=changeover)
         self.events = Events(self)
         self.proposed: dict[str, tuple[Skill, float]] = {}       # by conversation: the skill, until when
+        self.volumes: dict[str, float | None] = {}                # and the volume asked of it, where it is a dose
         self.doing: tuple[str, str] | None = None                 # (unit, step) running now
         self.free_at = 0.0                                        # when the step running ends
         self.available = True
@@ -218,6 +230,7 @@ class SkillResource(Stocked, Moduled, Docked, Agent):
         now = self.clock.now()
         for conversation in [c for c, (_, until) in self.proposed.items() if until < now]:
             del self.proposed[conversation]
+            self.volumes.pop(conversation, None)
         return bool(self.proposed)
 
     async def answer(self, message: I40Message) -> I40Message | None:
@@ -232,7 +245,8 @@ class SkillResource(Stocked, Moduled, Docked, Agent):
         quote = Quote(kind, self.address, self.address, valid_until=now + QUOTE_SECONDS, reasons=[why] if why else [])
         if skill is not None:
             after, _, priority = timing_of(request.elements)
-            quote.skill, quote.duration, quote.setup = skill.name, skill.duration, 0.0 if skill.built else skill.setup
+            quote.skill, quote.setup = skill.name, 0.0 if skill.built else skill.setup
+            quote.duration = skill.dosing(volume_of(request.elements)).duration
             quote.dock, quote.covers = self.dock, list(skill.covers)
             unit = request.context.get("unit") or request.sender
             # each window with the changeover on either side, so the unit's own fits between them with it
@@ -257,19 +271,23 @@ class SkillResource(Stocked, Moduled, Docked, Agent):
         if self.doing or self.unconfirmed or self.reserved():
             return call.answer(b.REFUSE, reasons(f"{self.address} is busy", busy=True), b.PROVIDER)
         self.proposed[call.conversation] = (skill, self.clock.now() + DECISION_SECONDS)
+        self.volumes[call.conversation] = volume_of(call.elements)
         return call.answer(b.PROPOSAL, [{"modelType": "SubmodelElementCollection", "idShort": "Offer", "value": [
             {"modelType": "Property", "idShort": "Resource", "valueType": "xs:string", "value": self.address},
             {"modelType": "Property", "idShort": "Skill", "valueType": "xs:string", "value": skill.name},
             {"modelType": "Property", "idShort": "Built", "valueType": "xs:boolean", "value": str(skill.built).lower()},
-            {"modelType": "Property", "idShort": "Duration", "valueType": "xs:double", "value": str(skill.duration)},
+            {"modelType": "Property", "idShort": "Duration", "valueType": "xs:double",
+             "value": str(skill.dosing(volume_of(call.elements)).duration)},
             {"modelType": "Property", "idShort": "Setup", "valueType": "xs:double", "value": str(skill.setup)},
             *self.dock_element()]}], b.PROVIDER)
 
     async def rejected(self, decision: I40Message) -> None:
         self.proposed.pop(decision.conversation, None)
+        self.volumes.pop(decision.conversation, None)
 
     async def perform(self, accept: I40Message) -> list[dict]:
         skill, _ = self.proposed.pop(accept.conversation, (None, 0.0))
+        volume = self.volumes.pop(accept.conversation, None)
         if skill is None:
             raise StepFailed(f"{self.address}'s proposal had lapsed")
         if not self.module_ok:                                   # it stopped or was aborted since it proposed
@@ -279,7 +297,7 @@ class SkillResource(Stocked, Moduled, Docked, Agent):
         clock = self.clock
         started, reconfigured, begun = clock.now(), False, False
         self.doing = (unit, step)
-        self.free_at = started + skill.duration + (0.0 if skill.built else skill.setup)
+        self.free_at = started + skill.dosing(volume).duration + (0.0 if skill.built else skill.setup)
         try:
             await self.publish_state()
             if not skill.built:
@@ -291,7 +309,7 @@ class SkillResource(Stocked, Moduled, Docked, Agent):
                 raise StepFailed(f"{self.address}'s module was aborted")
             self.bookings.mark(unit, step, STARTED)
             begun = True
-            results = await self.execute(skill)
+            results = await self.execute(skill.dosing(volume))
             begun = False
             await self.stock_taken(skill.name)
             self.bookings.mark(unit, step, BOOKED_DONE)
