@@ -61,6 +61,7 @@ from .aas import (PROCESS_TYPE, PRODUCT_TYPE, AasServer, connected, excluded, is
                   is_system_type, is_type, dock_point, module_name, submodel)
 from .batch import BatchAgent
 from .execute import DmpExecutor, OpcUaExecutor, SimulatedExecutor, SimulatedInspection, simulated_reconfigure
+from .held import HeldExecutor
 from .graph import left_out
 from .orders import OrderAgent
 from .product import ProductAgent
@@ -81,15 +82,18 @@ class NotInCharge(RuntimeError):
 
 
 def executor_kind(kind: str, server: str | None = None, reject_every: int = 0):
-    """How the resource agents run their skills: ``opcua`` (modlink), ``dmp`` (through the AAS server
+    """How the resource agents run their skills: ``opcua`` (modlink, each module held by its agent), ``opcua-step`` (occupied
+    for each step alone), ``dmp`` (through the AAS server
     ``server`` and the DMP), or ``simulated`` (its inspection rejects every ``reject_every``th unit, 0: none)."""
     if kind == "opcua":
+        return lambda env: HeldExecutor(env)
+    if kind == "opcua-step":
         return lambda env: OpcUaExecutor(env)
     if kind == "dmp":
         return lambda env: DmpExecutor(env, server)
     if kind == "simulated":
         return lambda env: SimulatedExecutor(results=SimulatedInspection(reject_every).results)
-    raise ValueError(f"no executor {kind!r}: opcua, dmp or simulated")
+    raise ValueError(f"no executor {kind!r}: opcua, opcua-step, dmp or simulated")
 
 
 def digest(env: dict) -> str:

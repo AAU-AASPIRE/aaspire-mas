@@ -211,7 +211,7 @@ def main(argv=None) -> int:
                         help=f"a Zenoh endpoint to listen on (default {LISTEN} unless --connect is given)")
     parser.add_argument("--connect", action="append", default=[], help="a Zenoh endpoint to connect to")
     parser.add_argument("--router", action="store_true", help="--connect names the line's router: this process is its client")
-    parser.add_argument("--executor", choices=("opcua", "dmp", "simulated"), default="opcua",
+    parser.add_argument("--executor", choices=("opcua", "opcua-step", "dmp", "simulated"), default="opcua",
                         help="how skills run: over the module's OPC UA, through the AAS server and the DMP, or simulated")
     parser.add_argument("--reject-every", type=int, default=0, metavar="N",
                         help="with --executor simulated: every Nth unit does not pass its inspection (0: none)")

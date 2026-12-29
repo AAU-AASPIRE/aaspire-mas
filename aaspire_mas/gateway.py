@@ -96,7 +96,7 @@ import time
 
 from .behaviour_tree import ABORTED, EXECUTE, HELD, IDLE, RESETTING, STARTING, STOPPED, STOPPING, Tree
 from .governance import PAUSE, PUT_BACK, QUARANTINE, RESUME, TAKE_OUT, order
-from .protocols.modules import ABORT, PRODUCTION, RECOVER, SET_MODE, STOP_MODULE, UNIT_MODES
+from .protocols.modules import ABORT, PRODUCTION, RECOVER, RELEASE_MODULE, SET_MODE, STOP_MODULE, UNIT_MODES
 from .protocols.stock import REFILL, SET_STOCK
 
 log = logging.getLogger("aaspire_mas")
@@ -376,11 +376,15 @@ class Gateway:
         if orchestrator == "bt" and self.tree is None:
             return self._answer(f"orchestrator {orchestrator}", by, why, False, NO_TREE)
         self.orchestrator = orchestrator
+        orders = []
         if orchestrator == "bt":
+            # The agents hold their modules while the line is theirs: let go, for bt-controller to occupy.
+            await self.publish()
+            orders = await self._orders((RESOURCE,), RELEASE_MODULE, by, why, await self.interfaces(), only_taking=True)
             self.tree.aborted = None
             await asyncio.gather(self._read_tree(), self.tree.read_orders(), self.tree.read_machines())
         await self.publish()
-        return self._answer(f"orchestrator {orchestrator}", by, why, True, "")
+        return self._answer(f"orchestrator {orchestrator}", by, why, True, "", orders)
 
     async def stock(self, agent: str, action: str, by: str, why: str, arguments: dict | None = None) -> dict:
         """A module's stock refilled or emptied (``refill``) or changed (``stock``): its agent's order, in any
