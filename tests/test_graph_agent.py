@@ -9,6 +9,7 @@ The fixtures: ``Vial2mL.json`` is aas-model's example on the execution-model bra
 as its own test of the whole line plans it.
 """
 import asyncio
+from dataclasses import replace
 import json
 from pathlib import Path
 import sys
@@ -22,12 +23,13 @@ sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(ROOT / "aseptic-li
 
 import example_line                                                         # noqa: E402
 from aaspire_mas import Runtime, SimClock, run                               # noqa: E402
-from aaspire_mas.line.aas import is_module, dock_point                          # noqa: E402
-from aaspire_mas.line.execute import SimulatedExecutor                       # noqa: E402
+from aaspire_mas.line.aas import Offer, is_module, dock_point                   # noqa: E402
+from aaspire_mas.line.execute import SimulatedExecutor, simulated_fill       # noqa: E402
 from aaspire_mas.line.graph import (ALL, SKIPPED, SUCCEEDED, Edge, GraphWalk, Process,   # noqa: E402
                                     ProcessGraph, read)
 from aaspire_mas.line.product import RECEIVE, RELEASE, TRANSPORT, ProductAgent    # noqa: E402
 from aaspire_mas.line.resource import ResourceAgent                          # noqa: E402
+from aaspire_mas.protocols.fill import Fill                                  # noqa: E402
 from aaspire_mas.trace import MemoryTracer, verify                           # noqa: E402
 
 HERE = Path(__file__).resolve().parent / "fixtures" / "graph"
@@ -53,6 +55,21 @@ def test_the_exported_graph_refines_the_four_steps_with_the_products_own_require
     walk = GraphWalk(graph)
     assert {p.id for p in walk.passing()} == {"Occupying_LoadingModule", "Occupying_planarTableShuttle1", "MoveToPosition"}
     assert [p.id for p in walk.ready()] == ["Loading"]
+
+
+def test_a_shuttle_s_landing_is_handling_and_the_simulated_fill_decides_the_branch_after_it():
+    """The graphs planned since D81 land the shuttle at Filling and branch on what the fill became."""
+    names = ["MoveToPosition", "Landing", "Filling", "Levitating", "Stoppering", "Rejecting"]
+    graph = ProcessGraph("made here", {n: Process(n, LAB + n) for n in names}, [
+        Edge("MoveToPosition", "Landing"), Edge("Landing", "Filling"), Edge("Filling", "Levitating", LAB + "InTolerance"),
+        Edge("Levitating", "Stoppering"), Edge("Filling", "Rejecting", LAB + "OutOfTolerance")])
+    walk = GraphWalk(graph)
+    assert [p.id for p in walk.passing()] == ["MoveToPosition", "Landing"] and [p.id for p in walk.ready()] == ["Filling"]
+    offer = Offer("FillingModule", "Filling", "Filling", True, {"Volume": 2.0})
+    assert simulated_fill(offer) == {"FillWeight": 2.0} and simulated_fill(replace(offer, arguments={})) == {}
+    walk.complete("Filling", {**simulated_fill(offer), "FillResult": Fill(2.0, 1.9, 2.1).result(2.0)})
+    assert [p.id for p in walk.passing()] == ["Levitating"] and [p.id for p in walk.ready()] == ["Stoppering"]
+    assert walk.skipped == ["Rejecting"]
 
 
 def inspections(join: str = ALL) -> ProcessGraph:

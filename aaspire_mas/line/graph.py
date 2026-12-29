@@ -10,7 +10,7 @@ next, not to where or how:
 - a **product step** (a process with Refines) and any other **work** (Loading, Unloading, Rejecting: a
   capability a module carries out on the unit) is asked for by its required capability, in the graph's order,
   and the module whose proposal wins does it;
-- **handling** (Occupying, Releasing, the moves) is a condition the next work needs, not work of its own: the
+- **handling** (Occupying, Releasing, the moves, the shuttle landing and levitating) is a condition the next work needs, not work of its own: the
   product agent makes it true when that work is asked for (it has the unit received and carried to the module
   chosen, the module holds itself for the step it accepted, the unit is released at the end), and does nothing
   where it already holds. So a module that wins two steps in a row keeps the unit, and the move and the claims
@@ -39,7 +39,9 @@ from .bop import _required
 STRUCTURES = "ProcessStructures"         # the Process AAS's submodel of its possible structures (plan D77)
 STRUCTURE = "https://smartproductionlab.aau.dk/ProcessStructure/3/0"     # one of them, a collection in it
 BEFORE = "ProcessStructure"             # the one graph as a submodel, before D77: not read
-HANDLING = ("Occupying", "Releasing", "Transporting", "MoveToPosition", "Receiving")
+HANDLING = ("Occupying", "Releasing", "Transporting", "MoveToPosition", "Receiving", "Landing", "Levitating")
+# Of these the agents do not carry out Landing and Levitating (plan D81): their table has no command for it, the shuttle hovers at
+# Filling and Stoppering. The order manager says so on an order for them.
 ALL, ANY = "All", "Any"
 END_TO_END = "EndToEnd"                 # an edge that orders the ends of its processes, not whether the second runs
 REJECTING, UNLOADING = ("Rejecting",), "Unloading"     # the unit's ends (plan D57), by capability

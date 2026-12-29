@@ -203,6 +203,13 @@ class SimulatedInspection:
         return {"Passed": not forced, "ImageNo": self.image, "Forced": forced}
 
 
+def simulated_fill(offer: Offer) -> dict:
+    """What a filling module's skill reports with no module: the weight of the volume it was asked for, as water. The unit judges
+    it, and its process graph goes on by that."""
+    volume = offer.arguments.get("Volume")                 # the skill's input (aas-model, filling_module)
+    return {} if volume is None else {"FillWeight": float(volume)}
+
+
 class OpcUaExecutor(Executor):
     """Runs a skill over the module's OPC UA server (modlink), from the module's AAS environment."""
 
