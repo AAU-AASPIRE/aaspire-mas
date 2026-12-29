@@ -80,7 +80,14 @@ The line's state is published (kept) on ``line/state`` for the web UI (zenoh-ts)
                                      homes its axis), taken out of it for a person ("take out") or given back ("put back"), in
                                      any state of the line. Not under bt: there the order's recovery does it
 
+**Who may give orders** (29 Dec): with ``--keys <file>`` every POST carries a person's key (``Authorization: Bearer``,
+``aaspire_mas.keys``), and its order is journaled in that key's name, whatever ``by`` says; without a key that is known it is
+answered 401 and reaches nobody. Two things stay open: reading, and **abort**, which is never refused for want of a key (journaled
+as "not logged in"). Without ``--keys`` whoever reaches the port gives orders, as before; it says so when it starts. The login is
+this interface's: who is on the line's Zenoh router still orders an agent directly (``control/<agent>``).
+
     python -m aaspire_mas.gateway --connect tcp/localhost:7447 --http 8096      # where the line was left
+    python -m aaspire_mas.gateway --connect tcp/localhost:7447 --keys keys.json  # with a login
     python -m aaspire_mas.gateway --connect tcp/localhost:7447 --state Idle      # a fresh line, Idle
     python -m aaspire_mas.gateway --http 8096 --orchestrator bt --controller http://localhost:8090
            --orders http://localhost:8098 --store http://localhost:7878 --aas http://localhost:8081      # the behaviour tree's line
@@ -91,11 +98,13 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 import sys
 import time
 
 from .behaviour_tree import ABORTED, EXECUTE, HELD, IDLE, RESETTING, STARTING, STOPPED, STOPPING, Tree
 from .governance import PAUSE, PUT_BACK, QUARANTINE, RESUME, TAKE_OUT, order
+from .keys import Keys
 from .protocols.modules import ABORT, PRODUCTION, RECOVER, RELEASE_MODULE, SET_MODE, STOP_MODULE, UNIT_MODES
 from .protocols.stock import REFILL, SET_STOCK
 
@@ -126,12 +135,14 @@ class Gateway:
     already started admit their orders, as before there was a gateway). ``seconds``: how long an agent has to
     answer an order; ``module_seconds``: one that moves its module (stop, reset, a mode); ``stop_seconds``:
     how long after its answer a machine has to show Stopped before the line is aborted. ``tree``: bt-controller and what is
-    beside it, for the line under the behaviour tree; without it the line cannot be put under ``bt``."""
+    beside it, for the line under the behaviour tree; without it the line cannot be put under ``bt``. ``keys``: whose orders
+    are taken over HTTP; None: anybody's."""
 
     def __init__(self, transport, orchestrator: str = "mas", state: str = EXECUTE, seconds: float = 3.0,
-                 module_seconds: float = 120.0, stop_seconds: float = 10.0, tree: Tree | None = None):
+                 module_seconds: float = 120.0, stop_seconds: float = 10.0, tree: Tree | None = None,
+                 keys: Keys | None = None):
         self.transport, self.orchestrator, self.state, self.seconds = transport, orchestrator, state, seconds
-        self.tree = tree
+        self.tree, self.keys = tree, keys
         self.module_seconds, self.stop_seconds = module_seconds, stop_seconds
         self.mode = PRODUCTION
         self.commands: list[dict] = []
@@ -586,6 +597,7 @@ class Gateway:
         tree = self.tree if self.orchestrator == "bt" else None
         mode = PRODUCTION if self.orchestrator == "bt" else self.mode         # the unit mode is the agents' line's
         return {"state": self.state, "mode": mode, "since": self.since, "orchestrator": self.orchestrator,
+                "login": self.keys is not None,
                 "commands": {c: self.state in taken and (c not in PRODUCTION_ONLY or mode == PRODUCTION)
                              and (tree.takes(c) if tree is not None else self.orchestrator == "mas")
                              for c, (taken, _) in COMMANDS.items()},
@@ -617,7 +629,9 @@ class Gateway:
                 data = await request.json()
             except ValueError:
                 return {}
-            return data if isinstance(data, dict) else {}
+            if not isinstance(data, dict):
+                return {}
+            return {**data, "by": request["by"]} if "by" in request else data
 
         async def command(request):
             data = await body(request)
@@ -666,12 +680,30 @@ class Gateway:
             return web.json_response(answer, status=200 if answer["accepted"] else 409)
 
         @web.middleware
+        async def login(request, handler):               # an order: whose key it carries is who gives it
+            if self.keys is None or request.method != "POST":
+                return await handler(request)
+            who = self.keys.who(request.headers.get("Authorization"))
+            if who is None:
+                data = await body(request)
+                by, what = str(data.get("by") or "").strip(), str(data.get("command") or request.path)
+                if request.path == "/line/command" and what == "abort":
+                    who = f"{by or 'somebody'} (not logged in)"
+                else:
+                    log.warning("the gateway: %s from %s refused: no key that is known", what, request.remote)
+                    return web.json_response({"command": what, "by": by, "why": str(data.get("why") or ""), "time": time.time(),
+                                              "accepted": False, "state": self.state, "mode": self.mode, "orders": [],
+                                              "refused": "log in first: the key given is not known, or none was given"}, status=401)
+            request["by"] = who
+            return await handler(request)
+
+        @web.middleware
         async def cors(request, handler):                # the web UI is served from another origin
             response = web.Response() if request.method == "OPTIONS" else await handler(request)
-            response.headers.update({"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "Content-Type",
+            response.headers.update({"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "Content-Type, Authorization",
                                      "Access-Control-Allow-Methods": "GET, POST, OPTIONS"})
             return response
-        app = web.Application(middlewares=[cors])
+        app = web.Application(middlewares=[cors, login])
         app.add_routes([web.get("/line", line), web.get("/line/units", units), web.post("/line/command", command),
                         web.post("/line/orchestrator", orchestrator), web.post("/line/stock", stock),
                         web.post("/line/skill", skill), web.post("/line/shuttle", shuttle),
@@ -701,6 +733,8 @@ def main(argv=None) -> int:
     parser.add_argument("--orders", default="", help="the order manager (modorder), whose orders bt-controller runs")
     parser.add_argument("--store", default="", help="the state store: the machines' states under the behaviour tree")
     parser.add_argument("--aas", default="", help="the AAS server: where each machine is reached")
+    parser.add_argument("--keys", default=os.environ.get("LINE_KEYS", ""),
+                        help="who may give orders: the file of keys (python -m aaspire_mas.keys; default: $LINE_KEYS)")
     args = parser.parse_args(argv)
     if args.orchestrator == "bt" and not args.controller:
         parser.error("--orchestrator bt needs --controller")
@@ -709,12 +743,15 @@ def main(argv=None) -> int:
         from .transport.zenoh import ZenohTransport
         async with ZenohTransport(args.line, connect=args.connect, mode="client" if args.connect else "peer") as transport:
             tree = Tree(args.controller, args.orders, args.store, args.aas) if args.controller else None
-            gateway = Gateway(transport, args.orchestrator, args.state or EXECUTE, tree=tree)
+            gateway = Gateway(transport, args.orchestrator, args.state or EXECUTE, tree=tree,
+                              keys=Keys(args.keys) if args.keys else None)
             if args.state is None:
                 await gateway.resume()
             follow = asyncio.create_task(gateway.follow_tree())
             runner = await gateway.serve(args.http)
             print(f"the gateway on http://0.0.0.0:{args.http}/line, the line {args.line}: {gateway.state}", flush=True)
+            print(f"orders: from {len(gateway.keys.names())} people with a key" if gateway.keys is not None else
+                  "WARNING: no login, whoever reaches this port gives the line orders (--keys)", flush=True)
             try:
                 await asyncio.Event().wait()
             finally:

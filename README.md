@@ -54,7 +54,12 @@ Maintenance, Manual, while Stopped or Aborted). It passes each command to the ag
 (`control/<agent>`); each resource agent stops its module, sets its mode or recovers it, the transport agent
 does the same for the table, and their states come back on `resource/<agent>/state`. The stop is strict: the
 line is Stopped only once every machine shows Stopped, else it is aborted. The commands and their orders are
-in `aaspire_mas/gateway.py`.
+in `aaspire_mas/gateway.py`. With `--keys <file>` an order needs a person's key and is journaled in that person's name
+(`python -m aaspire_mas.keys keys.json add <name>` makes one); reading and an abort need none.
+
+A step that was begun and whose end nobody saw (the module lost or aborted, its agent crashed) is not done again: the vial
+goes to quarantine, and its shuttle stays at the dock until the module is at rest. Each module's agent occupies its module
+while it runs the line (`--executor opcua`; `opcua-step` occupies it for each step alone).
 
 One orchestrator is in charge at a time, the agents (`mas`) or the behaviour tree (`bt`), switched while the line is Idle or
 Stopped. Under `bt` the same commands go to bt-controller and the order manager, and the line's state and its machines are read
