@@ -55,7 +55,7 @@ from aaspire_mas.message import I40Message
 from aaspire_mas.protocols import bidding as b
 from aaspire_mas.protocols import quotes
 from aaspire_mas.protocols.cnp import Awards, Calls, serve_calls, serve_work, under_way
-from aaspire_mas.protocols.events import RELEASED, Events
+from aaspire_mas.protocols.events import OFF_SHUTTLE, RELEASED, Events
 from aaspire_mas.protocols.modules import (ABORT, LINE_HALTED, PRODUCTION, RECOVER, SET_MODE, STOP_MODULE, UNIT_MODES,
                                            kept_line)
 from aaspire_mas.protocols.planning import timing_of
@@ -216,7 +216,7 @@ class TransportAgent(Agent):
         await serve_calls(self, self.key())
         await serve_work(self)
         # (with those kept from before: units released while it was away; one it does not carry is passed over)
-        self._released = await self.events.subscribe(RELEASED, history=True)
+        self._released = await self.events.subscribe(RELEASED, OFF_SHUTTLE, history=True)
         self.publishes(f"events/{SHUTTLE_FAULT}/{self.address}", f"events/{DOCK_BLOCKED}/{self.address}",
                        f"events/{LEG_HELD_UP}/{self.address}")
         line = await kept_line(self)                      # started while the line is stopped or not in Production
@@ -790,13 +790,16 @@ class TransportAgent(Agent):
         """The module whose dock this shuttle is held at, while it says (``resource/<agent>/state``) that it is carrying out
         a step, or that one was cut off and the module is not seen at rest yet (its own agent crashed, or lost it), or
         while nothing is known of it: the shuttle stays, whatever its unit wants or has become of it (its agent crashed,
-        say: the needle may be down). A module's agent says it is done before the unit is told."""
+        say: the needle may be down). A module's agent says it is done before the unit is told, or that it is ``clear``:
+        its robot has the product off the shuttle and carries it on (``aaspire_mas.protocols.handover``)."""
         held = getattr(self.port, "docked", {}).get(shuttle)
         agent = self.agents.get(held[1][1]) if held else None
         if agent is None:
             return None
         state = await self._state_of(agent)
-        return agent if state is None or state.get("busy") or state.get("doing") or state.get("unconfirmed") else None
+        if state is None or state.get("unconfirmed"):
+            return agent
+        return agent if (state.get("busy") or state.get("doing")) and not state.get("clear") else None
 
     async def _state_of(self, agent: str) -> dict | None:
         """What a module's agent said last of its module; None: not known."""
@@ -903,7 +906,8 @@ class Tick(Periodic):
 
 class Released(Cyclic):
     """A unit released: its shuttle given back, if a module took the unit off it or it was never loaded; else the
-    unit is still on it, and the shuttle waits for a person to clear it (``to_clear``)."""
+    unit is still on it, and the shuttle waits for a person to clear it (``to_clear``). Or a unit off its shuttle
+    already, its last step still running (``OffShuttle``): the same, and its release finds nothing more to do."""
     matches = NOTHING
     critical = False
 
@@ -913,12 +917,15 @@ class Released(Cyclic):
         if event is None:
             return
         unit = str(event.data.get("unit") or "")
+        off = event.kind == OFF_SHUTTLE
+        if off and agent.units.get(unit) != event.data.get("shuttle"):
+            return
         agent._end(unit, error="its unit was released")   # on its way (its agent gone): the leg ends here
         if unit in agent.units:
             shuttle = agent.units.pop(unit)
             agent.loaded.discard(unit)
             # (at a dock, but no step begun: not loaded yet, where a module's agent does that)
-            on_it = (unit in agent.docked_once and not event.data.get("unloaded")
+            on_it = (not off and unit in agent.docked_once and not event.data.get("unloaded")
                      and (agent.loads or event.data.get("begun") is not False))
             agent.docked_once.discard(unit)
             agent.letting_go[shuttle] = on_it

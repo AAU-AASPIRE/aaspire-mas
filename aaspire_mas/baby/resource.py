@@ -31,6 +31,7 @@ from aaspire_mas.protocols.bookings import (BOOKING, DONE as BOOKED_DONE, FAILED
                                             Bookings, fit)
 from aaspire_mas.protocols.cnp import Awards, Calls, InQuestion, serve_calls, serve_work
 from aaspire_mas.protocols.fill import volume_of
+from aaspire_mas.protocols.handover import HandingOver, lifting
 from aaspire_mas.protocols.events import RECONFIGURED, RELEASED, RELOCATED, STEP_FAILED, Events
 from aaspire_mas.protocols.planning import timing_of
 from aaspire_mas.protocols.modules import (ABORT, EXECUTE, MODULE_FAULT, MODULE_STATE, RECOVER, SET_MODE, STOP_MODULE,
@@ -72,6 +73,7 @@ class Skill:
     # or shorter.
     volume: float = 0.0
     flow: float = 0.0
+    lifts: float = 0.0               # simulated: the product is off its shuttle after this share of the duration (0: not told)
 
     def dosing(self, volume: float | None) -> "Skill":
         """The skill as it does ``volume`` (None, or not a dose: as it is)."""
@@ -133,7 +135,7 @@ def reasons(why: str, busy: bool = False) -> list[dict]:
     return found
 
 
-class SkillResource(Refilled, Moduled, Docked, Agent):
+class SkillResource(HandingOver, Refilled, Moduled, Docked, Agent):
     kind = "resource"
     protocols = ((b.BIDDING, b.PROVIDER), (QUOTING, quotes.PROVIDER), (BOOKING, bookings.PROVIDER))
     controls = Agent.controls + (TAKE_OUT, PUT_BACK, RECOVER, ABORT, STOP_MODULE, SET_MODE, REFILL, SET_STOCK, REFILLING)
@@ -206,7 +208,7 @@ class SkillResource(Refilled, Moduled, Docked, Agent):
                  "module": state_name(self.module_state),
                  "mode": self.unit_mode, "taken_out": self.taken_out,
                  "dock": list(self.dock) if self.dock else None, "stock": self.stock_state(),
-                 "doing": list(self.doing) if self.doing else None, "time": now,
+                 "doing": list(self.doing) if self.doing else None, "clear": self.clear, "time": now,
                  "unconfirmed": list(self.unconfirmed) if self.unconfirmed else None,
                  "bookings": [b.__dict__ for b in self.bookings.live(now)]}
         await self.runtime.transport.publish(f"resource/{self.address}/state", json.dumps(state).encode(), keep=True, history=1)
@@ -306,6 +308,7 @@ class SkillResource(Refilled, Moduled, Docked, Agent):
         clock = self.clock
         started, reconfigured, begun = clock.now(), False, False
         self.doing = (unit, step)
+        self.step_begins(unit, step)
         self.free_at = started + skill.dosing(volume).duration + (0.0 if skill.built else skill.setup)
         try:
             await self.publish_state()
@@ -346,11 +349,12 @@ class SkillResource(Refilled, Moduled, Docked, Agent):
             raise
         finally:
             self.doing = None
+            self.step_ends()
             await self.publish_state()
 
     async def execute(self, skill: Skill) -> dict:
         """Run the skill; its results. Simulated: its duration on the clock."""
-        await self.module.work(skill.duration)
+        await lifting(self.module.work(skill.duration), skill.lifts * skill.duration, self.lifted)
         if self.module.state != EXECUTE:
             raise StepCutOff(f"{self.address}'s module left Execute ({state_name(self.module.state)})")
         if skill.fails > 0:

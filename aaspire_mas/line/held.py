@@ -69,6 +69,7 @@ class HeldModule:
         self.lost: str | None = None         # why another session has it (TAKEN until occupied again)
         self.link = None
         self.reoccupied = 0                  # how often it was occupied again after a reconnect
+        self.lifted = None                   # called when the module has a product off its shuttle, its skill still running
         self._remove = None
         self._queues: list[asyncio.Queue] = []
         self._tasks: set[asyncio.Task] = set()
@@ -273,7 +274,28 @@ class HeldModule:
         skill = self.skill_for(name)
         if skill is None:
             raise KeyError(f"{self.resource.id_short} has no skill {name!r} on its interface")
-        return await self._module().run(skill.name, *skill.arguments(values), timeout=timeout or self.timeout)
+        unwatched = self._watch_taken()
+        try:
+            return await self._module().run(skill.name, *skill.arguments(values), timeout=timeout or self.timeout)
+        finally:
+            unwatched()
+
+    def _watch_taken(self):
+        """During a skill: ``lifted`` called, once, when the module counts one product more taken off a shuttle
+        (``Equipment/<Robot>/Taken``: ``aaspire_mas.protocols.handover``) than as the skill began. 0 is no count: the robot
+        did not answer then, and what it reads next is no news. Returns what ends the watch."""
+        root, lifted = self.resource.root, self.lifted
+        path = next((p for p in self.resource.interface.variables if p.startswith("Equipment/") and p.endswith("/Taken")), None)
+        before = self.link.value(root, path) if path is not None and lifted is not None else None
+        if not before:
+            return lambda: None
+
+        def seen(change) -> None:
+            nonlocal lifted
+            if lifted is not None and change.root == root and change.path == path and (change.value or 0) > before:
+                tell, lifted = lifted, None
+                tell()
+        return self.link.add_listener(seen)
 
     async def build(self, name: str, capability: str = "", values: dict | None = None, results: tuple = ()) -> list[str]:
         """Create skill ``name`` in the running program: as its AAS describes it, or planned for
@@ -323,6 +345,14 @@ class HeldExecutor(Executor):
     def __init__(self, module: dict, components=(), timeout: float = 180.0, held: HeldModule | None = None):
         self.held = held if held is not None else HeldModule(module, components, timeout)
         self._changed: dict | None = None              # the module's AAS since it changed: taken with the next call
+
+    @property
+    def lifted(self):
+        return self.held.lifted
+
+    @lifted.setter
+    def lifted(self, act) -> None:
+        self.held.lifted = act
 
     @property
     def host(self) -> str:

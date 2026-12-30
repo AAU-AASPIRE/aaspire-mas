@@ -155,7 +155,7 @@ AT = {"LoadingModule": "Infeed", "FillingModule": "Filling", "StopperingModule":
       "CappingModule": "Capping", "InspectionModule": "Inspection", "UnloadingModule": "Outfeed"}
 
 
-def on_the_table(line, results: dict, units: int = 3, shuttles: int = 3, table: str = "lab"):
+def on_the_table(line, results: dict, units: int = 3, shuttles: int = 3, table: str = "lab", lifts: dict | None = None):
     pytest.importorskip("aaspire_mas.baby.planar_port", reason="planar-controller is not beside aaspire-mas",
                         exc_type=ImportError)
     from aaspire_mas.line.table import docks, route, settings, docks_by_pose, transport_agent
@@ -165,7 +165,7 @@ def on_the_table(line, results: dict, units: int = 3, shuttles: int = 3, table: 
             at = docks(route(table))
             agents = []
             for name, env in modules.items():
-                agent = ResourceAgent(name.lower(), env, lambda env: SimulatedExecutor(1.0, results=results))
+                agent = ResourceAgent(name.lower(), env, lambda env: SimulatedExecutor(1.0, results=results, lifts=lifts))
                 agent.dock = at[AT[name]]                     # placed at the lab table's docks
                 agents.append(agent)
             for agent in agents:
@@ -195,6 +195,16 @@ def test_the_aas_lines_vials_ride_the_table_s_shuttles_from_dock_to_dock(line):
         assert vial.shuttle in transport.port.shuttles
     assert transport.port.driver.collisions == []
     assert len({v.shuttle for v in vials}) == 3                                           # each on a shuttle
+
+
+def test_the_unloading_module_lets_the_shuttle_go_while_it_still_carries_the_vial_to_its_nest(line):
+    vials, transport, _, tracer = on_the_table(line, GOOD, lifts={"Inspection": 0.3})    # (the stand-ins' skill; the
+    # loading and the inspection tell it too, and keep the shuttle)
+    assert all(v.complete and v.shuttle is None and v.off_shuttle in transport.port.shuttles for v in vials)
+    gone = {e["unit"]: e["time"] for e in tracer.where(kind="event") if e["event"] == "OffShuttle"}
+    ends = {v.unit: v.history[-1].end for v in vials}
+    assert gone.keys() == ends.keys() and all(0.5 < ends[u] - gone[u] < 0.8 for u in ends)       # the last 0.7 s without it
+    assert not transport.units and not transport.to_clear and not transport.port.driver.collisions
 
 
 def test_on_the_lab_s_layout_of_today_six_vials_take_turns_on_three_shuttles_and_no_queue_blocks(line):

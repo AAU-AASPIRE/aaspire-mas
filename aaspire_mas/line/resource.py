@@ -56,6 +56,7 @@ from aaspire_mas.protocols.bookings import (BOOKING, DONE as BOOKING_DONE, FAILE
                                             BookingList, Bookings, answer as answer_booking)
 from aaspire_mas.protocols.cnp import Awards, Calls, InQuestion, serve_calls, serve_work
 from aaspire_mas.protocols.events import RECONFIGURED, RELOCATED, STEP_FAILED, Events
+from aaspire_mas.protocols.handover import HandingOver
 from aaspire_mas.governance import PAUSE, PUT_BACK, TAKE_OUT
 from aaspire_mas.protocols.planning import timing_of
 from aaspire_mas.protocols.modules import (ABORT, MODULE_FAULT, MODULE_STATE, RECOVER, RELEASE_MODULE, SET_MODE, STOP_MODULE, ModuleWatch,
@@ -138,7 +139,7 @@ class Assessment:
         self.kind, self.offer, self.reasons, self.setup, self.planned, self.busy = kind, offer, list(reasons), setup, planned, busy
 
 
-class ResourceAgent(Refilled, Moduled, Docked, Agent):
+class ResourceAgent(HandingOver, Refilled, Moduled, Docked, Agent):
     kind = "resource"
     protocols = ((i40.BIDDING, ROLE), (QUOTING, quotes.PROVIDER), (BOOKING, bookings.PROVIDER))
     controls = Agent.controls + (TAKE_OUT, PUT_BACK, RECOVER, ABORT, STOP_MODULE, SET_MODE, REFILL, SET_STOCK,
@@ -276,7 +277,7 @@ class ResourceAgent(Refilled, Moduled, Docked, Agent):
 
     async def publish_state(self) -> None:
         now = self.clock.now()
-        state = {"resource": self.name, "available": self.available, "busy": self.busy, "time": now,
+        state = {"resource": self.name, "available": self.available, "busy": self.busy, "clear": self.clear, "time": now,
                  "unconfirmed": list(self.unconfirmed) if self.unconfirmed else None,
                  "module": state_name(self.module_state) if self.module_port() else None,
                  "mode": self.unit_mode, "taken_out": self.taken_out,
@@ -468,6 +469,7 @@ class ResourceAgent(Refilled, Moduled, Docked, Agent):
         self.free_at = self.clock.now() + (own or 0.0) + (0.0 if proposed.built else self.setup_seconds)
         try:
             self.busy = True
+            self.step_begins(unit, step)
             await self.publish_state()
             if proposed.skill:
                 if not proposed.built:
@@ -481,6 +483,7 @@ class ResourceAgent(Refilled, Moduled, Docked, Agent):
                 began = self.clock.monotonic()
                 async with self._skill:
                     begun = True
+                    self.executor.lifted = self.lifted
                     results = (await self.executor.run(proposed, session=accept.conversation)).results
                     begun = False
                 took = self.clock.monotonic() - began
@@ -525,6 +528,7 @@ class ResourceAgent(Refilled, Moduled, Docked, Agent):
             raise
         finally:
             self.busy = False
+            self.step_ends()
             await self.publish_state()
 
     # Reconfiguration ----------------------------------------------------------------------------------

@@ -3,7 +3,7 @@ admits units and reports; it does not schedule them (that would be the central s
 avoids).
 
 It admits a unit when fewer than ``wip`` of its units are on the line (by default the shuttles, each
-unit's carrier for its whole cycle: the WIP limit) and no order holds it paused (the line held or stopped,
+unit's carrier until a robot has it off it, ``OffShuttle``: the WIP limit) and no order holds it paused (the line held or stopped,
 aaspire_mas.gateway; one placed while the line is not in Execute starts paused, and the line's start resumes
 it); each admission is a decision (journaled). Each unit
 is a product agent spawned through the supervisor (restarted if it crashes, ended when its unit is
@@ -19,10 +19,10 @@ from __future__ import annotations
 import asyncio
 from typing import Callable
 
-from aaspire_mas import Agent, OneShot
+from aaspire_mas import Agent, Cyclic, OneShot
 from aaspire_mas.agent import NOTHING
 from aaspire_mas.governance import PAUSE
-from aaspire_mas.protocols.events import ADMITTED, BATCH_DONE, RELEASED, Events
+from aaspire_mas.protocols.events import ADMITTED, BATCH_DONE, OFF_SHUTTLE, RELEASED, Events
 from aaspire_mas.protocols.modules import follow_line
 from aaspire_mas.supervisor import TRANSIENT, Child, Supervisor
 
@@ -51,6 +51,8 @@ class BatchAgent(Agent):
         self.done = asyncio.Event()
         self.on_line: set[asyncio.Task] = set()                  # each unit let in, until its end (they outlive the agent)
         self.waiting: set[str] = set()                           # of them, the ones whose agent has not started yet
+        self.off: set[str] = set()                               # of its units, those off their shuttle, their last step running
+        self.freed = asyncio.Event()                             # one more of them
         self.admitting = asyncio.Lock()                          # held while a unit is let in
         self.events = Events(self)
         self.context.update(batch=address, product=product["assetAdministrationShells"][0]["idShort"]
@@ -70,6 +72,8 @@ class BatchAgent(Agent):
         self.publishes(f"events/{ADMITTED}/{self.address}", f"events/{BATCH_DONE}/{self.address}")
         await self.serve(f"batch/{self.address}/on_line", self._on_line)
         await follow_line(self, NOT_PRODUCING)     # placed while the line does not: its start resumes it
+        self._off = await self.events.subscribe(OFF_SHUTTLE, history=False)
+        self.add_behaviour(OffShuttle())
         self.add_behaviour(Admit())
 
     async def control(self, action: str, arguments: dict) -> str | None:
@@ -102,6 +106,19 @@ class BatchAgent(Agent):
         return make
 
 
+class OffShuttle(Cyclic):
+    """A unit of the batch off its shuttle, its last step still running: it no longer keeps the next one out."""
+    matches = NOTHING
+    critical = False
+
+    async def run(self) -> None:
+        batch: BatchAgent = self.agent
+        event = await batch._off.get()
+        if event is not None and event.data.get("unit") in {u.unit for u in batch.units if not u.finished.is_set()}:
+            batch.off.add(event.data["unit"])
+            batch.freed.set()
+
+
 class Admit(OneShot):
     matches = NOTHING
 
@@ -114,16 +131,19 @@ class Admit(OneShot):
                 if batch.paused:                                     # the line held or stopped: no new unit
                     batch.trace("plan", event="paused", unit=name)
                     await batch.unpaused()                           # (then the limit read anew)
-                elif len(batch.on_line) < batch.wip:
+                elif len(batch.on_line) - len(batch.off) < batch.wip:
                     break
                 elif batch.on_line:                                  # a shuttle frees: the next unit
-                    await asyncio.wait(batch.on_line, timeout=1.0, return_when=asyncio.FIRST_COMPLETED)
+                    batch.freed.clear()
+                    freed = asyncio.ensure_future(batch.freed.wait())
+                    await asyncio.wait({*batch.on_line, freed}, timeout=1.0, return_when=asyncio.FIRST_COMPLETED)
+                    freed.cancel()
                 else:                                                # (the limit read again every second)
                     await batch.clock.sleep(1.0)
             async with batch.admitting:
                 batch.decide("admission", name, alternatives=[name, "wait"],
                              criteria=f"fewer than {batch.wip} of the batch's units on the line", number=n,
-                             on_line=len(batch.on_line))
+                             on_line=len(batch.on_line) - len(batch.off))
                 agent = await batch.supervisor.supervise(Child(
                     name, batch.make(n, name), restart=TRANSIENT,
                     may_start=lambda name=name: not batch.paused or name not in batch.waiting))
@@ -186,6 +206,7 @@ class Admit(OneShot):
                 break
             except asyncio.TimeoutError:
                 continue
+        batch.off.discard(agent.unit)
         await batch.supervisor.end(name, reason)
 
     async def _let_go(self, agent: ProductAgent) -> None:

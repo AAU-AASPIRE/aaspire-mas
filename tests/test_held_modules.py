@@ -163,3 +163,46 @@ def test_the_executor_tells_a_step_cut_off_from_one_that_failed_and_one_never_be
             await running
         return [isinstance(e.value, CutOff) for e in (lacks, failed)]
     assert held(controller, act) == [False, False]
+
+
+# The product off its shuttle while the skill still runs (aaspire_mas.protocols.handover) --------------------------
+
+TAKEN_PATH = "Equipment/Robot/Taken"
+
+
+@pytest.mark.parametrize("read, told", [([3.0, 4.0, 5.0], 1), ([3.0, 0.0, 3.0], 0), ([0.0, 4.0], 0), ([3.0], 0)],
+                         ids=["one more", "no answer for a moment", "no answer as it began", "nothing taken"])
+def test_the_executor_says_when_its_module_has_the_product_off_the_shuttle(read, told):
+    """``read``: the robot's count as the skill began, then during it."""
+    controller, now = Controller(seconds=0.4), {"count": read[0]}
+    values = controller.values
+    controller.values = lambda: values() | {TAKEN_PATH: now["count"]}
+    interface = held_module_interface()
+
+    async def main():
+        async with Runtime():
+            module = a_module(controller)
+            module.resource.interface = interface
+            executor = HeldExecutor({"submodels": []}, held=module)
+            heard = []
+            executor.lifted = lambda: heard.append(controller.skills["Dose"])
+            await executor.bring_up("unloadingmodule", 5.0)
+            try:
+                running = asyncio.ensure_future(executor.run(offer(Volume=2.0), "u"))
+                await until(lambda: controller.runs)
+                for count in read[1:]:
+                    await asyncio.sleep(0.05)
+                    controller._set(TAKEN_PATH, count)
+                await running
+                controller._set(TAKEN_PATH, 9.0)                          # nobody listens once the skill has ended
+                return heard
+            finally:
+                await executor.close()
+    assert run(main()) == [1] * told                                   # 1: the skill still ran
+
+
+def held_module_interface():
+    from modlink.interface import Interface
+    from test_module_resource import ROOT, resource, skill_link
+    plain = resource(skill_link("Dose")).interface
+    return Interface.of(ROOT, [*plain.variables, TAKEN_PATH], list(plain.methods))

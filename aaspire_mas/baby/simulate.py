@@ -499,7 +499,7 @@ class Told:
         done = {d.step: d for d in u.history if d.outcome == "done"}
         end = done.get("Rejecting") or done.get("unload")
         span = lambda d: [at(d.start), at(d.end)] if d else None                 # noqa: E731
-        unit = {"n": n, "shuttle": u.shuttle or 0, "t0": at(u.released_at or self.run.began), "t1": at(end.end) if end else None,
+        unit = {"n": n, "shuttle": u.shuttle or u.off_shuttle or 0, "t0": at(u.released_at or self.run.began), "t1": at(end.end) if end else None,
                 "steps": [{"kind": d.step, "at": names[d.resource], "t0": at(d.start), "t1": at(d.end),
                            **({"topUp": int(d.results[TOP_UP])} if TOP_UP in d.results else {})}
                           for d in u.history if d.outcome == "done" and d.step in self.run.line["recipe"]],
@@ -570,7 +570,7 @@ class Told:
             work = sum(s["t1"] - s["t0"] for s in unit["steps"])
             handling = sum(b - a for a, b in (unit["loads"], unit["unloads"]))
             under_way = [(a - began, b - began) for a, b in legs.get(u.address, [])]
-            move = sum(max(0.0, min(t1, b) - max(t0, a)) for a, b in under_way for t0, t1, *_ in moves.get(u.shuttle, []))
+            move = sum(max(0.0, min(t1, b) - max(t0, a)) for a, b in under_way for t0, t1, *_ in moves.get(u.shuttle or u.off_shuttle, []))
             standing = sum(b - a for a, b in under_way) - move                   # held up, or waiting for its dock
             first = max(0.0, under_way[0][0] - unit["t0"]) if under_way else 0.0     # and for a shuttle, at first
             talk = max(0.0, flow - work - handling - move - standing - first)

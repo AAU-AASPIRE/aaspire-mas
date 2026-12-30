@@ -45,7 +45,7 @@ from aaspire_mas.governance import PAUSE, QUARANTINE
 from aaspire_mas.protocols import bidding as b
 from aaspire_mas.protocols.bookings import BOOKING, REQUESTER as BOOKING_REQUESTER
 from aaspire_mas.protocols.cnp import Initiator, LateProposals, Round, in_question
-from aaspire_mas.protocols.events import (DOWN, LATE, PLAN_CHANGED, RECONFIGURED, RELEASED, RELOCATED, STEP_FAILED,
+from aaspire_mas.protocols.events import (DOWN, HANDED_OVER, LATE, OFF_SHUTTLE, PLAN_CHANGED, RECONFIGURED, RELEASED, RELOCATED, STEP_FAILED,
                                           SUSPECTED, Events)
 from aaspire_mas.protocols.modules import MODULE_FAULT, MODULE_STATE, follow_line
 from aaspire_mas.protocols.stock import RESTOCKED, STOCK_LOW
@@ -149,6 +149,7 @@ class RecipeProduct(Agent):
         self.shuttle: int | None = None                   # carried by the table: its shuttle
         self.docked_at: str | None = None                 # the dock its shuttle holds it at (until its next leg)
         self.shuttle_out = False                          # its shuttle went out of service
+        self.off_shuttle: int | None = None               # the shuttle a module took it off, its last step still running
         self.carrying: Slot | None = None                 # the step whose leg is under way
         self.leg: Round | None = None                     # that leg's contract
         self.held_up = False                              # and its shuttle waits to get into the dock
@@ -174,6 +175,7 @@ class RecipeProduct(Agent):
             self.quarantined, self.switched = previous.quarantined, previous.switched
             self.doses, self.asked, self.short = previous.doses, previous.asked, previous.short
             self.shuttle, self.docked_at, self.shuttle_out = previous.shuttle, previous.docked_at, previous.shuttle_out
+            self.off_shuttle = previous.off_shuttle
         self.context.update(unit=self.unit, product=address.rsplit("-", 1)[0])
 
     @property
@@ -215,6 +217,8 @@ class RecipeProduct(Agent):
             self._faults = await self.events.subscribe(SHUTTLE_FAULT, history=False)
             self._held = await self.events.subscribe(LEG_HELD_UP, history=False)
             self.add_behaviour(HeldWatch())
+            self._handed = await self.events.subscribe(HANDED_OVER, history=False)
+            self.add_behaviour(HandoverWatch())
             # a dock blocked before this unit started counts too (the events' history)
             self._blocks = await self.events.subscribe(DOCK_BLOCKED, history=True)
             self.add_behaviour(FaultWatch())
@@ -432,7 +436,7 @@ class RecipeProduct(Agent):
                 await self.events.publish(LATE, step=task.id, resource=slot.agent, by=round(start - slot.start, 3))
                 units.record(self, units.DEVIATION, what="late", node=task.id,
                              detail=f"started {start - slot.start:.1f} s later than booked at {slot.agent}")
-            self.current = task.id
+            self.current, shuttle = task.id, self.shuttle
             self.trace("step", event="accepted", node=task.id, resource=slot.agent)
             if not await round_.accept(proposal):          # gone since it proposed: nothing was begun there
                 self.current = None
@@ -452,11 +456,13 @@ class RecipeProduct(Agent):
                 done.detail = "; ".join(t["text"] for e in result.elements for t in e.get("value", []) if isinstance(t, dict))
                 if in_question(result):
                     done.outcome = "quarantine"
+                elif self.off_shuttle is not None:         # in the gripper, on no shuttle: a person looks
+                    done.outcome, done.detail = "quarantine", f"off its shuttle when it failed: {done.detail}"
             done.end = clock.now()
             self.trace("step", event=done.outcome, node=task.id, resource=slot.agent,
                        **({"detail": done.detail} if done.detail else {}))
             units.record(self, units.STEP, node=task.id, outcome=done.outcome, resource=slot.agent,
-                         resource_id=self.runtime.directory.id_of(slot.agent), skill=task.skill, shuttle=self.shuttle,
+                         resource_id=self.runtime.directory.id_of(slot.agent), skill=task.skill, shuttle=shuttle,
                          refines=task.refines or None, start=done.start, end=done.end,
                          reconfigured=done.reconfigured or None, detail=done.detail, results=done.results or None)
             self.current = None
@@ -492,10 +498,22 @@ class RecipeProduct(Agent):
 
     @property
     def unloaded(self) -> bool:
-        """Taken off the line by a step of its recipe (``Settings.unloads``, the Outfeed's robot; ``rejects``)."""
-        skills = {t.id: t.skill for t in self.graph.tasks.values()}
-        ends = (self.settings.unloads, *self.settings.rejects)
-        return any(d.outcome == "done" and skills.get(d.step) in ends for d in self.history)
+        """Taken off the line by a step of its recipe (``Settings.unloads``, the Outfeed's robot; ``rejects``), or off its
+        shuttle by one that did not come to its end."""
+        return self.off_shuttle is not None or any(d.outcome == "done" and self._takes_off(d.step) for d in self.history)
+
+    def _takes_off(self, step: str) -> bool:
+        task = self.graph.tasks.get(step)
+        return task is not None and task.skill in (self.settings.unloads, *self.settings.rejects)
+
+    async def taken_off(self, step: str) -> None:
+        """Its module has it off its shuttle and still works on the step (``aaspire_mas.protocols.handover``): the shuttle
+        let go now, the result awaited as before. Only by a step that ends its way on the line."""
+        if step != self.current or self.shuttle is None or not self._takes_off(step):
+            return
+        self.off_shuttle, self.shuttle, self.docked_at = self.shuttle, None, None
+        self.trace("transport", event="off its shuttle", step=step, shuttle=self.off_shuttle)
+        await self.events.publish(OFF_SHUTTLE, unit=self.unit, shuttle=self.off_shuttle, step=step)
 
     async def finish(self) -> None:
         await self.planner.release()
@@ -684,12 +702,25 @@ class FaultWatch(Cyclic):
     async def run(self) -> None:
         agent: RecipeProduct = self.agent
         event = await agent._faults.get()
-        if event is not None and event.data.get("unit") == agent.unit and not agent.shuttle_out:
+        if event is not None and event.data.get("unit") == agent.unit and not agent.shuttle_out \
+                and agent.off_shuttle is None:
             agent.shuttle_out = True
             agent.quarantined = f"its shuttle {event.data.get('shuttle')} is out of service ({event.data.get('detail')})"
             agent.decide("quarantine", "quarantine", alternatives=["wait", "quarantine"],
                          criteria="its shuttle cannot move", shuttle=event.data.get("shuttle"))
             agent.replan("its shuttle is out of service")
+
+
+class HandoverWatch(Cyclic):
+    """A module has a unit off its shuttle, its step still running (``HandedOver``): this unit, its shuttle let go."""
+    matches = NOTHING
+    critical = False
+
+    async def run(self) -> None:
+        agent: RecipeProduct = self.agent
+        event = await agent._handed.get()
+        if event is not None and event.data.get("unit") == agent.unit:
+            await agent.taken_off(str(event.data.get("step") or ""))
 
 
 class BlockWatch(Cyclic):

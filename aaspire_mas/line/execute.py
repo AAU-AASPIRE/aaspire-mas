@@ -44,6 +44,7 @@ from typing import Callable
 
 from aaspire_mas import clock
 from aaspire_mas.protocols.cnp import InQuestion
+from aaspire_mas.protocols.handover import lifting
 from aaspire_mas.protocols.modules import EXECUTE as MODULE_EXECUTE, UNREACHABLE, ModuleError, SimulatedModule
 
 from .aas import Offer
@@ -129,7 +130,10 @@ async def simulated_reconfigure(agent, seconds: float = 0.1) -> list[str]:
 
 
 class Executor:
-    """Runs a skill of one module."""
+    """Runs a skill of one module. ``lifted``: called when the module has the product off its shuttle, the skill still
+    running (``aaspire_mas.protocols.handover``), by an executor that sees it."""
+
+    lifted: Callable[[], None] | None = None
 
     async def run(self, offer: Offer, session: str) -> Result:          # pragma: no cover (an interface)
         raise NotImplementedError
@@ -137,11 +141,12 @@ class Executor:
 
 class SimulatedExecutor(Executor):
     """No module: a skill takes ``seconds``; ``fail`` names skills that fail; ``results`` what a skill
-    reports, by its name (its outputs by name, e.g. an inspection's {"Passed": True}), or a function of the offer."""
+    reports, by its name (its outputs by name, e.g. an inspection's {"Passed": True}), or a function of the offer;
+    ``lifts``: after how many seconds a skill, by its name, has the product off its shuttle."""
 
     def __init__(self, seconds: float = 0.2, fail: tuple[str, ...] = (), results: dict[str, dict] | None = None,
-                 module: SimulatedModule | None = None):
-        self.seconds, self.fail, self.ran = seconds, fail, []
+                 module: SimulatedModule | None = None, lifts: dict[str, float] | None = None):
+        self.seconds, self.fail, self.ran, self.lifts = seconds, fail, [], lifts or {}
         self.results = results or {}
         self.module = module or SimulatedModule(seconds=0.05)
 
@@ -169,7 +174,7 @@ class SimulatedExecutor(Executor):
     async def run(self, offer: Offer, session: str) -> Result:
         if self.module.state != MODULE_EXECUTE:
             raise Failed(f"the module is not in Execute ({self.module.state})")
-        await self.module.work(self.seconds)
+        await lifting(self.module.work(self.seconds), self.lifts.get(offer.skill), self.lifted)
         if self.module.state != MODULE_EXECUTE:              # aborted or unplugged meanwhile, as over OPC UA
             raise CutOff(f"the module left Execute during {offer.skill} ({self.module.state})")
         self.ran.append((offer.skill, dict(offer.arguments)))

@@ -14,6 +14,8 @@ is passed over (events can come out of order after a recovery).
 | ``ModuleState`` | resource agent | its module's PackML state changed (``aaspire_mas.protocols.modules``) |
 | ``ModuleFault`` | resource agent | its module did not reach Execute at start-up, or left it (Aborted, Stopped, out of reach) |
 | ``StepFailed`` | resource agent | a step failed (the error) |
+| ``HandedOver`` | resource agent | its module has the unit off its shuttle; the step goes on (``aaspire_mas.protocols.handover``) |
+| ``OffShuttle`` | product agent | its unit needs its shuttle no more, though its last step still runs |
 | ``StockLow`` / ``Restocked`` | resource agent | a stock to refill or empty; refilled (``aaspire_mas.protocols.stock``) |
 | ``Late`` | product agent | its unit is behind its plan |
 | ``PlanChanged``, ``Released`` | product agent | conflict sets change; the unit left the line |
@@ -28,6 +30,7 @@ import json
 UP, DOWN, RECONFIGURED, STEP_FAILED, LATE = "Up", "Down", "Reconfigured", "StepFailed", "Late"
 PLAN_CHANGED, RELEASED, SUSPECTED, ADMITTED, BATCH_DONE = "PlanChanged", "Released", "Suspected", "Admitted", "BatchDone"
 RELOCATED = "Relocated"
+HANDED_OVER, OFF_SHUTTLE = "HandedOver", "OffShuttle"
 HISTORY = 32
 
 

@@ -65,6 +65,7 @@ class ModuleResource(SkillResource):
                 await self.module.occupy(self.address)
         except (ModuleError, OSError, asyncio.TimeoutError) as e:
             raise StepFailed(f"{skill.name} on {self.address}: {e or type(e).__name__}") from e
+        self.module.lifted = self.lifted
         try:
             run = await self.module.run(name, skill.values if with_values else None)
         except (ModuleError, KeyError, ValueError, RuntimeError, ConnectionError, asyncio.TimeoutError) as e:
