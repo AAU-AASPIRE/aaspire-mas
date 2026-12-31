@@ -31,6 +31,7 @@ EVERY_S = 0.2                         # between two tellings of what changed
 AXIS = "Equipment/LinearAxis/ActualPosition"
 SEEN = 20                             # steps whose times are kept, a module
 STEPS = 60                            # steps kept with when they were
+PATH = 100                            # values of an axis kept until they are asked for
 SESSION = "simulation"                # the occupation of a module that is part of a simulated line
 LOG = logging.getLogger(__name__)
 
@@ -68,9 +69,18 @@ class Followed:
         self.skill = resource.realizing(capability) if capability else None
         self.link = connect(resource) if connect else resource.connect()
         self.since: float | None = None               # its skill runs since
+        self._path: deque = deque(maxlen=PATH)        # where its axis was when (s since 1970, mm), not asked for yet
         self._remove = self.link.add_listener(self._seen)
 
+    def path(self) -> list[tuple[float, float]]:
+        """Where its axis was when, every value since the last time this was asked, in the order of their times."""
+        samples = sorted(self._path)
+        self._path.clear()
+        return samples
+
     def _seen(self, change) -> None:
+        if change.path == AXIS and isinstance(change.value, (int, float)):
+            self._path.append((self.link.module(self.resource.root).values[AXIS].at, float(change.value)))
         if self.skill is not None and change.path == self.skill.state:
             if change.value == self.RUNNING:
                 self.since = self.now()
@@ -127,6 +137,10 @@ class Field:
             changed[aas] = changed.get(aas, False) or step
             awake.set()
 
+    def _followed(self, resource) -> Followed:
+        aas = resource.aas_id
+        return Followed(resource, self._changed, self.took.setdefault(aas, deque(maxlen=SEEN)), self.connect, steps=self.steps.setdefault(aas, deque(maxlen=STEPS)))
+
     async def _open(self) -> None:
         async with self._opening:
             if self.modules:
@@ -135,9 +149,7 @@ class Field:
                 resources = await asyncio.to_thread(self.load, self.source)
             except Exception as e:                    # noqa: BLE001 (no server, no JSON: said)
                 raise FieldError(f"the AASs at {self.source} could not be read: {type(e).__name__}: {e}") from e
-            self.modules = {r.aas_id: Followed(r, self._changed, self.took.setdefault(r.aas_id, deque(maxlen=SEEN)), self.connect,
-                                                steps=self.steps.setdefault(r.aas_id, deque(maxlen=STEPS)))
-                            for r in resources}
+            self.modules = {r.aas_id: self._followed(r) for r in resources}
             await asyncio.gather(*[m.link.start() for m in self.modules.values()])
 
     async def _close(self) -> None:
@@ -153,9 +165,31 @@ class Field:
                     "state": UNREACHABLE, "doing": None, "began": None, "took": None, "sensors": {}, "axis": None}
         return found.told(steps)
 
-    async def watch(self, first: float = 3.0) -> AsyncIterator[list[dict]]:
+    async def anew(self) -> list[str]:
+        """Reads the AASs again while the links are open: follows what has come or is described otherwise, and nothing any more of what is
+        gone, whose names it gives. An AAS server that does not answer changes nothing."""
+        try:
+            resources = {r.aas_id: r for r in await asyncio.to_thread(self.load, self.source)}
+        except Exception as e:                        # noqa: BLE001
+            LOG.info("the AASs could not be read again: %s: %s", type(e).__name__, e)
+            return []
+        async with self._opening:
+            if not self.modules or not resources:
+                return []
+            old = {aas: m for aas, m in self.modules.items() if resources.get(aas) != m.resource}
+            new = [self._followed(r) for aas, r in resources.items() if aas not in self.modules or aas in old]
+            for aas in old:
+                del self.modules[aas]
+            self.modules.update({m.resource.aas_id: m for m in new})
+            await asyncio.gather(*[m.close() for m in old.values()], *[m.link.start() for m in new], return_exceptions=True)
+        for m in new:
+            self._changed(m.resource.aas_id, True)
+        return [m.resource.id_short for aas, m in old.items() if aas not in resources]
+
+    async def watch(self, first: float = 3.0, every: float | None = None) -> AsyncIterator[list]:
         """What is known of every module, then of those that changed, some five times a second. The links are open while
-        anybody watches; ``first``: so long they have to answer before the first telling."""
+        anybody watches; ``first``: so long they have to answer before the first telling. ``every``: only which changed, as (AAS, whether by
+        a new step), at once and then after so many seconds at the earliest."""
         changed, awake = {}, asyncio.Event()
         mine = (changed, awake)
         self._watching.append(mine)
@@ -163,15 +197,15 @@ class Field:
             await self._open()
             await asyncio.gather(*[m.link.wait_connected(first) for m in self.modules.values()])
             changed.clear()
-            yield [self.of(aas, True) for aas in self.modules]
+            yield [self.of(aas, True) if every is None else (aas, True) for aas in self.modules]
             while True:
                 await awake.wait()
                 awake.clear()
                 found = sorted(changed.items())
                 changed.clear()
                 if found:
-                    yield [self.of(aas, step) for aas, step in found]
-                await asyncio.sleep(EVERY_S)
+                    yield [self.of(aas, step) for aas, step in found] if every is None else found
+                await asyncio.sleep(EVERY_S if every is None else every)
         finally:
             self._watching.remove(mine)
             await self._close()

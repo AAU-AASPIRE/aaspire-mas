@@ -14,9 +14,10 @@ without ``--aas`` it reads no AAS and reaches no module, so it can run beside th
     GET  /simulate/shadow   a WebSocket (with ``--aas``): the real modules' states and sensor values as they change,
                             {"modules": [...], "now": ...} (``field.Field.of``; this service's clock), all of them first.
 
-    python -m aaspire_mas.simulation --http 8097 [--workers 8] [--aas http://localhost:8081 [--commands]]
+    python -m aaspire_mas.simulation --http 8097 [--workers 8] [--aas http://localhost:8081 [--mqtt mqtt://localhost] [--commands]]
 
-With ``--aas`` it follows the real modules that the AAS server describes, reading only (``field``), and a module of a live run
+With ``--aas`` it follows the real modules that the AAS server describes, reading only (``field``): while somebody looks, or with ``--mqtt`` all
+the time, telling of them on the broker (``stream``). A module of a live run
 may follow one: "source": "shadow", "aas": its AAS. With ``--commands`` too, one may *be* the real module ("source": "real"): its
 steps then **move the real axis**, once a person has pressed Reset; without it the service sends no module anything.
 
@@ -318,11 +319,15 @@ def main(argv=None) -> int:
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--workers", type=int, help="runs at a time (default: the cores less two, 8 at most)")
     parser.add_argument("--aas", help="follow the real modules that this AAS server describes (reading only)")
+    parser.add_argument("--mqtt", metavar="URL", help="with --aas: follow them all the time and tell of them on this broker, e.g. mqtt://localhost (stream.py)")
+    parser.add_argument("--line", default="lab", help="the line in the topics, aaspire/<line>/module/...")
     parser.add_argument("--commands", action="store_true",
                         help="with --aas: a real module may be part of a live run (it moves; somebody stands at it)")
     args = parser.parse_args(argv)
     if args.commands and not args.aas:
         parser.error("--commands needs --aas")
+    if args.mqtt and not args.aas:
+        parser.error("--mqtt needs --aas")
     from .baby import planar_port  # noqa: F401  (planar-controller there? said now, not at the first run)
 
     async def run() -> None:
@@ -330,9 +335,20 @@ def main(argv=None) -> int:
         runner = await serve(runs, args.http, args.host)
         print(f"the simulation service on http://{args.host}:{args.http}/simulate, {runs.workers} runs at a time"
               + (f"; the real modules of {args.aas}" + (", COMMANDED" if args.commands else ", read only") if args.aas else ""), flush=True)
+        stream = None
+        if args.mqtt:
+            from planar.mqtt_publisher import connect
+            from .stream import ModuleStream
+            client = connect(args.mqtt, client_id=f"aaspire-modules-{args.line}")
+            stream = asyncio.ensure_future(ModuleStream(runs.field, client, f"aaspire/{args.line}/module").run())
         try:
-            await asyncio.Event().wait()
+            await (stream or asyncio.Event().wait())
         finally:
+            if stream:
+                stream.cancel()
+                await asyncio.gather(stream, return_exceptions=True)
+                client.loop_stop()
+                client.disconnect()
             await runner.cleanup()
     try:
         asyncio.run(run())
