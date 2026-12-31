@@ -86,6 +86,9 @@ def test_an_axis_is_told_with_every_value_and_where_it_stood_before():
         told = dict(zip([round(batch["at"] + ms / 1000, 2) for ms in batch["ms"]], batch["of"]["axis"]))
         assert told[1010.4] == 6.0 and told.get(1009.9, 0.0) == 0.0
         assert broker.sent.count(f"{topic}/motion") <= 3
+        goes(1010.6, 8.0)                                                  # still moving: nothing is said of standing
+        await until(lambda: broker.kept[f"{topic}/motion"]["of"]["axis"][-1] == 8.0)
+        assert broker.kept[f"{topic}/motion"] == {"at": 1010.6, "ms": [0], "of": {"axis": [8.0]}}
     running(then)
 
 

@@ -15,8 +15,9 @@ import json
 import logging
 import time
 
-EVERY_S = 0.1                         # between two messages of a module
+EVERY_S = 0.05                        # between two messages of a module
 BEAT_S = 5.0
+MOVES_S = 0.3                         # an axis whose values are no further apart is moving (they are measured every 0.2 s)
 AGAIN_S = 10.0                        # until the AASs are asked for again, when they could not be read
 ANEW_S = 60.0                         # and when they could: another module may have come, or one have moved to another address
 LOG = logging.getLogger(__name__)
@@ -53,9 +54,8 @@ class ModuleStream:
         if not samples:
             return
         stood = self._stood.get(aas)
-        if stood is not None:                         # it says nothing while it stands: until just before this it was where it was last
-            until = samples[0][0] - 0.1
-            samples.insert(0, (max(stood[0], until), stood[1]) if stood[0] < samples[0][0] else (until, stood[1]))
+        if stood is not None and not 0.0 <= samples[0][0] - stood[0] <= MOVES_S:
+            samples.insert(0, (samples[0][0] - 0.1, stood[1]))      # it said nothing while it stood: until just before this it was there
         self._stood[aas] = samples[-1]
         first = samples[0][0]
         self._publish(name, {"at": round(first, 3), "ms": [round((at - first) * 1000.0) for at, _ in samples], "of": {"axis": [round(mm, 3) for _, mm in samples]}}, "/motion")
