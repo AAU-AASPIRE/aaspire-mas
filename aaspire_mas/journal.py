@@ -6,7 +6,8 @@ MongoDB by the recorder (12.9, decided 30 Nov).
   ``trace/<agent>`` (priority TRACE, below every message) and kept in the process's **outbox** until the
   recorder acknowledges it on ``trace-ack/<agent>``; what is not acknowledged within ``resend`` seconds
   is published again (the recorder keeps each entry once), so nothing is lost while the recorder is
-  away or a publication is. Leaving the runtime waits up to ``flush`` seconds for the outbox to empty.
+  away or a publication is. While no recorder answers only the ``PROBE`` oldest are sent again: the whole
+  outbox every few seconds slowed the line and the pages that listen. Leaving the runtime waits up to ``flush`` seconds for the outbox to empty.
 - **The recorder** (``Recorder``, an agent that decides nothing): takes every entry, checks each run's
   chain (an entry follows the one before it: its ``seq`` and ``prev``), stores it, and acknowledges the
   highest sequence number of the run it holds without a gap. An entry after a gap waits until the gap is
@@ -25,6 +26,7 @@ from __future__ import annotations
 import asyncio
 from collections import OrderedDict, deque
 from dataclasses import dataclass
+from itertools import islice
 import json
 import logging
 from typing import Any
@@ -37,6 +39,7 @@ from .transport import TRACE
 log = logging.getLogger("aaspire_mas")
 
 TRACE_KEY, ACK_KEY = "trace", "trace-ack"
+PROBE = 100                      # entries sent again at a time while no recorder answers
 
 
 # The agents' side --------------------------------------------------------------------------------------
@@ -51,6 +54,7 @@ class JournalTracer(Tracer):
         self.outbox: dict[tuple[str, str], OrderedDict[int, dict]] = {}     # by (agent, run): seq -> entry
         self._recorded: deque[tuple[tuple[str, str], int]] = deque()       # (run, seq) in the order recorded
         self.sent: dict[tuple[str, str, int], float] = {}                   # when each was published last
+        self._heard = False                                  # a recorder acknowledged since the last resending
         self._queue: asyncio.Queue | None = None
         self._tasks: list[asyncio.Task] = []
         self.runtime = None
@@ -112,6 +116,7 @@ class JournalTracer(Tracer):
                 entries, upto = self.outbox.get((ack["agent"], ack["run"])), int(ack["seq"])
             except (ValueError, KeyError, TypeError):
                 continue
+            self._heard = True
             while entries and next(iter(entries)) <= upto:
                 seq, _ = entries.popitem(last=False)
                 self.sent.pop((ack["agent"], ack["run"], seq), None)
@@ -120,12 +125,12 @@ class JournalTracer(Tracer):
         clock = self.runtime.clock
         while True:
             await clock.sleep(self.resend / 2)
-            now = clock.monotonic()
-            for (agent, run), entries in list(self.outbox.items()):
-                for seq, entry in list(entries.items()):
-                    if now - self.sent.get((agent, run, seq), now) >= self.resend:
-                        self.sent[(agent, run, seq)] = now
-                        self._queue.put_nowait(entry)
+            now, heard, self._heard = clock.monotonic(), self._heard, False
+            due = ((run, seq, entry) for run, entries in self.outbox.items() for seq, entry in entries.items()
+                   if now - self.sent.get((*run, seq), now) >= self.resend)
+            for run, seq, entry in list(due if heard else islice(due, PROBE)):
+                self.sent[(*run, seq)] = now
+                self._queue.put_nowait(entry)
 
 
 # The store ---------------------------------------------------------------------------------------------

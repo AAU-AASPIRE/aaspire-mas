@@ -9,7 +9,7 @@ import uuid
 import pytest
 
 from aaspire_mas import Agent, OnMessage, Match, Runtime, SimClock, run
-from aaspire_mas.journal import JournalTracer, MemoryJournal, MongoJournal, Recorder
+from aaspire_mas.journal import PROBE, JournalTracer, MemoryJournal, MongoJournal, Recorder
 from aaspire_mas.message import I40Message
 from aaspire_mas.trace import Chain, MemoryTracer, verify
 
@@ -134,6 +134,34 @@ def test_the_recorder_as_the_supervisors_child_still_gets_every_agents_last_entr
     run(main(), SimClock())
     stopped = {e["agent"] for e in asyncio.run(store.entries(kind="lifecycle", event="stopped"))}
     assert {"echo", "supervisor"} <= stopped
+
+
+def test_without_a_recorder_only_the_oldest_entries_are_sent_again_and_all_once_one_answers():
+    async def main():
+        store = MemoryJournal()
+        tracer = JournalTracer(resend=2.0)
+        async with Runtime(tracer=tracer) as runtime:
+            heard = await runtime.transport.subscribe("trace/*")
+            told = []
+
+            async def listen():
+                async for sample in heard:
+                    told.append(sample.key)
+            task = asyncio.create_task(listen())
+            await exchange(runtime, "urn:uuid:1", n=100)
+            await runtime.clock.sleep(1)
+            once, recorded = len(told), tracer.pending
+            await runtime.clock.sleep(10)                                  # nobody records
+            again = len(told) - once
+            await Recorder(store).start()
+            await runtime.clock.sleep(10)
+            pending = tracer.pending
+            task.cancel()
+            return recorded, again, pending, await store.breaks()
+    recorded, again, pending, breaks = run(main(), SimClock())
+    assert recorded > 3 * PROBE
+    assert PROBE <= again <= 10 * PROBE                                    # a round a second, not all of them each time
+    assert pending == 0 and breaks == []
 
 
 def test_an_outbox_that_overflowed_leaves_a_gap_the_recorder_passes_and_records():
