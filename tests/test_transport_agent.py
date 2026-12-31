@@ -731,7 +731,8 @@ def test_the_table_is_streamed_for_the_live_view_as_the_planar_controller_stream
             planned = await start_planned("lab", 3)
             client = Client()
             task = asyncio.get_running_loop().create_task(
-                stream_table(planned.transport, "mqtt://x", "aaspire/lab/table", client=client, remarks=lambda: said))
+                stream_table(planned.transport, "mqtt://x", "aaspire/lab/table", client=client, remarks=lambda: said,
+                             made=lambda unit: {"product": "Vial2mL", "agent": f"agent-of-{unit}"}))
             await runtime.clock.sleep(1.0)
             planned.transport.out.add(2)
             planned.transport.units["vial-1"] = 3
@@ -763,6 +764,7 @@ def test_the_table_is_streamed_for_the_live_view_as_the_planar_controller_stream
     assert all(isinstance(s["x"], float) for s in first["shuttles"])
     assert [s["state"] for s in last["shuttles"]] == ["Idle", "Aborted", "Execute"]
     assert [s.get("unit") for s in last["shuttles"]] == [None, None, "vial-1"]        # which vial it carries
+    assert [(s.get("product"), s.get("agent")) for s in last["shuttles"]] == [(None, None), (None, None), ("Vial2mL", "agent-of-vial-1")]
 
 
 def serviced(monkeypatch, at=(690, 420)):

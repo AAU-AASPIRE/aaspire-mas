@@ -657,6 +657,10 @@ class Manager:
         asyncio.get_running_loop().create_task(self._follow(batch))
         return names
 
+    def made(self, unit: str) -> dict:
+        """What a unit is and whose, by its id, for who shows it: ``product`` (the AAS's idShort) and ``agent``."""
+        return next(({"product": a.name, "agent": a.address} for a in reversed(self.orders) if a.unit == unit), {})
+
     def batch_of(self, order_id: str) -> BatchAgent | None:
         """The batch that makes an order, or made it; None: none was placed since the manager started."""
         return next((b for b in reversed(self.batches) if order_id and b.batch_id == order_id), None)

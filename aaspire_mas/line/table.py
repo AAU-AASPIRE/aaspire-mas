@@ -307,11 +307,11 @@ def settings(table: str | dict, transport: str, product_id: str = "", base=None)
 
 # The table on MQTT, for the web UI's live view ------------------------------------------------------------------
 
-def table_message(transport, readings: dict, name: str = "PlanarTable") -> dict:
+def table_message(transport, readings: dict, name: str = "PlanarTable", made=None) -> dict:
     """The table as planar-controller's MQTT publisher sends it (``planar/mqtt_publisher.py``), from the transport
     agent: each shuttle's pose (mm, degrees), its state (Execute carrying a unit, Idle free, Aborted out of service)
-    and the xbot's, the unit it carries (its agent's name; not in planar-controller's), and the table's state (the transport
-    agent's)."""
+    and the xbot's, the unit it carries (its id; not in planar-controller's), and the table's state (the transport
+    agent's). ``made``: what is known of a unit, by its id: ``product``, what it is, and ``agent``, whose it is."""
     carrying = {xid: unit for unit, xid in transport.units.items()}
     shuttles = []
     for xid in sorted(readings):
@@ -319,7 +319,7 @@ def table_message(transport, readings: dict, name: str = "PlanarTable") -> dict:
         state = "Aborted" if xid in transport.out or xid in transport.to_clear else ("Execute" if xid in carrying else "Idle")
         shuttles.append({"id": int(xid), "name": f"PlanarShuttle{xid}", "state": state,
                          "x": round(r.x * 1000.0, 1), "y": round(r.y * 1000.0, 1), "rz": round(math.degrees(r.rz), 1),
-                         "xbot": r.detail or r.state, **({"unit": carrying[xid]} if xid in carrying else {})})
+                         "xbot": r.detail or r.state, **({"unit": carrying[xid], **(made(carrying[xid]) if made else {})} if xid in carrying else {})})
     return {"table": {"name": name, "state": transport.table_state}, "shuttles": shuttles}
 
 
@@ -335,13 +335,13 @@ def layout_message(table: str | dict, remarks: list[str] = ()) -> dict:
 
 
 async def stream_table(agent, url: str, topic: str, period: float = 0.2, heartbeat: float = 5.0,
-                       client=None, remarks=list) -> None:
+                       client=None, remarks=list, made=None) -> None:
     """The table on MQTT (retained, as planar-controller's publisher: ``topic`` and ``<topic>/layout``) while the
     agents drive it themselves (no planar controller runs), until cancelled: when it changed, at most every
     ``period`` s, at least every ``heartbeat`` s; its layout once, and when it is laid out anew or
     what is said of it (``remarks()``) changed. ``agent``: the transport agent, or a function that gives the one running now
     (a restarted one replaces it). What cannot be read or sent now is, the next time. The shuttles' motion goes to ``<topic>/motion`` as fast as the agents read the
-    table (planar's ``motion``)."""
+    table (planar's ``motion``). ``made``: ``table_message``'s."""
     import asyncio
     import json
     import time
@@ -362,7 +362,7 @@ async def stream_table(agent, url: str, topic: str, period: float = 0.2, heartbe
                 client.publish(f"{topic}/layout", json.dumps(layout_message(port.graph.spec, now_laid[1]), separators=(",", ":")), qos=1, retain=True)
                 laid = now_laid
             readings = await transport._table(port.driver.read)
-            found = table_message(transport, readings)
+            found = table_message(transport, readings, made=made)
             now = time.monotonic()
             if found != last or now - sent >= heartbeat:
                 client.publish(topic, json.dumps({"at": time.time(), **found}, separators=(",", ":")), qos=0, retain=True)
