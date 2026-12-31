@@ -777,7 +777,7 @@ class TransportAgent(Agent):
                 self._end(unit, error=f"its shuttle {shuttle} is out of service ({dock})")
                 if unit is not None:
                     await self.events.publish(SHUTTLE_FAULT, unit=unit, shuttle=shuttle, detail=str(dock))
-            elif what in ("late", "planned", "unplanned", "fault", "refused", "abandoned"):
+            elif what in ("late", "planned", "unplanned", "fault", "refused", "stopped", "abandoned"):
                 self.trace("table", event=what, shuttle=shuttle, detail=str(dock), unit=unit)
         if self.letting_go and not self._letting.locked() and self.clock.monotonic() >= self._let_go_at:
             await self._let_go()
