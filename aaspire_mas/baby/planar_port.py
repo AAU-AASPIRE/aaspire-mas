@@ -46,6 +46,7 @@ WAIT = "wait"                         # a leg to a waiting place (a buffer), off
 NO_WAY_S = 3.0                        # a shuttle found no way for this long: the ones waiting on docks step aside
 HELD_S = 1.0                          # sent to a dock with no route there this long: held up (``held_up``)
 LAY_OUT_S = 20.0                      # stopped for a new route layout this long at most
+LANDINGS = 3                          # a shuttle that fails to land or levitate so often in a row: out of service
 OUT_AFTER_S = 3.0                     # a shuttle in a fault (not an obstacle stop) this long: out of service
 
 
@@ -63,6 +64,8 @@ class CoordinatedTablePort:
       ready_places``: beside the dock, turned as the dock wants, in nobody's way), so that it is in the dock about two
       seconds after the one before it sets off; the dock free on its way there, straight in;
     * else it waits where it is;
+    * on the dock, it is set down on the table first where its leg asks for it (``set_down``: the unit's process graph
+      lands it there), and lifted again before it is sent anywhere;
     * docked, it is held (pinned) for the module's step: until the product agent's go (``hold``), or for
       the leg's time (the Infeed's loading, the Outfeed's unloading);
     * its legs done, home: into the end dock's queue (the Infeed's), the free place nearest its dock,
@@ -102,6 +105,8 @@ class CoordinatedTablePort:
         self.at: dict[int, str | None] = {}
         self.moving: dict[int, str] = {}       # shuttle: the place it was sent to
         self.docked: dict[int, tuple] = {}     # shuttle: (since when, the leg) it is docked for
+        self.landing: set[int] = set()         # to be set down at the dock of their leg (``set_down``)
+        self.unlanded: dict[int, int] = {}     # how often a landing or a lift of this shuttle has failed in a row
         self.retry_at: dict[int, float] = {}   # a move refused (a fault cleared): not sent again before
         self.waited = {x: 0.0 for x in self.shuttles}    # s standing with docks still to go (not at one)
         self.blocking = {x: 0.0 for x in self.shuttles}  # of it, s standing on a dock (others kept out)
@@ -278,6 +283,10 @@ class CoordinatedTablePort:
             self.gone.discard(shuttle)             # left, arrived again (leaving would take the new leg off, too)
         return self._schedule(shuttle, now - self.t0)
 
+    def set_down(self, shuttle, landed) -> None:
+        """Whether this shuttle is set down on the table at the dock of its next leg, before it counts as arrived."""
+        (self.landing.add if landed else self.landing.discard)(shuttle)
+
     def reroute(self, shuttle, legs, end, now):
         if shuttle in self.out:                    # it cannot move: it goes nowhere (a person takes it off)
             return []
@@ -361,9 +370,10 @@ class CoordinatedTablePort:
         """Two swappable shuttles' units exchanged (their legs and priorities): each sent on afresh."""
         for d in (self.legs, self.priority, self.waiting):
             d[a], d[b] = d[b], d[a]
-        ga, gb = a in self.gone, b in self.gone
-        for x, g in ((a, gb), (b, ga)):
-            (self.gone.add if g else self.gone.discard)(x)
+        for held in (self.gone, self.landing):
+            ga, gb = a in held, b in held
+            for x, g in ((a, gb), (b, ga)):
+                (held.add if g else held.discard)(x)
         for x in (a, b):
             if x in self.moving:
                 self._cancel(x)
@@ -519,12 +529,13 @@ class CoordinatedTablePort:
                     self.at[x] = f"lost:{x}"
                 continue
             r = there.get(x)
-            bad = r is None or r.state == "off" or (r.state == "fault" and "OBSTACLE" not in r.detail)
+            stuck = self.unlanded.get(x, 0) >= LANDINGS          # it does not land, or does not lift off
+            bad = stuck or r is None or r.state == "off" or (r.state == "fault" and "OBSTACLE" not in r.detail)
             if not bad:
                 self._faulted.pop(x, None)
                 continue
             since = self._faulted.setdefault(x, t)
-            if (r is not None and r.state == "off") or t - since > OUT_AFTER_S:
+            if stuck or (r is not None and r.state == "off") or t - since > OUT_AFTER_S:
                 self.out.add(x)
                 self.serving.discard(x)
                 self.moving.pop(x, None)
@@ -532,7 +543,8 @@ class CoordinatedTablePort:
                 self.docked.pop(x, None)
                 self.legs[x] = []
                 self.at[x] = (self._where(r.x, r.y) if r is not None else None) or f"lost:{x}"
-                self.events.append((t, x, "out", (r.detail or r.state) if r is not None else "not detected on the table"))
+                self.events.append((t, x, "out", "not detected on the table" if r is None else
+                                    "does not land or levitate" if stuck else r.detail or r.state))
                 for name, st in self.graph.docks.items():
                     if self.at[x] == st.place:              # on a dock: that dock blocked
                         self.events.append((t, x, "blocked", name))
@@ -578,6 +590,7 @@ class CoordinatedTablePort:
         if r.state == "off" or (r.state == "fault" and "OBSTACLE" not in r.detail):
             return f"shuttle {shuttle} still reads {r.state} ({r.detail or 'no detail'})", []
         self.out.discard(shuttle)
+        self.unlanded.pop(shuttle, None)
         self._faulted.pop(shuttle, None)
         self.coord.pin(shuttle, hands_off > 0)     # (held at the dock it went out on: free to move again)
         if hands_off > 0:
@@ -632,6 +645,8 @@ class CoordinatedTablePort:
             return
         place, here = chain[0], self.at.get(x)     # the dock's own place
         if here == place:
+            if not self._at_height(x, x in self.landing, t):
+                return                             # (arrived once it is set down, or up)
             self.docked[x] = (t, tuple(self.legs[x][0]))
             self.coord.pin(x, True)
             self.events.append((t, x, "arrived", dock))
@@ -694,7 +709,7 @@ class CoordinatedTablePort:
         buffer slot nearest its own next dock (no hold and wait on a dock)."""
         here = self.at.get(x)
         dock = next((n for n, st in self.graph.docks.items() if st.place == here), None)
-        if dock is None:
+        if dock is None or dock == self.legs[x][0][1]:       # (on its own dock: being set down there)
             return
         wanted = any(s != x and s not in self.docked and self.legs[s] and self.legs[s][0][1] == dock
                      for s in self.shuttles)
@@ -766,6 +781,8 @@ class CoordinatedTablePort:
                 self.events.append((t, x, "fault", f"not cleared: {e}"))
             self.retry_at[x] = t + 1.0
             return
+        if not self._at_height(x, False, t):             # set down: lifted first, sent at a later tick
+            return
         self.coord.check_xbot(x, clear=True)
         rz = math.radians(rz_deg) if rz_deg is not None else r.rz
         self.moving[x] = place
@@ -787,6 +804,33 @@ class CoordinatedTablePort:
             return
         self.at[x] = None
         self.replans += 1
+
+    def _at_height(self, x, down: bool, t) -> bool:
+        """Whether the shuttle is set down (``down``) or levitates as it has to, as it reads; where not, it is told to, and told
+        again a second after it failed. One that fails ``LANDINGS`` times in a row is out of service."""
+        r = self.driver.read().get(x)
+        if x in self.coord.height.going or r is None:
+            return False
+        if r.landed == down:
+            self.unlanded.pop(x, None)
+            return True
+        if t < self.retry_at.get(x, 0.0):
+            return False
+
+        def finished(ok, error, _):
+            if ok:
+                self.events.append((self._now, x, "landed" if down else "levitating", self._where(r.x, r.y) or ""))
+            else:
+                failed(error)
+
+        def failed(error) -> None:
+            self.unlanded[x] = self.unlanded.get(x, 0) + 1
+            self.retry_at[x] = self._now + 1.0
+            self.events.append((self._now, x, "fault", f"not {'landed' if down else 'levitated'}: {getattr(error, 'name', error)}"))
+        error = (self.coord.land if down else self.coord.levitate)(x, finished)
+        if getattr(error, "value", error) and getattr(error, "name", "") != "BUSY":     # (BUSY: still coming to stand)
+            failed(error)
+        return False
 
     def _where(self, x, y):
         """The place a shuttle standing here is on: a buffer by its buffer name (in free mode a buffer is a
