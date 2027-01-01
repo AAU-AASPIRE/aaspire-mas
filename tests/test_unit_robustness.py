@@ -106,7 +106,7 @@ def test_a_unit_put_on_hold_while_it_asks_for_a_shuttle_does_not_set_off():
         await Agent.start(asker := Agent("asker"))                  # (its answers come to an agent that runs)
         unit.address = asker.address
         unit.conversations = asker.conversations
-        slot = SimpleNamespace(task=SimpleNamespace(id="fill"), start=0.0, end=5.0, dock=None, agent="filler")
+        slot = SimpleNamespace(task=SimpleNamespace(id="fill", landed=False), start=0.0, end=5.0, dock=None, agent="filler")
         going = asyncio.get_running_loop().create_task(unit.carry("filler", slot))
         await runtime.clock.sleep(3)
         await unit.control("pause", {})

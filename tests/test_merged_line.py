@@ -22,7 +22,7 @@ from aaspire_mas import Runtime, SimClock, run                               # n
 from aaspire_mas.baby.product import RecipeProduct, Settings                 # noqa: E402
 from aaspire_mas.line.aas import is_module, dock_point                          # noqa: E402
 from aaspire_mas.line.execute import SimulatedExecutor                       # noqa: E402
-from aaspire_mas.line.graph import GraphWalk, read                           # noqa: E402
+from aaspire_mas.line.graph import Edge, GraphWalk, Process, read            # noqa: E402
 from aaspire_mas.line.resource import ResourceAgent                          # noqa: E402
 from aaspire_mas.line.story import stand_in                               # noqa: E402
 from aaspire_mas.line.tasks import WalkGraph                                 # noqa: E402
@@ -155,7 +155,23 @@ AT = {"LoadingModule": "Infeed", "FillingModule": "Filling", "StopperingModule":
       "CappingModule": "Capping", "InspectionModule": "Inspection", "UnloadingModule": "Outfeed"}
 
 
-def on_the_table(line, results: dict, units: int = 3, shuttles: int = 3, table: str = "lab", lifts: dict | None = None):
+def landing(graph, *works: str):
+    """The process graph as one is planned since D81: the shuttle set down for each of ``works`` and lifted after it."""
+    for work in works:
+        down, up = f"Landing_{work}", f"Levitating_{work}"
+        graph.processes.update({down: Process(down, LAB + "Landing"), up: Process(up, LAB + "Levitating")})
+        for e in graph.edges:
+            if "MoveToPosition" in e.first and e.second == work:
+                e.second = down
+            elif e.first == work and "MoveToPosition" in e.second:
+                e.first, last = up, Edge(work, up, e.outcome)
+                e.outcome = ""
+        graph.edges += [Edge(down, work), last]
+    return graph
+
+
+def on_the_table(line, results: dict, units: int = 3, shuttles: int = 3, table: str = "lab", lifts: dict | None = None,
+                 lands: tuple[str, ...] = (), heavy: tuple[int, ...] = ()):
     pytest.importorskip("aaspire_mas.baby.planar_port", reason="planar-controller is not beside aaspire-mas",
                         exc_type=ImportError)
     from aaspire_mas.line.table import docks, route, settings, docks_by_pose, transport_agent
@@ -173,9 +189,11 @@ def on_the_table(line, results: dict, units: int = 3, shuttles: int = 3, table: 
             named = docks_by_pose(route(table), {a.address: a.dock for a in agents})
             transport = transport_agent("transport", table, named, shuttles=shuttles)
             await transport.start()
+            land = transport.port.driver._driver.land
+            transport.port.driver._driver.land = lambda x: refuse(x) if x in heavy else land(x)
             given = settings(table, "transport")
             vials = [RecipeProduct(f"vial-{n}", [], replace(given, answer_seconds=1.0, again_seconds=0.5),
-                                   graph=WalkGraph(GraphWalk(read(PROCESS, VIAL)))) for n in range(1, units + 1)]
+                                   graph=WalkGraph(GraphWalk(landing(read(PROCESS, VIAL), *lands)))) for n in range(1, units + 1)]
             for vial in vials:
                 await vial.start()
             await asyncio.wait_for(asyncio.gather(*(v.finished.wait() for v in vials)), 3600)
@@ -195,6 +213,35 @@ def test_the_aas_lines_vials_ride_the_table_s_shuttles_from_dock_to_dock(line):
         assert vial.shuttle in transport.port.shuttles
     assert transport.port.driver.collisions == []
     assert len({v.shuttle for v in vials}) == 3                                           # each on a shuttle
+
+
+def refuse(shuttle: int):
+    from planar.driver import DriverError
+    raise DriverError(f"xbot {shuttle} does not land")
+
+
+def test_a_shuttle_is_set_down_where_the_process_graph_lands_it_and_lifted_before_it_moves(line):
+    """The planner says for which steps (plan D81): here Filling and Stoppering, no others."""
+    vials, transport, _, tracer = on_the_table(line, GOOD, lands=("Filling", "Stoppering"))
+    assert all(v.complete and [d.step for d in v.history] == STEPS for v in vials), [[(d.step, d.detail) for d in v.history] for v in vials]
+    height = [(e["time"], e["shuttle"], e["event"] == "landed") for e in tracer.where(kind="table") if e["event"] in ("landed", "levitating")]
+    assert len(height) == 2 * 2 * len(vials)
+    carriers = {e["unit"]: e["shuttle"] for e in tracer.where(kind="table") if e["event"] == "docked"}
+    for vial in vials:
+        for done in vial.history:
+            before = [down for t, shuttle, down in height if shuttle == carriers[vial.unit] and t <= done.start]
+            during = [t for t, shuttle, _ in height if shuttle == carriers[vial.unit] and done.start < t < done.end]
+            assert (before[-1:] == [True]) == (done.step in ("Filling", "Stoppering")) and not during, done.step
+    assert transport.port.driver.collisions == [] and not any(r.landed for r in transport.port.driver.read().values())
+
+
+def test_a_shuttle_that_does_not_land_goes_out_of_service_and_nobody_is_filled_there(line):
+    """It stands on the only filling module's dock: blocked, for its own vial and those after it."""
+    vials, transport, _, tracer = on_the_table(line, GOOD, lands=("Filling",), heavy=(2,))
+    assert transport.out == {2} and transport.blocked == {"Filling"}
+    filled = [v.complete for v in vials]
+    assert filled.count(False) and all(("Filling" in [d.step for d in v.history if d.outcome == "done"]) == v.complete for v in vials)
+    assert any(e["event"] == "out" and "does not land" in e["detail"] for e in tracer.where(kind="table"))
 
 
 def test_the_unloading_module_lets_the_shuttle_go_while_it_still_carries_the_vial_to_its_nest(line):

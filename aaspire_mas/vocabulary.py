@@ -80,6 +80,8 @@ CONCEPTS = {c.name: c for c in [
     Concept("PriorityKey", "The unit's priority key: a JSON list, the smaller first, computed by every agent alike.", STRING),
     Concept("Origin", "The dock a transport starts at.", STRING),
     Concept("Destination", "The dock a transport ends at.", STRING),
+    Concept("Landed", "Whether the shuttle is set down on the table at the dock for the step there, as the unit's process graph "
+                      "has it.", BOOLEAN),
     Concept("Step", "The step of the unit's bill of processes, by its name.", STRING),
     Concept("Unit", "The product unit (one vial), by its name.", STRING),
     Concept("Start", "When a step or a booking starts.", TIMESTAMP, EPOCH, (SERVICE_TIME,)),
@@ -167,7 +169,7 @@ CONCEPTS = {c.name: c for c in [
 # (idShort, model type) → concept; an idShort alone where its model type does not matter
 NAMES = {
     "Required": "RequiredCapability", "Timing": "Timing", "EarliestArrival": "EarliestArrival", "Duration": "Duration",
-    "Priority": "PriorityKey", "From": "Origin", "To": "Destination", "Step": "Step", "Unit": "Unit", "Start": "Start",
+    "Priority": "PriorityKey", "From": "Origin", "To": "Destination", "Landed": "Landed", "Step": "Step", "Unit": "Unit", "Start": "Start",
     "Quote": "Quote", "Kind": "QuoteKind", "Resource": "Resource", "Agent": "Agent", "Skill": "Skill",
     "Arguments": "Arguments", "EarliestStart": "EarliestStart", "Setup": "Setup", "ValidUntil": "ValidUntil",
     "Reasons": "Reasons", "Reason": "Reason", ("Busy", "SubmodelElementCollection"): "BusyWindows",

@@ -15,6 +15,8 @@ next, not to where or how:
   chosen, the module holds itself for the step it accepted, the unit is released at the end), and does nothing
   where it already holds. So a module that wins two steps in a row keeps the unit, and the move and the claims
   the plan put between them are not carried out. ``passing()`` takes these as done when they are reached.
+  Where the plan has the shuttle down for a piece of work (``landed``: a Landing before it, no Levitating since), the
+  leg to the module chosen says so, and the table sets it down there; it lifts it before its next move (plan D81).
 
 ``read(process)`` gives the ``ProcessGraph``; ``GraphWalk`` is one unit's way through it, by the spec's rules
 (17.2): an edge is decided when its first process ends (an unguarded one true when it succeeded, a guarded one
@@ -40,8 +42,7 @@ STRUCTURES = "ProcessStructures"         # the Process AAS's submodel of its pos
 STRUCTURE = "https://smartproductionlab.aau.dk/ProcessStructure/3/0"     # one of them, a collection in it
 BEFORE = "ProcessStructure"             # the one graph as a submodel, before D77: not read
 HANDLING = ("Occupying", "Releasing", "Transporting", "MoveToPosition", "Receiving", "Landing", "Levitating")
-# Of these the agents do not carry out Landing and Levitating (plan D81): their table has no command for it, the shuttle hovers at
-# Filling and Stoppering. The order manager says so on an order for them.
+LANDING, LEVITATING = "Landing", "Levitating"
 ALL, ANY = "All", "Any"
 END_TO_END = "EndToEnd"                 # an edge that orders the ends of its processes, not whether the second runs
 REJECTING, UNLOADING = ("Rejecting",), "Unloading"     # the unit's ends (plan D57), by capability
@@ -88,6 +89,23 @@ class ProcessGraph:
 
     def out_of(self, process: str) -> list[Edge]:
         return [e for e in self.edges if e.first == process]
+
+    def before(self, process: str) -> set[str]:
+        """Every process that comes before this one, by any way through the graph."""
+        found, left = set(), [process]
+        while left:
+            for e in self.into(left.pop()):
+                if e.first not in found:
+                    found.add(e.first)
+                    left.append(e.first)
+        return found
+
+    def landed(self, process: str) -> bool:
+        """Whether the plan has the unit's shuttle set down for this process: a Landing comes before it, with no
+        Levitating between the two."""
+        before = self.before(process)
+        lifted = [p for p in before if self.processes[p].name == LEVITATING]
+        return any(self.processes[p].name == LANDING and not any(p in self.before(up) for up in lifted) for p in before)
 
 
 def structure(process: dict) -> dict | None:

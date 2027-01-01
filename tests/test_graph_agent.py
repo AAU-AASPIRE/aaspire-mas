@@ -72,6 +72,16 @@ def test_a_shuttle_s_landing_is_handling_and_the_simulated_fill_decides_the_bran
     assert walk.skipped == ["Rejecting"]
 
 
+def test_the_shuttle_is_down_for_the_work_between_its_landing_and_its_levitating():
+    """Also where an edge leads past the levitating (a claim made while the step before it ran)."""
+    names = ["Loading", "Landing", "Filling", "Topping", "Levitating", "Occupying", "Capping", "Landing_2", "Stoppering"]
+    graph = ProcessGraph("made here", {n: Process(n, LAB + n.partition("_")[0]) for n in names}, [
+        Edge(*pair) for pair in (("Loading", "Landing"), ("Landing", "Filling"), ("Filling", "Topping"), ("Topping", "Levitating"),
+                                 ("Filling", "Occupying"), ("Levitating", "Capping"), ("Occupying", "Capping"), ("Capping", "Landing_2"),
+                                 ("Landing_2", "Stoppering"))])
+    assert {n for n in names if not graph.processes[n].handling and graph.landed(n)} == {"Filling", "Topping", "Stoppering"}
+
+
 def inspections(join: str = ALL) -> ProcessGraph:
     """Capping, then two inspections in parallel; unloading if both passed, rejecting if either failed."""
     def p(name, capability=None, join_="Any"):

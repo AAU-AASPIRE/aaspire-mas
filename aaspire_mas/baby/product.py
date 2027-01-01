@@ -148,6 +148,7 @@ class RecipeProduct(Agent):
         self.moves: list[Move] = []
         self.shuttle: int | None = None                   # carried by the table: its shuttle
         self.docked_at: str | None = None                 # the dock its shuttle holds it at (until its next leg)
+        self.landed = False                               # its shuttle set down on the table there (its process graph's Landing)
         self.shuttle_out = False                          # its shuttle went out of service
         self.off_shuttle: int | None = None               # the shuttle a module took it off, its last step still running
         self.carrying: Slot | None = None                 # the step whose leg is under way
@@ -175,6 +176,7 @@ class RecipeProduct(Agent):
             self.quarantined, self.switched = previous.quarantined, previous.switched
             self.doses, self.asked, self.short = previous.doses, previous.asked, previous.short
             self.shuttle, self.docked_at, self.shuttle_out = previous.shuttle, previous.docked_at, previous.shuttle_out
+            self.landed = previous.landed
             self.off_shuttle = previous.off_shuttle
         self.context.update(unit=self.unit, product=address.rsplit("-", 1)[0])
 
@@ -547,13 +549,16 @@ class RecipeProduct(Agent):
         for at the transport agent (binding), accepted, carried. True once there; False if refused or
         failed (the plan is made again: its shuttle out of service, quarantine; the dock blocked, planned
         without it)."""
-        if to == self.docked_at:
+        landed = slot is not None and slot.task.landed       # (two steps at one dock: set down, or lifted, for the second)
+        if to == self.docked_at and landed == self.landed:
             return True
         clock, settings = self.clock, self.settings
         elements = [requirement(TRANSPORTING), _prop("To", to), _prop("Step", slot.task.id if slot else to),
                     _prop("Start", float(slot.start if slot else clock.now())),
                     _prop("Duration", float(slot.end - slot.start if slot else 0.0)),
                     _prop("Priority", self.priority(slot.task.id if slot else None))]
+        if landed:                                           # its process graph has the shuttle set down for the step
+            elements.append(_prop("Landed", "true"))
         initiator = Initiator(self)
         with self.correlated(step=f"to {to}"):
             asked = clock.monotonic()
@@ -591,7 +596,7 @@ class RecipeProduct(Agent):
                 self.shuttle = int(done["Shuttle"])
             if to == WAIT and all(done.get(k) is not None for k in ("X", "Y", "Rz")):   # where it waits
                 self.at = (float(done["X"]), float(done["Y"]), float(done["Rz"]))
-        self.docked_at = to if to not in (WAIT, OUTFEED) else None
+        self.docked_at, self.landed = (to, landed) if to not in (WAIT, OUTFEED) else (None, False)
         if slot is not None:
             self.at = slot.dock or self.at
         self.trace("transport", event="carried", to=to, shuttle=self.shuttle, at=list(self.at) if self.at else None)

@@ -9,6 +9,7 @@ A product agent asks it as it asks a module:
 | quote (``queryRef``) | Transporting from a dock to another | **Ready** with the travel time (the route graph's, with slack) and the earliest pickup; **Unavailable** with no shuttle in service |
 | call for proposals (binding) | the leg due: to a dock (``To``: its agent), to a waiting place (``wait``) or off the line (``Outfeed``), with the dock's booked start and the unit's priority | a **proposal** naming the unit's shuttle (a free one on its first leg, the one nearest the Infeed's dock); a **refusal**: no shuttle free (busy: ask again), the unit's shuttle out of service, the dock blocked |
 | accept | | the shuttle sets off (from the dock it was held at, if any), routed among the others by priority; **informConfirm** when it is docked at the dock (or waiting: with where it waits, X, Y, Rz; or unloaded at the Outfeed), **failure** if it cannot get there |
+| | ``Landed`` in the call (the unit's process graph lands the shuttle for the step there) | docked, the shuttle is set down on the table, and only then the leg is done; it is lifted again before its next move |
 | cancel | the leg under way is not wanted any more (it chose another dock while its shuttle waited) | the shuttle stays where it is, the leg fails |
 
 It quotes the travel times between the docks when asked (a quote for Transporting ``To`` any dock, ``*``:
@@ -93,6 +94,9 @@ class TablePort(Protocol):
     def reroute(self, shuttle: int, legs: list[tuple], end: str | None, now: float) -> list[tuple]: ...  # pragma: no cover
 
     def go(self, shuttle: int, now: float) -> None: ...                          # pragma: no cover
+
+    def set_down(self, shuttle: int, landed: bool) -> None:
+        """Whether the shuttle is set down on the table at the dock of its leg, before it has arrived there."""
 
     def tick(self, now: float) -> list[tuple]:
         """Move the shuttles on; what happened since: (time, shuttle, what, dock)."""
@@ -591,6 +595,7 @@ class TransportAgent(Agent):
         dock = self._dock(to)
         start = float(values.get("Start") or 0.0)
         duration = float(values.get("Duration") or 0.0)
+        landed = str(values.get("Landed") or "").lower() == "true"
         priority = str(values.get("Priority") or "")
         priority_key = tuple(json.loads(priority)) if priority else (math.inf,)
         self.units[unit] = shuttle
@@ -613,6 +618,8 @@ class TransportAgent(Agent):
         async def hand_over() -> None:
             await self._table(self.port.go, shuttle, self.clock.now())      # held at a dock: it leaves now
             if not ended.done():
+                if hasattr(self.port, "set_down"):
+                    await self._table(self.port.set_down, shuttle, landed)
                 await self._table(self.port.submit, shuttle, priority_key, legs, INFEED, self.clock.now())
         handing = asyncio.ensure_future(hand_over())
         try:
@@ -627,7 +634,7 @@ class TransportAgent(Agent):
             ended.cancel()
             self._no_leg(unit)
             raise
-        self.trace("table", event="leg", unit=unit, shuttle=shuttle, to=to, dock=dock)
+        self.trace("table", event="leg", unit=unit, shuttle=shuttle, to=to, dock=dock, **({"landed": True} if landed else {}))
         return await self._there(unit, dock, ended)
 
     async def cancelled(self, message: I40Message) -> None:
@@ -777,7 +784,7 @@ class TransportAgent(Agent):
                 self._end(unit, error=f"its shuttle {shuttle} is out of service ({dock})")
                 if unit is not None:
                     await self.events.publish(SHUTTLE_FAULT, unit=unit, shuttle=shuttle, detail=str(dock))
-            elif what in ("late", "planned", "unplanned", "fault", "refused", "stopped", "abandoned"):
+            elif what in ("late", "planned", "unplanned", "fault", "refused", "stopped", "abandoned", "landed", "levitating"):
                 self.trace("table", event=what, shuttle=shuttle, detail=str(dock), unit=unit)
         if self.letting_go and not self._letting.locked() and self.clock.monotonic() >= self._let_go_at:
             await self._let_go()

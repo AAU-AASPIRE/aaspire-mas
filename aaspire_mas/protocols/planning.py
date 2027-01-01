@@ -64,6 +64,7 @@ class Task:
     after: tuple[str, ...] = ()             # the steps it comes after
     skill: str = ""                         # the skill it needs (a module's skill may cover it: ``covered``)
     refines: str = ""                       # the product step it carries out (a process graph's: its path)
+    landed: bool = False                    # the unit's shuttle set down on the table for it (a process graph's Landing)
 
 
 class Graph:

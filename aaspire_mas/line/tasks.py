@@ -65,7 +65,7 @@ class WalkGraph:
         if self.graph_walk:
             required = node.required or request(node.name)
             return Task(node.id, [b.EVERY_RESOURCE], [required], self._duration(node.refines), (), node.name,
-                        refines=node.refines)
+                        refines=node.refines, landed=self.walk.graph.landed(node.id))
         required = node.required[0] if node.required and node.kind != CALL else None
         return Task(node.id, [b.EVERY_RESOURCE] if required else [], [required] if required else [],
                     float(node.duration or 0.0), (), capability_of(required))
